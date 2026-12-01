@@ -338,10 +338,17 @@ impl DiskLayer {
         let mut legacy_index = DiskCacheIndex::new();
         let index_path = self.index_path();
         let legacy_index_path = self.legacy_index_path();
+        let source_index_path = self.source_index_path();
+        let legacy_source_index_path = self.legacy_source_index_path();
+        let (legacy_result, source_result) = tokio::join!(
+            load_index(&index_path, &legacy_index_path),
+            load_source_index(&source_index_path, &legacy_source_index_path),
+        );
+
         // Unlisted legacy files are only swept when the loaded index is what
         // is on disk; after a failed load it may still list them.
         let mut legacy_index_read = true;
-        match load_index(&index_path, &legacy_index_path).await {
+        match legacy_result {
             Ok(loaded_index) => {
                 crate::log_cache!(
                     info,
@@ -372,9 +379,7 @@ impl DiskLayer {
         }
 
         let mut source_index = SourceCacheIndex::new();
-        let source_index_path = self.source_index_path();
-        let legacy_source_index_path = self.legacy_source_index_path();
-        match load_source_index(&source_index_path, &legacy_source_index_path).await {
+        match source_result {
             Ok(loaded_source_index) => {
                 crate::log_cache!(
                     info,
@@ -492,7 +497,17 @@ impl DiskLayer {
 
     /// Get cache entry for a URL
     pub async fn get_entry(&self, url: &str) -> Option<CacheEntry> {
-        if let Some(entry) = self.get_source_entry(None, url).await {
+        self.get_entry_with_identity(None, url).await
+    }
+
+    /// Get cache entry checking the identity-aware source index once before
+    /// falling back to the legacy index.
+    pub async fn get_entry_with_identity(
+        &self,
+        identity: Option<&MediaSourceId>,
+        url: &str,
+    ) -> Option<CacheEntry> {
+        if let Some(entry) = self.get_source_entry(identity, url).await {
             return Some(entry);
         }
         let index = self.index.read().await;
@@ -507,13 +522,17 @@ impl DiskLayer {
     ) -> Option<CacheEntry> {
         self.wait_for_index_load(false).await;
         let identity_key = identity.map(MediaSourceId::key_string);
-        let mut source_index = self.source_index.write().await;
-        let blob_hash = source_index.get_alias_blob_hash(identity_key.as_deref(), url)?;
-        source_index.touch_aliases_for_blob(&blob_hash, identity_key.as_deref(), url);
-        source_index
-            .blobs
-            .get(&blob_hash)
-            .map(SourceBlobEntry::as_cache_entry)
+        let (blob_hash, entry, needs_touch) = {
+            let source_index = self.source_index.read().await;
+            let blob_hash = source_index.get_alias_blob_hash(identity_key.as_deref(), url)?;
+            let blob = source_index.blobs.get(&blob_hash)?;
+            let needs_touch = current_timestamp().saturating_sub(blob.last_accessed) >= 60;
+            (blob_hash, blob.as_cache_entry(), needs_touch)
+        };
+        if needs_touch && let Ok(mut source_index) = self.source_index.try_write() {
+            source_index.touch_aliases_for_blob(&blob_hash, identity_key.as_deref(), url);
+        }
+        Some(entry)
     }
 
     /// Snapshot top static-image URLs by warm-start priority.
@@ -1138,7 +1157,17 @@ impl DiskLayer {
 
     /// Load a static image from disk
     pub async fn load_image(&self, url: &str) -> Option<Vec<u8>> {
-        if let Some(bytes) = self.load_source_image(None, url).await {
+        self.load_image_with_identity(None, url).await
+    }
+
+    /// Load an image checking the identity-aware source index once before
+    /// falling back to the legacy index.
+    pub async fn load_image_with_identity(
+        &self,
+        identity: Option<&MediaSourceId>,
+        url: &str,
+    ) -> Option<Vec<u8>> {
+        if let Some(bytes) = self.load_source_image(identity, url).await {
             return Some(bytes);
         }
 
@@ -1154,7 +1183,9 @@ impl DiskLayer {
             return None;
         }
 
-        self.touch(url).await;
+        if current_timestamp().saturating_sub(entry.last_accessed) >= 60 {
+            self.touch(url).await;
+        }
         self.stats.record_hit();
 
         let image_path = self.images_dir().join(format!("{}.zst", entry.hash));
@@ -1173,12 +1204,16 @@ impl DiskLayer {
     ) -> Option<Vec<u8>> {
         self.wait_for_index_load(false).await;
         let identity_key = identity.map(MediaSourceId::key_string);
-        let entry = {
-            let mut source_index = self.source_index.write().await;
+        let (blob_hash, entry, needs_touch) = {
+            let source_index = self.source_index.read().await;
             let blob_hash = source_index.get_alias_blob_hash(identity_key.as_deref(), url)?;
+            let blob = source_index.blobs.get(&blob_hash)?;
+            let needs_touch = current_timestamp().saturating_sub(blob.last_accessed) >= 60;
+            (blob_hash, blob.clone(), needs_touch)
+        };
+        if needs_touch && let Ok(mut source_index) = self.source_index.try_write() {
             source_index.touch_aliases_for_blob(&blob_hash, identity_key.as_deref(), url);
-            source_index.blobs.get(&blob_hash).cloned()
-        }?;
+        }
 
         self.stats.record_hit();
         let image_path = self.source_blob_path(&entry.hash, entry.encoding);
@@ -1221,7 +1256,7 @@ impl DiskLayer {
 /// Load image synchronously
 fn load_image_sync(path: &Path) -> Option<Vec<u8>> {
     let file = std::fs::File::open(path).ok()?;
-    let mut decoder = zstd::Decoder::new(file).ok()?;
+    let mut decoder = zstd::Decoder::new(std::io::BufReader::new(file)).ok()?;
     let mut bytes = Vec::new();
     decoder.read_to_end(&mut bytes).ok()?;
 
@@ -1285,7 +1320,7 @@ fn save_source_blob_sync(
     }
     written?;
 
-    let size = std::fs::metadata(&path)?.len();
+    let size = payload.len() as u64;
     crate::log_cache!(
         trace,
         path = %path.display(),
@@ -1315,7 +1350,7 @@ fn load_source_blob_sync(path: &Path, encoding: SourceBlobEncoding) -> Option<Ve
         SourceBlobEncoding::Raw => std::fs::read(path).ok(),
         SourceBlobEncoding::Zstd => {
             let file = std::fs::File::open(path).ok()?;
-            let mut decoder = zstd::Decoder::new(file).ok()?;
+            let mut decoder = zstd::Decoder::new(std::io::BufReader::new(file)).ok()?;
             let mut bytes = Vec::new();
             decoder.read_to_end(&mut bytes).ok()?;
             Some(bytes)

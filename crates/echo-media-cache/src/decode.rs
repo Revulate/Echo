@@ -440,6 +440,7 @@ fn decode_gif_frames(data: &[u8], max_frames: usize) -> Option<DecodedAnimationD
     let mut truncation = None;
     // Running full-canvas accumulator for the sub-frame fallback below.
     let mut canvas: Option<RgbaImage> = None;
+    let mut canvas_is_bgra = false;
     let mut frame_compressor = FrameCompressor::default();
 
     for (i, frame_result) in frames_iter.enumerate() {
@@ -502,19 +503,20 @@ fn decode_gif_frames(data: &[u8], max_frames: usize) -> Option<DecodedAnimationD
             canvas = Some(buffer);
         } else {
             let base = canvas.get_or_insert_with(|| RgbaImage::new(screen_width, screen_height));
+            if canvas_is_bgra {
+                convert_to_gpu_format_in_place(base.as_mut());
+            }
             overlay_subframe_onto_canvas(base, &buffer, left, top);
         }
 
-        // Compress the retained canvas in place instead of copying every frame
-        // into a second full-canvas scratch buffer. Channel swapping is
-        // symmetric, so restore RGBA immediately afterward for any following
-        // defensive sub-frame composition.
+        // Convert to BGRA in place and compress without restoring RGBA until a
+        // defensive sub-frame actually arrives (full-canvas frames overwrite
+        // `canvas`, saving 50% of channel-swizzle work).
         let base = canvas.as_mut()?;
         convert_to_gpu_format_in_place(base.as_mut());
+        canvas_is_bgra = true;
         let raw_len = base.as_raw().len();
-        let compressed = frame_compressor.compress(base.as_raw());
-        convert_to_gpu_format_in_place(base.as_mut());
-        let compressed = compressed?;
+        let compressed = frame_compressor.compress(base.as_raw())?;
         let retained_frame_bytes = compressed.capacity();
         let projected_frame_count = frames.len().saturating_add(1);
         let projected_source_bytes = compressed_source_bytes
@@ -592,6 +594,7 @@ fn decode_webp_frames(data: &[u8], max_frames: usize) -> Option<DecodedAnimation
     let mut truncation = None;
     // Running full-canvas accumulator for the sub-frame fallback below.
     let mut canvas: Option<RgbaImage> = None;
+    let mut canvas_is_bgra = false;
     let mut frame_compressor = FrameCompressor::default();
 
     for (i, frame_result) in frames_iter.enumerate() {
@@ -653,15 +656,17 @@ fn decode_webp_frames(data: &[u8], max_frames: usize) -> Option<DecodedAnimation
             canvas = Some(buffer);
         } else {
             let base = canvas.get_or_insert_with(|| RgbaImage::new(screen_width, screen_height));
+            if canvas_is_bgra {
+                convert_to_gpu_format_in_place(base.as_mut());
+            }
             overlay_subframe_onto_canvas(base, &buffer, left, top);
         }
 
         let base = canvas.as_mut()?;
         convert_to_gpu_format_in_place(base.as_mut());
+        canvas_is_bgra = true;
         let raw_len = base.as_raw().len();
-        let compressed = frame_compressor.compress(base.as_raw());
-        convert_to_gpu_format_in_place(base.as_mut());
-        let compressed = compressed?;
+        let compressed = frame_compressor.compress(base.as_raw())?;
         let retained_frame_bytes = compressed.capacity();
         let projected_frame_count = frames.len().saturating_add(1);
         let projected_source_bytes = compressed_source_bytes

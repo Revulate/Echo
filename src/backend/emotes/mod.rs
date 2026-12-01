@@ -470,10 +470,19 @@ fn record_seventv_sync_timeout(channel: String, now: Instant) {
     *SEVENTV_CHANNEL_SYNC_TIMEOUT_GLOBAL_LAST_AT.lock_or_recover() = Some(now);
 }
 
-fn claim_seventv_sync_probe() -> bool {
+struct SevenTvSyncProbeGuard;
+
+impl Drop for SevenTvSyncProbeGuard {
+    fn drop(&mut self) {
+        SEVENTV_CHANNEL_SYNC_PROBE_CLAIMED.store(false, Ordering::Release);
+    }
+}
+
+fn claim_seventv_sync_probe() -> Option<SevenTvSyncProbeGuard> {
     SEVENTV_CHANNEL_SYNC_PROBE_CLAIMED
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
+        .ok()
+        .map(|_| SevenTvSyncProbeGuard)
 }
 
 /// The 7TV global emote set ID (discovered from API response, used for EventAPI subscription)
@@ -800,6 +809,26 @@ pub fn chat_display_url_for_scale(emote: &Emote, window_scale: f32) -> &str {
     if scale == EmoteImageScale::Auto {
         scale = crate::backend::emote_quality::resolve_auto_tier(
             window_scale,
+            crate::backend::settings::get_font_scale()
+                * crate::backend::settings::get_emote_scale(),
+        );
+    }
+    crate::backend::emote_quality::select_emote_display_url(
+        emote.url.as_ref(),
+        emote.url_1x.as_deref(),
+        emote.url_2x.as_deref(),
+        emote.url_4x.as_deref(),
+        scale,
+    )
+}
+
+#[inline]
+pub fn chat_display_url_for_view(emote: &echo_emote_core::EmoteView) -> &str {
+    use crate::backend::emote_quality::EmoteImageScale;
+    let mut scale = crate::backend::settings::get_emote_image_scale();
+    if scale == EmoteImageScale::Auto {
+        scale = crate::backend::emote_quality::resolve_auto_tier(
+            crate::backend::settings::get_window_scale_factor(),
             crate::backend::settings::get_font_scale()
                 * crate::backend::settings::get_emote_scale(),
         );
@@ -2246,12 +2275,12 @@ impl EmoteCache {
                 let mut urls = Vec::new();
                 if let Some(entry) = self.global.read_or_recover().as_ref() {
                     for emote in entry.emotes.values() {
-                        urls.push(Arc::clone(emote.url_1x.as_ref().unwrap_or(&emote.url)));
+                        urls.push(chat_display_url_shared(emote));
                     }
                 }
                 if let Some(entry) = self.user_emotes.read_or_recover().as_ref() {
                     for emote in entry.emotes.values() {
-                        urls.push(Arc::clone(emote.url_1x.as_ref().unwrap_or(&emote.url)));
+                        urls.push(chat_display_url_shared(emote));
                     }
                 }
                 urls
@@ -3501,7 +3530,7 @@ impl EmoteCache {
                     return SevenTvChannelFetchState::TimedOut(fetch_task);
                 }
 
-                if !claim_seventv_sync_probe() {
+                let Some(_sync_probe_guard) = claim_seventv_sync_probe() else {
                     crate::log_perf!(
                         debug,
                         channel = channel_login,
@@ -3518,7 +3547,7 @@ impl EmoteCache {
                         fetch_seventv_channel(&seven_tv_channel_id, &seven_tv_channel_login).await
                     });
                     return SevenTvChannelFetchState::TimedOut(fetch_task);
-                }
+                };
 
                 let seven_tv_channel_id = actual_id.clone();
                 let seven_tv_channel_login = channel_login.to_string();
@@ -5741,11 +5770,15 @@ mod provider_index_tests {
     }
 
     #[test]
-    fn provider_sync_probe_is_claimed_once_per_process() {
+    fn provider_sync_probe_serializes_concurrent_probes() {
         SEVENTV_CHANNEL_SYNC_PROBE_CLAIMED.store(false, Ordering::Release);
-        assert!(claim_seventv_sync_probe());
-        assert!(!claim_seventv_sync_probe());
-        SEVENTV_CHANNEL_SYNC_PROBE_CLAIMED.store(false, Ordering::Release);
+        let guard = claim_seventv_sync_probe();
+        assert!(guard.is_some());
+        assert!(claim_seventv_sync_probe().is_none());
+        drop(guard);
+        let next = claim_seventv_sync_probe();
+        assert!(next.is_some());
+        drop(next);
     }
 
     #[test]

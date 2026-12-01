@@ -4,7 +4,6 @@ use super::*;
 
 pub(super) static DEFERRED_CHANNEL_EMOTE_REFRESHES: LazyLock<DashMap<String, ()>> =
     LazyLock::new(DashMap::new);
-pub(super) static DEFERRED_CHANNEL_EMOTE_REFRESH_SLOT: AtomicU64 = AtomicU64::new(0);
 
 pub(super) const MAX_PENDING_MESSAGE_EMOTE_SCOPES: usize = 1_024;
 
@@ -209,7 +208,7 @@ pub(super) fn schedule_staggered_channel_emote_load(
         return;
     }
 
-    let slot = DEFERRED_CHANNEL_EMOTE_REFRESH_SLOT.fetch_add(1, Ordering::Relaxed);
+    let slot = DEFERRED_CHANNEL_EMOTE_REFRESHES.len().saturating_sub(1) as u64;
     // The resident catalog at scheduling picks the delay only; whether to
     // refresh is decided when the load runs (see `join_load_decision`).
     let has_cache = cached_count > 0;

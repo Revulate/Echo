@@ -456,23 +456,20 @@ impl SourceCacheIndex {
                 .count()
     }
 
-    fn is_blob_retained(&self, blob_hash: &str, now: u64) -> bool {
-        if let Some(blob) = self.blobs.get(blob_hash)
-            && now.saturating_sub(blob.last_accessed) <= DISPLAYED_EMOTE_RETENTION_SECS
-        {
-            return true;
-        }
-
-        self.identity_aliases
-            .values()
-            .chain(self.url_aliases.values())
-            .any(|alias| {
-                alias.blob_hash == blob_hash
-                    && now.saturating_sub(alias.last_accessed) <= DISPLAYED_EMOTE_RETENTION_SECS
-            })
-    }
     pub fn get_eviction_candidates(&self, bytes_needed: u64) -> Vec<(String, SourceBlobEntry)> {
         let now = current_timestamp();
+        // Precompute alias-retained blobs once in O(A) instead of scanning all
+        // aliases per blob (O(B * A)).
+        let retained_by_alias: std::collections::HashSet<&str> = self
+            .identity_aliases
+            .values()
+            .chain(self.url_aliases.values())
+            .filter(|alias| {
+                now.saturating_sub(alias.last_accessed) <= DISPLAYED_EMOTE_RETENTION_SECS
+            })
+            .map(|alias| alias.blob_hash.as_str())
+            .collect();
+
         // Retention is an eviction-priority tier, not immunity: non-retained
         // blobs go first, but recently-accessed ones still follow when the
         // shortfall demands it. With retention as a hard filter the byte
@@ -482,27 +479,32 @@ impl SourceCacheIndex {
             .blobs
             .iter()
             .map(|(hash, entry)| {
+                let retained = now.saturating_sub(entry.last_accessed)
+                    <= DISPLAYED_EMOTE_RETENTION_SECS
+                    || retained_by_alias.contains(hash.as_str());
                 (
-                    hash.clone(),
-                    entry.clone(),
-                    self.is_blob_retained(hash, now),
+                    hash.as_str(),
+                    entry.size_bytes,
+                    retained,
                     entry.eviction_score(),
                 )
             })
             .collect();
-        scored.sort_by(|a, b| {
+        scored.sort_unstable_by(|a, b| {
             a.2.cmp(&b.2)
                 .then(a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal))
         });
 
         let mut total = 0u64;
         let mut candidates = Vec::new();
-        for (hash, entry, _, _) in scored {
+        for (hash, size_bytes, _, _) in scored {
             if total >= bytes_needed {
                 break;
             }
-            total += entry.size_bytes;
-            candidates.push((hash, entry));
+            if let Some(entry) = self.blobs.get(hash) {
+                total += size_bytes;
+                candidates.push((hash.to_string(), entry.clone()));
+            }
         }
         candidates
     }

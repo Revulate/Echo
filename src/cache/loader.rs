@@ -2767,10 +2767,9 @@ async fn download_url(
         Some(admission)
     };
 
-    let disk_entry = match disk.get_source_entry(identity.as_deref(), &url).await {
-        Some(entry) => Some(entry),
-        None => disk.get_entry(&url).await,
-    };
+    let disk_entry = disk
+        .get_entry_with_identity(identity.as_deref(), &url)
+        .await;
     if let Some(entry) = disk_entry {
         if lazy {
             mark_url_loaded(url_key(&url));
@@ -2789,10 +2788,9 @@ async fn download_url(
         {
             let hydration_start = Instant::now();
             let mut hydrated = false;
-            let disk_bytes = match disk.load_source_image(identity.as_deref(), &url).await {
-                Some(bytes) => Some(bytes),
-                None => disk.load_image(&url).await,
-            };
+            let disk_bytes = disk
+                .load_image_with_identity(identity.as_deref(), &url)
+                .await;
             let disk_bytes_len = disk_bytes.as_ref().map_or(0, |bytes| bytes.len());
             if let Some(bytes) = disk_bytes
                 && decode_static_into_memory(
@@ -4321,13 +4319,29 @@ pub fn trigger_channels_preload_batch(channels: Vec<String>) {
                 let remaining_budget = MAX_BATCH_PRELOAD_URLS_TOTAL
                     .saturating_sub(eager_requests.len() + lazy_requests.len());
                 let queued_count = discovered_count.min(per_channel_cap).min(remaining_budget);
-                let requests: Vec<MediaRequest> = categories
-                    .iter()
-                    .flat_map(|cat| {
-                        cat.emotes.iter().map(|e| {
-                            let url = e.url_1x.as_deref().unwrap_or(e.url.as_ref());
-                            crate::backend::types::media_request_for_url(e, url)
-                        })
+                let channel_scoped =
+                    categories
+                        .iter()
+                        .flat_map(|cat| cat.emotes.iter())
+                        .filter(|e| {
+                            e.channel
+                                .as_deref()
+                                .is_some_and(|ch| ch.eq_ignore_ascii_case(channel))
+                        });
+                let other_scoped =
+                    categories
+                        .iter()
+                        .flat_map(|cat| cat.emotes.iter())
+                        .filter(|e| {
+                            !e.channel
+                                .as_deref()
+                                .is_some_and(|ch| ch.eq_ignore_ascii_case(channel))
+                        });
+                let requests: Vec<MediaRequest> = channel_scoped
+                    .chain(other_scoped)
+                    .map(|e| {
+                        let url = crate::backend::emotes::chat_display_url_for_view(e);
+                        crate::backend::types::media_request_for_url(e, url)
                     })
                     .take(queued_count)
                     .collect();
@@ -4465,13 +4479,27 @@ async fn do_channel_preload_async(channel: String) {
 
         let discovered_count = categories.iter().map(|cat| cat.emotes.len()).sum();
         let preload_plan = plan_channel_preload(discovered_count);
-        let requests: Vec<MediaRequest> = categories
+        let channel_scoped = categories
             .iter()
-            .flat_map(|cat| {
-                cat.emotes.iter().map(|e| {
-                    let url = e.url_1x.as_deref().unwrap_or(e.url.as_ref());
-                    crate::backend::types::media_request_for_url(e, url)
-                })
+            .flat_map(|cat| cat.emotes.iter())
+            .filter(|e| {
+                e.channel
+                    .as_deref()
+                    .is_some_and(|ch| ch.eq_ignore_ascii_case(&channel))
+            });
+        let other_scoped = categories
+            .iter()
+            .flat_map(|cat| cat.emotes.iter())
+            .filter(|e| {
+                !e.channel
+                    .as_deref()
+                    .is_some_and(|ch| ch.eq_ignore_ascii_case(&channel))
+            });
+        let requests: Vec<MediaRequest> = channel_scoped
+            .chain(other_scoped)
+            .map(|e| {
+                let url = crate::backend::emotes::chat_display_url_for_view(e);
+                crate::backend::types::media_request_for_url(e, url)
             })
             .take(preload_plan.queued)
             .collect();
@@ -5039,7 +5067,22 @@ async fn decode_animation_copy(
     .map_err(|_| MediaFetchFailure::Transient)
 }
 
-fn install_animation_from_copy(
+async fn install_decoded_animation_blocking(
+    url: &Arc<str>,
+    identity: Option<&MediaSourceId>,
+    decoded: crate::image_decode::DecodedAnimationData,
+    initial_frame_window: u16,
+) -> Option<InstalledAnimation> {
+    let url = Arc::clone(url);
+    let identity = identity.cloned();
+    tokio::task::spawn_blocking(move || {
+        install_decoded_animation(&url, identity.as_ref(), decoded, initial_frame_window)
+    })
+    .await
+    .ok()
+}
+
+async fn install_animation_from_copy(
     url: &Arc<str>,
     identity: Option<&MediaSourceId>,
     initial_frame_window: u16,
@@ -5047,14 +5090,17 @@ fn install_animation_from_copy(
     decoded: crate::image_decode::DecodedAnimationData,
 ) {
     remember_copy(&ANIMATION_BYTE_SOURCES, url, copy);
-    let installed = install_decoded_animation(url, identity, decoded, initial_frame_window);
-    crate::log_emotes!(
-        debug,
-        "[ANIMATED] Playing lower-resolution copy: url={}, copy={}, frames={}",
-        url,
-        copy,
-        installed.frame_count
-    );
+    if let Some(installed) =
+        install_decoded_animation_blocking(url, identity, decoded, initial_frame_window).await
+    {
+        crate::log_emotes!(
+            debug,
+            "[ANIMATED] Playing lower-resolution copy: url={}, copy={}, frames={}",
+            url,
+            copy,
+            installed.frame_count
+        );
+    }
 }
 
 /// How a walk over an emote's smaller copies ended.
@@ -5097,7 +5143,8 @@ async fn install_lower_resolution_animation(
                     initial_frame_window,
                     &candidate,
                     decoded,
-                );
+                )
+                .await;
                 return CopyLadder::Installed;
             }
             AnimatedDecodeOutcome::Truncated(truncation) => {
@@ -5163,7 +5210,8 @@ async fn decode_animated_url(
     if let Some(copy) = animation_byte_source(url) {
         match decode_animation_copy(&copy).await {
             Ok((_, crate::image_decode::AnimatedDecodeOutcome::Complete(decoded))) => {
-                install_animation_from_copy(url, identity, initial_frame_window, &copy, decoded);
+                install_animation_from_copy(url, identity, initial_frame_window, &copy, decoded)
+                    .await;
                 return;
             }
             // The network is failing: retry later instead of re-fetching the
@@ -5178,10 +5226,7 @@ async fn decode_animated_url(
     // The smaller-copy ladder is walked at most once per decode.
     let mut ladder_walked = false;
 
-    let disk_bytes = match DISK_LAYER.load_source_image(identity, url).await {
-        Some(bytes) => Some(bytes),
-        None => DISK_LAYER.load_image(url).await,
-    };
+    let disk_bytes = DISK_LAYER.load_image_with_identity(identity, url).await;
     if let Some(bytes) = disk_bytes {
         crate::log_cache!(
             debug,
@@ -5200,8 +5245,12 @@ async fn decode_animated_url(
         };
         let (decoded, shrinkable) = animated_decode_parts(outcome);
         if let Some(decoded) = decoded {
-            let installed = install_decoded_animation(url, identity, decoded, initial_frame_window);
-            log_installed_animation(url, &installed, "Decoded animated image from cache");
+            if let Some(installed) =
+                install_decoded_animation_blocking(url, identity, decoded, initial_frame_window)
+                    .await
+            {
+                log_installed_animation(url, &installed, "Decoded animated image from cache");
+            }
             return;
         } else {
             if shrinkable {
@@ -5271,9 +5320,16 @@ async fn decode_animated_url(
                     Err(_) => return,
                 };
                 if let Some(decoded) = decoded {
-                    let installed =
-                        install_decoded_animation(url, identity, decoded, initial_frame_window);
-                    log_installed_animation(url, &installed, "Twitch animated variant decoded");
+                    if let Some(installed) = install_decoded_animation_blocking(
+                        url,
+                        identity,
+                        decoded,
+                        initial_frame_window,
+                    )
+                    .await
+                    {
+                        log_installed_animation(url, &installed, "Twitch animated variant decoded");
+                    }
                     return;
                 }
                 crate::log_cache!(
@@ -5322,8 +5378,12 @@ async fn decode_animated_url(
         };
         let (decoded, shrinkable) = animated_decode_parts(outcome);
         if let Some(decoded) = decoded {
-            let installed = install_decoded_animation(url, identity, decoded, initial_frame_window);
-            log_installed_animation(url, &installed, "Downloaded and decoded animated image");
+            if let Some(installed) =
+                install_decoded_animation_blocking(url, identity, decoded, initial_frame_window)
+                    .await
+            {
+                log_installed_animation(url, &installed, "Downloaded and decoded animated image");
+            }
             return;
         }
         if shrinkable && !ladder_walked {
@@ -5840,13 +5900,18 @@ async fn prefetch_animated_frames_async(
     let raw_frame_bytes = decoded.raw_frame_bytes;
     let compressed_source_bytes = decoded.compressed_source_bytes;
     let source = cache_decoded_animation_source(url, None, decoded);
-    let inserted = insert_decoded_frame_window(
-        url,
-        &source,
-        start_frame,
-        decode_window,
-        Some(prefetch_token),
-    );
+    let url_owned = url.to_string();
+    let inserted = tokio::task::spawn_blocking(move || {
+        insert_decoded_frame_window(
+            &url_owned,
+            &source,
+            start_frame,
+            decode_window,
+            Some(prefetch_token),
+        )
+    })
+    .await
+    .unwrap_or(0);
 
     if inserted > 0 {
         crate::log_cache!(
