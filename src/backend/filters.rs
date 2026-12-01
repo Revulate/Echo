@@ -107,6 +107,12 @@ impl FilterStore {
         }
     }
 
+    /// Whether any enabled non-Replace filter rules are currently configured.
+    #[inline]
+    pub fn has_enabled_rules(&self) -> bool {
+        !self.compiled_rules().is_empty()
+    }
+
     /// Test a message against all enabled filters.
     pub fn test_message(&self, ctx: &TestContext) -> Vec<FilterTestResult> {
         evaluate_rules(&self.compiled_rules(), ctx)

@@ -146,7 +146,7 @@ pub(super) async fn merge_visible_history_messages(
     // runtime worker that IRC ingest shares. A catalog that changed while
     // parsing gets one more pass under the gate so committed rows match the
     // current catalog.
-    let parsed_against = history_emote_versions(channel);
+    let mut parsed_against = history_emote_versions(channel);
     let reparse_channel = channel.to_string();
     let Ok(mut messages) = tokio::task::spawn_blocking(move || {
         for message in &mut messages {
@@ -158,13 +158,37 @@ pub(super) async fn merge_visible_history_messages(
     else {
         return 0;
     };
-    let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
+    crate::backend::history::preload_emotes_from_history(&messages, channel);
+    let mut visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     if READ_SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
         return 0;
     }
     if history_emote_versions(channel) != parsed_against {
-        for message in &mut messages {
-            reparse_message_slots(message, channel, true);
+        // Drop the global commit gate before reparsing the batch off-thread so
+        // live PRIVMSG commits and UI visible-row reads are not blocked.
+        drop(visibility_commit);
+        parsed_against = history_emote_versions(channel);
+        let reparse_channel = channel.to_string();
+        messages = match tokio::task::spawn_blocking(move || {
+            for message in &mut messages {
+                reparse_message_slots(message, &reparse_channel, true);
+            }
+            messages
+        })
+        .await
+        {
+            Ok(parsed) => parsed,
+            Err(_) => return 0,
+        };
+        crate::backend::history::preload_emotes_from_history(&messages, channel);
+        visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
+        if READ_SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
+            return 0;
+        }
+        if history_emote_versions(channel) != parsed_against {
+            for message in &mut messages {
+                reparse_message_slots(message, channel, true);
+            }
         }
     }
     let mut messages = crate::backend::history::apply_blocked_visibility(messages, channel);
@@ -466,9 +490,10 @@ pub(super) async fn fill_in_missing_messages(channel: &str) -> Result<usize, Str
         disconnect_state.last_message_time_ms
     );
 
-    let fetched_msgs = match crate::backend::history::fetch_recent_messages_with_limit(
+    let fetched_msgs = match crate::backend::history::fetch_recent_messages_with_limit_tokenized(
         &channel_lower,
         limit,
+        false,
     )
     .await
     {

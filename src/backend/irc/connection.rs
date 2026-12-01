@@ -599,11 +599,14 @@ pub fn mark_message_seen(channel: &str, msg_id: &str) -> bool {
 }
 
 fn admit_received_chat_message(channel: &str, msg_id: &str) -> bool {
-    let mut receipts = CONFIRMED_LOCAL_ECHOES.lock();
-    receipts
-        .pop(&(channel.to_lowercase(), msg_id.to_string()))
-        .is_some()
-        || mark_message_seen(channel, msg_id)
+    let was_local_echo = {
+        let mut receipts = CONFIRMED_LOCAL_ECHOES.lock();
+        !receipts.is_empty()
+            && receipts
+                .pop(&(channel.to_lowercase(), msg_id.to_string()))
+                .is_some()
+    };
+    was_local_echo || mark_message_seen(channel, msg_id)
 }
 
 fn insert_confirmed_local_row(buffer: &mut MessageBuffer, message: &mut ChatMessage) -> bool {

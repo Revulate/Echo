@@ -176,9 +176,12 @@ pub(super) fn publish_resolved_message_emote_scope(
 }
 
 pub(super) fn apply_pending_message_emote_scope(channel: &str, message_id: &str) {
+    let mut pending = PENDING_MESSAGE_EMOTE_SCOPES.lock();
+    if pending.is_empty() {
+        return;
+    }
     let channel = channel.to_lowercase();
     let message_id = message_id.to_string();
-    let mut pending = PENDING_MESSAGE_EMOTE_SCOPES.lock();
     if let Some(source_channel) = pending.remove(&(channel.clone(), message_id.clone())) {
         update_buffered_message_emote_lookup_scope(&channel, &message_id, source_channel);
     }

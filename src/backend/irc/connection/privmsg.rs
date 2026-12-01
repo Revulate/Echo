@@ -113,14 +113,17 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     }
 
     {
-        let channel_key = channel_lower.clone();
-        let should_load_badges = BADGE_LOADED_CHANNELS.lock().insert(channel_key.clone());
-
-        crate::backend::twitch_api::cache_channel_id(&msg.channel_login, &msg.channel_id);
-
-        let should_load_emotes = EMOTE_LOADED_CHANNELS.lock().insert(channel_key);
+        let should_load_badges = {
+            let mut loaded = BADGE_LOADED_CHANNELS.lock();
+            !loaded.contains(&channel_lower) && loaded.insert(channel_lower.clone())
+        };
+        let should_load_emotes = {
+            let mut loaded = EMOTE_LOADED_CHANNELS.lock();
+            !loaded.contains(&channel_lower) && loaded.insert(channel_lower.clone())
+        };
 
         if should_load_badges || should_load_emotes {
+            crate::backend::twitch_api::cache_channel_id(&msg.channel_login, &msg.channel_id);
             let channel_id = msg.channel_id.clone();
             let channel_login = msg.channel_login.clone();
             let load_badges = should_load_badges;
@@ -338,11 +341,16 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         .and_then(|value| value.parse::<u32>().ok())
         .unwrap_or(0);
     let is_cheer = bits_amount > 0;
-    let badge_keys_for_highlights: Vec<String> = msg
+    let badges: smallvec::SmallVec<[Arc<str>; 4]> = msg
         .badges
         .iter()
-        .map(|badge| format_badge(&badge.name, &badge.version).to_string())
+        .map(|badge| format_badge(&badge.name, &badge.version))
         .collect();
+    let badge_keys_for_highlights: Vec<String> = if highlight_blacklisted_sender {
+        Vec::new()
+    } else {
+        badges.iter().map(|badge| badge.to_string()).collect()
+    };
     let reward_id = privmsg_tag_owned(&msg, "custom-reward-id").unwrap_or_default();
     let is_reward_message = !reward_id.is_empty();
 
@@ -351,63 +359,68 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         .unwrap_or_else(|| Utc::now().timestamp_millis());
 
     let similarity_settings = get_similarity_settings();
-    let is_similar = CHAT_MESSAGES
-        .get(&msg.channel_login)
-        .and_then(|buffer| {
-            detect_similarity(
-                &similarity_settings,
-                &content,
-                &sender_login,
-                timestamp,
-                buffer
-                    .iter_recent(similarity_settings.max_messages_to_check as usize)
-                    .map(|msg| SimilarityCandidate {
-                        content: &msg.content,
-                        sender: &msg.sender,
-                        timestamp: msg.timestamp,
-                    }),
-            )
-        })
-        .is_some();
-
-    let filter_ctx = TestContext {
-        content: content.clone(),
-        author: sender_login.clone(),
-        author_login: sender_login.clone(),
-        author_user_id: msg.sender.id.clone(),
-        author_color: color.as_ref().map(|c| c.to_string()),
-        badges: badge_names_for_filter(msg.badges.iter().map(|b| b.name.as_str())),
-        channel_name: msg.channel_login.clone(),
-        bits_amount,
-        reward_id: reward_id.clone(),
-        sub_length,
-        is_sub: msg.badges.iter().any(|b| b.name == "subscriber"),
-        is_first_msg,
-        is_returning_chatter,
-        is_action,
-        is_reply,
-        is_whisper: false,
-        is_announcement: false,
-        is_system: false,
-        is_highlighted: highlighted,
-        is_cheer,
-        is_shared_chat,
-        is_similar,
-        is_points_redeemed: is_reward_message,
-        is_reward_message,
-        is_elevated_message,
-        is_hype_chat,
-        channel_watching: true,
-        channel_live: crate::backend::bridge::get_cached_channel_live_status(&msg.channel_login),
-        ..Default::default()
+    let is_similar = if similarity_settings.enabled {
+        CHAT_MESSAGES
+            .get(&msg.channel_login)
+            .and_then(|buffer| {
+                detect_similarity(
+                    &similarity_settings,
+                    &content,
+                    &sender_login,
+                    timestamp,
+                    buffer
+                        .iter_recent(similarity_settings.max_messages_to_check as usize)
+                        .map(|msg| SimilarityCandidate {
+                            content: &msg.content,
+                            sender: &msg.sender,
+                            timestamp: msg.timestamp,
+                        }),
+                )
+            })
+            .is_some()
+    } else {
+        false
     };
 
     let exclude_self_from_filters =
         crate::backend::settings::get_exclude_user_messages_from_filter()
-            && sender_login.eq_ignore_ascii_case(&get_username_lowercase());
-    let filter_results = if exclude_self_from_filters {
+            && sender_login.eq_ignore_ascii_case(&username);
+    let filter_results = if exclude_self_from_filters || !FILTER_STORE.has_enabled_rules() {
         Vec::new()
     } else {
+        let filter_ctx = TestContext {
+            content: content.clone(),
+            author: sender_login.clone(),
+            author_login: sender_login.clone(),
+            author_user_id: msg.sender.id.clone(),
+            author_color: color.as_ref().map(|c| c.to_string()),
+            badges: badge_names_for_filter(msg.badges.iter().map(|b| b.name.as_str())),
+            channel_name: msg.channel_login.clone(),
+            bits_amount,
+            reward_id: reward_id.clone(),
+            sub_length,
+            is_sub: msg.badges.iter().any(|b| b.name == "subscriber"),
+            is_first_msg,
+            is_returning_chatter,
+            is_action,
+            is_reply,
+            is_whisper: false,
+            is_announcement: false,
+            is_system: false,
+            is_highlighted: highlighted,
+            is_cheer,
+            is_shared_chat,
+            is_similar,
+            is_points_redeemed: is_reward_message,
+            is_reward_message,
+            is_elevated_message,
+            is_hype_chat,
+            channel_watching: true,
+            channel_live: crate::backend::bridge::get_cached_channel_live_status(
+                &msg.channel_login,
+            ),
+            ..Default::default()
+        };
         FILTER_STORE.test_message(&filter_ctx)
     };
 
@@ -497,21 +510,24 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
 
     let twitch_emotes_tag = privmsg_tag_owned(&msg, "emotes");
 
+    let sender_arc: Arc<str> = Arc::from(sender_login.as_str());
+    let display_name_arc: Arc<str> = if display_name == sender_login {
+        Arc::clone(&sender_arc)
+    } else {
+        Arc::from(display_name.as_str())
+    };
+
     let mut chat_msg = ChatMessage {
         id: Arc::from(msg.message_id.as_str()),
         channel: Arc::from(msg.channel_login.as_str()),
         emote_lookup_channel: (emote_lookup_channel != msg.channel_login)
             .then(|| Arc::from(emote_lookup_channel.as_str())),
         emote_lookup_source_id: unresolved_source_room_id.map(Arc::from),
-        sender: Arc::from(sender_login.as_str()),
-        display_name: Arc::from(display_name.as_str()),
+        sender: sender_arc,
+        display_name: display_name_arc,
         content: content.into(),
         color: color.clone(),
-        badges: msg
-            .badges
-            .iter()
-            .map(|b| format_badge(&b.name, &b.version))
-            .collect(),
+        badges,
         timestamp,
         slots,
         structure_hash,

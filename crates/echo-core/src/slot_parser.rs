@@ -124,7 +124,12 @@ pub fn parse_to_slots(
     let char_positions: Vec<(usize, char)> = text.char_indices().collect();
     let char_count = char_positions.len();
 
-    let mut slots = Vec::with_capacity(16);
+    let initial_cap = if twitch_emotes.is_empty() {
+        4
+    } else {
+        (twitch_emotes.len().saturating_mul(2) + 1).max(4)
+    };
+    let mut slots = Vec::with_capacity(initial_cap);
     let mut i = 0;
     let mut current_text = String::new();
 
@@ -172,7 +177,9 @@ pub fn parse_to_slots(
             let word = get_slice(text, &char_positions, i, word_end);
 
             // Check for URL, including validated no-protocol domains.
-            if let Some(url_token) = normalize_url_token(word) {
+            if word.bytes().any(|b| b == b'.' || b == b':')
+                && let Some(url_token) = normalize_url_token(word)
+            {
                 flush_text(&mut current_text, &mut slots);
                 if !url_token.leading.is_empty() {
                     slots.push(MessageSlot::text(url_token.leading));
@@ -257,10 +264,15 @@ fn parse_ascii_to_slots(
     resolver: &dyn SlotEmoteResolver,
 ) -> Vec<MessageSlot> {
     let bytes = text.as_bytes();
-    let mut slots = Vec::with_capacity(16);
+    let has_twitch_emotes = !twitch_emotes.is_empty();
+    let initial_cap = if has_twitch_emotes {
+        (twitch_emotes.len().saturating_mul(2) + 1).max(4)
+    } else {
+        4
+    };
+    let mut slots = Vec::with_capacity(initial_cap);
     let mut i = 0usize;
     let mut current_text = String::new();
-    let has_twitch_emotes = !twitch_emotes.is_empty();
 
     while i < bytes.len() {
         if has_twitch_emotes
@@ -281,7 +293,9 @@ fn parse_ascii_to_slots(
             let word_end = find_ascii_word_end(bytes, i);
             let word = &text[i..word_end];
 
-            if let Some(url_token) = normalize_url_token(word) {
+            if word.bytes().any(|b| b == b'.' || b == b':')
+                && let Some(url_token) = normalize_url_token(word)
+            {
                 flush_text(&mut current_text, &mut slots);
                 if !url_token.leading.is_empty() {
                     slots.push(MessageSlot::text(url_token.leading));
@@ -337,6 +351,16 @@ fn parse_ascii_to_slots(
             }
 
             resolver.on_unresolved(word);
+
+            if !has_twitch_emotes && word_end > i {
+                current_text.push_str(word);
+                i = word_end;
+                if i < bytes.len() && bytes[i] == b' ' {
+                    current_text.push(' ');
+                    i += 1;
+                }
+                continue;
+            }
         }
 
         current_text.push(bytes[i] as char);

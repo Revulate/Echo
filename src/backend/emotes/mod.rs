@@ -4922,6 +4922,12 @@ pub fn schedule_channel_refresh_on_unresolved(channel: &str, token: &str) {
         return;
     }
 
+    // Reject non-candidate tokens (almost every ordinary chat word) before
+    // allocating a normalized channel key or probing DashMaps.
+    let Some(token) = unresolved_emote_refresh_candidate(token) else {
+        return;
+    };
+
     let channel_key = normalize_channel_key(channel);
     if channel_key.is_empty()
         || channel_key == "whisper"
@@ -4932,10 +4938,6 @@ pub fn schedule_channel_refresh_on_unresolved(channel: &str, token: &str) {
     if is_channel_pending(&channel_key) {
         return;
     }
-
-    let Some(token) = unresolved_emote_refresh_candidate(token) else {
-        return;
-    };
 
     let now = Instant::now();
     let seen_key = (channel_key.clone(), token.to_string());

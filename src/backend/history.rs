@@ -50,7 +50,7 @@ pub struct HistoryFetchResult {
 
 /// Extract and preload emote URLs from message history
 /// Background preloading ensures emotes are ready before messages enter viewport
-fn preload_emotes_from_history(messages: &[ChatMessage], channel: &str) {
+pub(crate) fn preload_emotes_from_history(messages: &[ChatMessage], channel: &str) {
     use super::slots::MessageSlot;
     use rustc_hash::FxHashSet;
     use std::sync::Arc;
@@ -167,7 +167,10 @@ const HISTORY_FETCH_LIMIT: u32 = 800;
 /// service is unavailable. The cache is written once the caller has merged
 /// the fetched messages into the channel's buffer.
 pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFetchResult, String> {
-    match fetch_recent_messages_with_limit(channel, HISTORY_FETCH_LIMIT).await {
+    // Callers of `fetch_recent_messages_streaming` pass the returned rows into
+    // `merge_visible_history_messages`, which tokenizes once against the
+    // channel's resolved emote catalogs and triggers history emote preloading.
+    match fetch_recent_messages_with_limit_tokenized(channel, HISTORY_FETCH_LIMIT, false).await {
         Ok(messages) if !messages.is_empty() => {
             let count = messages.len();
 
@@ -178,18 +181,21 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
                 channel
             );
 
-            preload_emotes_from_history(&messages, channel);
-
             Ok(HistoryFetchResult {
                 messages,
                 cache_fallback_error: None,
             })
         }
         Ok(_empty) => {
-            let cached = apply_blocked_visibility(
-                super::history_cache::load_channel_history(channel, true),
-                channel,
-            );
+            let load_channel = channel.to_string();
+            let cached = tokio::task::spawn_blocking(move || {
+                apply_blocked_visibility(
+                    super::history_cache::load_channel_history(&load_channel, false),
+                    &load_channel,
+                )
+            })
+            .await
+            .unwrap_or_default();
             if cached.is_empty() {
                 crate::log_net!(
                     info,
@@ -208,7 +214,6 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
                     count,
                     channel
                 );
-                preload_emotes_from_history(&cached, channel);
                 Ok(HistoryFetchResult {
                     messages: cached,
                     cache_fallback_error: None,
@@ -216,10 +221,15 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
             }
         }
         Err(e) => {
-            let cached = apply_blocked_visibility(
-                super::history_cache::load_channel_history(channel, true),
-                channel,
-            );
+            let load_channel = channel.to_string();
+            let cached = tokio::task::spawn_blocking(move || {
+                apply_blocked_visibility(
+                    super::history_cache::load_channel_history(&load_channel, false),
+                    &load_channel,
+                )
+            })
+            .await
+            .unwrap_or_default();
             if cached.is_empty() {
                 crate::log_net!(
                     warn,
@@ -237,7 +247,6 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
                     channel,
                     e
                 );
-                preload_emotes_from_history(&cached, channel);
                 Ok(HistoryFetchResult {
                     messages: cached,
                     cache_fallback_error: Some(e),
@@ -252,6 +261,17 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
 pub async fn fetch_recent_messages_with_limit(
     channel: &str,
     limit: u32,
+) -> Result<Vec<ChatMessage>, String> {
+    fetch_recent_messages_with_limit_tokenized(channel, limit, true).await
+}
+
+/// Fetch recent messages with custom limit, optionally skipping initial slot
+/// tokenization when the caller will filter and tokenize against resolved
+/// channel emote catalogs in a single pass.
+pub async fn fetch_recent_messages_with_limit_tokenized(
+    channel: &str,
+    limit: u32,
+    tokenize: bool,
 ) -> Result<Vec<ChatMessage>, String> {
     let clamped_limit = std::cmp::min(limit, 800);
     let raw_messages =
@@ -284,22 +304,35 @@ pub async fn fetch_recent_messages_with_limit(
             }
         };
 
-    let mut messages = Vec::with_capacity(raw_messages.len());
+    let channel_owned = channel.to_string();
+    tokio::task::spawn_blocking(move || {
+        let username_lower = super::settings::get_username_lowercase();
+        let channel_arc: std::sync::Arc<str> = std::sync::Arc::from(channel_owned.as_str());
+        let mut messages = Vec::with_capacity(raw_messages.len());
 
-    for raw in raw_messages {
-        match twitch_irc::message::IRCMessage::parse(&raw) {
-            Ok(msg) => {
-                if let Some(chat_msg) = convert_history_irc_message(msg, channel).await {
-                    messages.push(chat_msg);
+        for raw in raw_messages {
+            match twitch_irc::message::IRCMessage::parse(&raw) {
+                Ok(msg) => {
+                    if let Some(chat_msg) = convert_history_irc_message(
+                        msg,
+                        &channel_owned,
+                        &channel_arc,
+                        &username_lower,
+                        tokenize,
+                    ) {
+                        messages.push(chat_msg);
+                    }
+                }
+                Err(e) => {
+                    crate::log_net!(debug, "Failed to parse IRC message: {} (raw: {})", e, raw);
                 }
             }
-            Err(e) => {
-                crate::log_net!(debug, "Failed to parse IRC message: {} (raw: {})", e, raw);
-            }
         }
-    }
 
-    Ok(apply_blocked_visibility(messages, channel))
+        apply_blocked_visibility(messages, &channel_owned)
+    })
+    .await
+    .map_err(|err| format!("History parse task failed: {err}"))
 }
 
 enum RecentMessagesError {
@@ -397,24 +430,32 @@ async fn fetch_raw_recent_messages(
 /// local system rows for `/fakemsg`.
 pub async fn parse_raw_irc_message_for_channel(raw: &str, channel: &str) -> Option<ChatMessage> {
     let msg = twitch_irc::message::IRCMessage::parse(raw).ok()?;
-    let message = convert_irc_message(msg, channel).await?;
+    let username_lower = super::settings::get_username_lowercase();
+    let channel_arc: std::sync::Arc<str> = std::sync::Arc::from(channel);
+    let message = convert_irc_message(msg, channel, &channel_arc, &username_lower, true)?;
     apply_blocked_visibility(vec![message], channel).pop()
 }
 
-async fn convert_history_irc_message(
+fn convert_history_irc_message(
     msg: twitch_irc::message::IRCMessage,
     channel: &str,
+    channel_arc: &std::sync::Arc<str>,
+    username_lower: &str,
+    tokenize: bool,
 ) -> Option<ChatMessage> {
     if super::history_filter::is_history_state_only_command(&msg.command) {
         return None;
     }
 
-    convert_irc_message(msg, channel).await
+    convert_irc_message(msg, channel, channel_arc, username_lower, tokenize)
 }
 
-async fn convert_irc_message(
+fn convert_irc_message(
     msg: twitch_irc::message::IRCMessage,
     channel: &str,
+    channel_arc: &std::sync::Arc<str>,
+    username_lower: &str,
+    tokenize: bool,
 ) -> Option<ChatMessage> {
     match msg.command.as_str() {
         "PRIVMSG" => {
@@ -540,19 +581,23 @@ async fn convert_irc_message(
                         .map(|tag| std::sync::Arc::from(tag.as_str()))
                 })
                 .flatten();
-            let slots = crate::backend::slots::parser::parse_to_slots_with_gifs(
-                &clean_content,
-                &emote_lookup_channel,
-                crate::backend::emotes::EmoteSender::new(
-                    user_id.as_deref(),
-                    sender_login.as_deref().unwrap_or_default(),
-                ),
-                &twitch_emotes,
-                twitch_gifs_tag.as_deref(),
-                reply_mention_strip_len,
-            );
-            let structure_hash = compute_structure_hash(&slots);
-            let slots: std::sync::Arc<[_]> = slots.into();
+            let (slots, structure_hash): (std::sync::Arc<[_]>, u64) = if tokenize {
+                let parsed = crate::backend::slots::parser::parse_to_slots_with_gifs(
+                    &clean_content,
+                    &emote_lookup_channel,
+                    crate::backend::emotes::EmoteSender::new(
+                        user_id.as_deref(),
+                        sender_login.as_deref().unwrap_or_default(),
+                    ),
+                    &twitch_emotes,
+                    twitch_gifs_tag.as_deref(),
+                    reply_mention_strip_len,
+                );
+                let hash = compute_structure_hash(&parsed);
+                (parsed.into(), hash)
+            } else {
+                (std::sync::Arc::from([]), 0)
+            };
 
             crate::log_net!(
                 trace,
@@ -592,28 +637,34 @@ async fn convert_irc_message(
                 .keys()
                 .any(|key| key.starts_with("pinned-chat-paid-"));
 
-            let username = super::settings::get_username_lowercase();
-            let is_mention = !username.is_empty()
+            let is_mention = !username_lower.is_empty()
                 && !sender_login
                     .as_deref()
-                    .is_some_and(|login| login.eq_ignore_ascii_case(&username))
-                && super::models::contains_ascii_case_insensitive(&clean_content, &username);
+                    .is_some_and(|login| login.eq_ignore_ascii_case(username_lower))
+                && super::models::contains_ascii_case_insensitive(&clean_content, username_lower);
             let highlight_type = if is_mention {
                 Some(super::models::HighlightType::Mention)
             } else {
                 None
             };
 
+            let sender_arc: std::sync::Arc<str> = sender.into();
+            let display_name_arc: std::sync::Arc<str> = if display_name == sender_arc.as_ref() {
+                std::sync::Arc::clone(&sender_arc)
+            } else {
+                display_name.into()
+            };
+
             Some(ChatMessage {
                 id: id.into(),
-                channel: std::sync::Arc::from(channel),
+                channel: std::sync::Arc::clone(channel_arc),
                 emote_lookup_channel: (emote_lookup_channel != channel)
                     .then(|| std::sync::Arc::from(emote_lookup_channel)),
                 emote_lookup_source_id: lookup_selection
                     .unresolved_source_room_id
                     .map(std::sync::Arc::from),
-                sender: sender.into(),
-                display_name: display_name.into(),
+                sender: sender_arc,
+                display_name: display_name_arc,
                 content: clean_content.into(),
                 color: color.map(|c| std::sync::Arc::from(c.as_str())),
                 badges,
@@ -646,7 +697,7 @@ async fn convert_irc_message(
                 },
             })
         }
-        "USERNOTICE" => convert_history_usernotice(&msg, channel),
+        "USERNOTICE" => convert_history_usernotice(&msg, channel, channel_arc, tokenize),
         _ => convert_fake_system_event(&msg, channel),
     }
 }
@@ -654,6 +705,8 @@ async fn convert_irc_message(
 fn convert_history_usernotice(
     msg: &twitch_irc::message::IRCMessage,
     channel: &str,
+    channel_arc: &std::sync::Arc<str>,
+    tokenize: bool,
 ) -> Option<ChatMessage> {
     let sender_login = tag_value(msg, "login")
         .filter(|login| !login.trim().is_empty())
@@ -679,23 +732,28 @@ fn convert_history_usernotice(
         } else {
             (raw_content.clone(), false, 0)
         };
-        let twitch_emotes = tag_value(msg, "emotes")
-            .map(|tag| parse_emotes_tag_with_offset(&tag, action_offset))
-            .unwrap_or_default();
-        let slots: Vec<_> = parse_to_slots(
-            &content,
-            channel,
-            crate::backend::emotes::EmoteSender::new(user_id.as_deref(), &sender_login),
-            &twitch_emotes,
-        );
-        let structure_hash = compute_structure_hash(&slots);
+        let (slots, structure_hash): (std::sync::Arc<[_]>, u64) = if tokenize {
+            let twitch_emotes = tag_value(msg, "emotes")
+                .map(|tag| parse_emotes_tag_with_offset(&tag, action_offset))
+                .unwrap_or_default();
+            let parsed: Vec<_> = parse_to_slots(
+                &content,
+                channel,
+                crate::backend::emotes::EmoteSender::new(user_id.as_deref(), &sender_login),
+                &twitch_emotes,
+            );
+            let hash = compute_structure_hash(&parsed);
+            (parsed.into(), hash)
+        } else {
+            (std::sync::Arc::from([]), 0)
+        };
         let badges = tag_value(msg, "badges")
             .map(|badges| badges.split(',').map(std::sync::Arc::from).collect())
             .unwrap_or_default();
 
         return Some(ChatMessage {
             id: format!("{base_id}:content").into(),
-            channel: channel.into(),
+            channel: std::sync::Arc::clone(channel_arc),
             emote_lookup_channel: None,
             emote_lookup_source_id: None,
             sender: sender_login.into(),
@@ -706,7 +764,7 @@ fn convert_history_usernotice(
                 .map(Into::into),
             badges,
             timestamp,
-            slots: slots.into(),
+            slots,
             structure_hash,
             reply: None,
             flags: MessageFlags {
