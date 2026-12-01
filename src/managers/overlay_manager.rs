@@ -313,7 +313,7 @@ impl OverlayManager {
 
     pub fn close_autocomplete(&mut self, cx: &mut Context<Self>) {
         self.autocomplete.update(cx, |ac, _| {
-            ac.state.close();
+            ac.release_closed_caches();
         });
         self.remove_escape_layer(EscapeLayer::Autocomplete);
     }

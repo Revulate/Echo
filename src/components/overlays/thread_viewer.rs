@@ -683,6 +683,11 @@ impl ThreadViewer {
 impl Render for ThreadViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.state.is_open {
+            if !self.thread_messages.is_empty() {
+                self.thread_messages = Vec::new();
+                self.refresh_gate = None;
+            }
+            self.reply_autocomplete.release_closed_caches();
             return div().into_any_element();
         }
 

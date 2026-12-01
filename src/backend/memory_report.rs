@@ -144,6 +144,7 @@ pub fn log_memory_breakdown(ui: UiMemoryCounts) {
     let (ws_bytes, private_bytes) = process_memory();
     let (_alloc_rss, alloc_peak_rss, alloc_commit, alloc_peak_commit) = allocator_memory();
     let accounted = decoded_total
+        + uri_images.resident_bytes
         + layout_est
         + message_bytes
         + emote_bytes

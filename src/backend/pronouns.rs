@@ -33,6 +33,7 @@ static PRONOUN_FETCHES_IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> =
 /// generation: a routing change clears it, since failures may have been the proxy.
 static PRONOUN_MISSES: LazyLock<Mutex<(u64, HashMap<String, Instant>)>> =
     LazyLock::new(|| Mutex::new((crate::backend::http::proxy_generation(), HashMap::new())));
+const PRONOUN_CACHE_CAPACITY: usize = 4096;
 const PRONOUN_MISS_TTL: Duration = Duration::from_secs(5 * 60);
 const PRONOUN_MISS_CAPACITY: usize = 4096;
 
@@ -130,6 +131,20 @@ pub async fn fetch_pronouns(username: &str) -> Option<String> {
                 let pronouns = format_pronoun_id(pronoun_id);
 
                 let mut cache = PRONOUN_CACHE.lock_or_recover();
+                if cache.len() >= PRONOUN_CACHE_CAPACITY {
+                    cache.retain(|_, info| info.is_valid());
+                    if cache.len() >= PRONOUN_CACHE_CAPACITY {
+                        let excess = cache.len() - PRONOUN_CACHE_CAPACITY / 2;
+                        let mut oldest: Vec<(String, Instant)> = cache
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.fetched_at))
+                            .collect();
+                        oldest.select_nth_unstable_by_key(excess, |(_, at)| *at);
+                        for (key, _) in oldest.into_iter().take(excess) {
+                            cache.remove(&key);
+                        }
+                    }
+                }
                 cache.insert(
                     username_lower,
                     PronounInfo {

@@ -257,10 +257,15 @@ pub struct EmotePicker {
 }
 
 impl EmotePicker {
-    /// Create a new emote picker. Search input is lazily initialized on first render.
+    /// Create a new emote picker. Emote lists and search index are loaded lazily
+    /// on first open so startup does not allocate and retain ~3,800 emoji records
+    /// and a search index if the picker is never opened.
     pub fn new(state: EmotePickerState) -> Self {
+        let should_load = state.is_open;
         let mut core = EmotePickerCore::new(state.channel.clone());
-        core.load_emotes();
+        if should_load {
+            core.load_emotes();
+        }
 
         let mut picker = Self {
             state,
@@ -273,7 +278,7 @@ impl EmotePicker {
             animation_waker_running: false,
             animation_waker_generation: 0,
             last_animation_frame_signature: None,
-            closed_state_cleared: false,
+            closed_state_cleared: !should_load,
             pending_selections: VecDeque::new(),
             focus_return_split_id: None,
             grid: PickerGrid::new(
@@ -284,10 +289,12 @@ impl EmotePicker {
             ),
         };
 
-        picker.grid.rebuild_virtual_rows();
+        if should_load {
+            picker.grid.rebuild_virtual_rows();
 
-        if !picker.grid.core.flat_emotes.is_empty() {
-            picker.grid.prefetch_initial();
+            if !picker.grid.core.flat_emotes.is_empty() {
+                picker.grid.prefetch_initial();
+            }
         }
         picker
     }

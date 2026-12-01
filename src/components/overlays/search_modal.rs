@@ -217,6 +217,8 @@ impl SearchModal {
 
     pub(crate) fn close_and_restore_focus(&mut self, window: &mut Window, cx: &mut App) {
         self.state.close();
+        self.state.results = Vec::new();
+        self.page_rows = Vec::new();
         self.expanded = false;
         self.docked_channel = None;
         match self

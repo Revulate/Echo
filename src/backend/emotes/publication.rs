@@ -108,6 +108,7 @@ pub fn remove_channel_emotes(channel: &str) {
     if CHANNEL_CATALOG_PENDING.remove(&cache_key).is_some() {
         EMOTE_CACHE.channels.remove(&cache_key);
         EMOTE_CACHE.channel_emote_set_ids.remove(&cache_key);
+        invalidate_seventv_channel_fetch_cache(&cache_key);
     } else {
         retain_closed_channel_catalog(&cache_key);
     }
@@ -173,6 +174,7 @@ fn drop_closed_channel_catalogs(keys: Vec<String>) {
         if crate::backend::irc::is_channel_closed(&key) {
             EMOTE_CACHE.channels.remove(&key);
             EMOTE_CACHE.channel_emote_set_ids.remove(&key);
+            invalidate_seventv_channel_fetch_cache(&key);
         }
     }
 }

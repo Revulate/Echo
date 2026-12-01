@@ -243,6 +243,12 @@ impl EmotePreferences {
         self.data.usage_counts.get(&key).copied().unwrap_or(0)
     }
 
+    /// Borrow the recorded non-zero usage counts.
+    #[inline]
+    pub fn usage_counts(&self) -> &HashMap<String, u32> {
+        &self.data.usage_counts
+    }
+
     // ========================================================================
     // Category Collapse State
     // ========================================================================

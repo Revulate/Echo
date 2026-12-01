@@ -569,6 +569,14 @@ impl Autocomplete {
             .map(|emote| Arc::new(backend::Emote::from(emote)))
     }
 
+    pub fn release_closed_caches(&mut self) {
+        self.state.close();
+        self.suggestions = Vec::new();
+        self.emote_search_index = None;
+        self.emote_index_channel = String::new();
+        self.emote_index_generations = None;
+    }
+
     fn advance_suggestion_revision(&mut self) {
         self.suggestion_revision = self.suggestion_revision.wrapping_add(1);
     }

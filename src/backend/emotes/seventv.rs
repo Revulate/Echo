@@ -214,25 +214,24 @@ pub(super) fn find_seventv_resolution_files(
     Option<&SevenTvFile>,
     Option<&SevenTvFile>,
 ) {
-    let find_res = |scale: &str| {
+    let find_res = |scale: &str, webp: &str, png: &str| {
         files
             .iter()
-            .find(|f| f.name == format!("{scale}.webp"))
-            .or_else(|| files.iter().find(|f| f.name == format!("{scale}.png")))
+            .find(|f| f.name == webp)
+            .or_else(|| files.iter().find(|f| f.name == png))
             .or_else(|| {
                 files.iter().find(|f| {
                     f.name.contains(scale)
-                        && matches!(
-                            f.format.to_ascii_uppercase().as_str(),
-                            "WEBP" | "PNG" | "GIF"
-                        )
+                        && (f.format.eq_ignore_ascii_case("WEBP")
+                            || f.format.eq_ignore_ascii_case("PNG")
+                            || f.format.eq_ignore_ascii_case("GIF"))
                 })
             })
     };
     (
-        find_res("1x"),
-        find_res("2x"),
-        find_res("4x").or_else(|| find_res("3x")),
+        find_res("1x", "1x.webp", "1x.png"),
+        find_res("2x", "2x.webp", "2x.png"),
+        find_res("4x", "4x.webp", "4x.png").or_else(|| find_res("3x", "3x.webp", "3x.png")),
     )
 }
 
@@ -851,7 +850,21 @@ pub(super) fn convert_seventv_emote(e: SevenTvEmote, channel: Option<&str>) -> O
         .and_then(|owner| owner.display_name.or(owner.username));
 
     let base_url = normalize_seventv_host(&e.data.host.url);
-    let default_url = build_seventv_url_from_base(&base_url, &default_file.name);
+    let url_1x: Option<Arc<str>> =
+        file_1x.map(|f| Arc::from(build_seventv_url_from_base(&base_url, &f.name)));
+    let url_2x: Option<Arc<str>> =
+        file_2x.map(|f| Arc::from(build_seventv_url_from_base(&base_url, &f.name)));
+    let url_4x: Option<Arc<str>> =
+        file_4x.map(|f| Arc::from(build_seventv_url_from_base(&base_url, &f.name)));
+    let default_url: Arc<str> = if file_1x.is_some_and(|f| f.name == default_file.name) {
+        Arc::clone(url_1x.as_ref().expect("file_1x checked above"))
+    } else if file_2x.is_some_and(|f| f.name == default_file.name) {
+        Arc::clone(url_2x.as_ref().expect("file_2x checked above"))
+    } else if file_4x.is_some_and(|f| f.name == default_file.name) {
+        Arc::clone(url_4x.as_ref().expect("file_4x checked above"))
+    } else {
+        Arc::from(build_seventv_url_from_base(&base_url, &default_file.name))
+    };
 
     // Prefer the smallest available source for logical dimensions, but fall
     // through when that file has missing/invalid geometry. Keep width/height
@@ -902,9 +915,9 @@ pub(super) fn convert_seventv_emote(e: SevenTvEmote, channel: Option<&str>) -> O
         || default_file.format.eq_ignore_ascii_case("GIF");
 
     Some(Emote {
-        id: Arc::from(e.id.clone()),
+        id: Arc::from(e.id),
         name: Arc::from(e.name),
-        url: Arc::from(default_url),
+        url: default_url,
         provider: EmoteProvider::SevenTV,
         channel: channel.map(Arc::from),
         original_name: original_name.map(Arc::from),
@@ -912,9 +925,9 @@ pub(super) fn convert_seventv_emote(e: SevenTvEmote, channel: Option<&str>) -> O
         twitch_owner_login: None,
         twitch_owner_id: None,
         twitch_emote_type: None,
-        url_1x: file_1x.map(|f| Arc::from(build_seventv_url_from_base(&base_url, &f.name))),
-        url_2x: file_2x.map(|f| Arc::from(build_seventv_url_from_base(&base_url, &f.name))),
-        url_4x: file_4x.map(|f| Arc::from(build_seventv_url_from_base(&base_url, &f.name))),
+        url_1x,
+        url_2x,
+        url_4x,
         zero_width: (e.data.flags & 256) != 0,
         is_animated,
         width,

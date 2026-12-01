@@ -85,6 +85,7 @@ fn bttv_emote_url(id: &str, scale: &str) -> String {
 }
 
 fn convert_bttv_emotes(emotes: Vec<BTTVEmote>, channel: Option<&str>) -> Vec<Emote> {
+    let channel_arc: Option<Arc<str>> = channel.map(Arc::from);
     emotes
         .into_iter()
         .map(|e| {
@@ -95,20 +96,23 @@ fn convert_bttv_emotes(emotes: Vec<BTTVEmote>, channel: Option<&str>) -> Vec<Emo
                 }
                 _ => (None, None),
             };
+            let url_1x: Arc<str> = Arc::from(bttv_emote_url(&e.id, "1x"));
+            let url_2x: Arc<str> = Arc::from(bttv_emote_url(&e.id, "2x"));
+            let url_4x: Arc<str> = Arc::from(bttv_emote_url(&e.id, "3x"));
             Emote {
-                id: Arc::from(e.id.clone()),
+                id: Arc::from(e.id),
                 name: Arc::from(e.code),
-                url: Arc::from(bttv_emote_url(&e.id, "1x")),
+                url: Arc::clone(&url_1x),
                 provider: EmoteProvider::BTTV,
-                channel: channel.map(Arc::from),
+                channel: channel_arc.clone(),
                 original_name: None,
                 creator_name: None,
                 twitch_owner_login: None,
                 twitch_owner_id: None,
                 twitch_emote_type: None,
-                url_1x: Some(Arc::from(bttv_emote_url(&e.id, "1x"))),
-                url_2x: Some(Arc::from(bttv_emote_url(&e.id, "2x"))),
-                url_4x: Some(Arc::from(bttv_emote_url(&e.id, "3x"))),
+                url_1x: Some(url_1x),
+                url_2x: Some(url_2x),
+                url_4x: Some(url_4x),
                 zero_width: false,
                 is_animated,
                 width,

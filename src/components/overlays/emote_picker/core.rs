@@ -1004,13 +1004,13 @@ impl EmotePickerCore {
     /// metadata/search side so opening a large picker does not permanently
     /// raise normal chat memory.
     pub fn clear_heavy_caches(&mut self) {
-        self.search_query.clear();
+        self.search_query = String::new();
         self.categories = Arc::new(Vec::new());
-        self.grid_items.clear();
-        self.flat_emotes.clear();
+        self.grid_items = Vec::new();
+        self.flat_emotes = Vec::new();
         self.all_emotes_cache = Arc::new(Vec::new());
         self.search_index = Arc::new(EmoteSearchIndex::default());
-        self.cached_favorites.clear();
+        self.cached_favorites = HashSet::new();
         self.categories_signature = 0;
         self.last_channel_emote_version = 0;
         self.last_global_emote_version = 0;
@@ -1448,18 +1448,8 @@ impl EmotePickerCore {
         record_picker_stage(stage, started_at, self.flat_emotes.len());
     }
 
-    fn build_usage_counts(&self, all: &[Arc<Emote>]) -> HashMap<String, u32> {
-        let prefs = get_preferences();
-        let mut usage_counts: HashMap<String, u32> = HashMap::with_capacity(all.len());
-        for emote in all {
-            let key = emote_preference_key(emote);
-            if usage_counts.contains_key(&key) {
-                continue;
-            }
-            let count = prefs.get_usage_count(&emote.id, provider_preference_key(&emote.provider));
-            usage_counts.insert(key, count);
-        }
-        usage_counts
+    fn build_usage_counts(&self, _all: &[Arc<Emote>]) -> HashMap<String, u32> {
+        get_preferences().usage_counts().clone()
     }
 
     /// Check if a Twitch channel name is a "special" global-like channel

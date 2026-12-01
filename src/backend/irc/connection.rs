@@ -1021,6 +1021,8 @@ fn clear_channel_runtime_state(channel: &str) {
     BADGE_LOADED_CHANNELS.lock().remove(&channel_norm);
     EMOTE_LOADED_CHANNELS.lock().remove(&channel_norm);
     CHANNEL_DISCONNECT_STATES.write().remove(&channel_norm);
+    let channel_id = crate::backend::twitch_api::get_cached_channel_id(&channel_norm);
+    TWITCH_BADGE_CACHE.clear_channel(&channel_norm, channel_id.as_deref());
     crate::backend::twitch_api::clear_channel_lookup_state(&channel_norm);
     crate::backend::bridge::forget_channel_stream_metadata(&channel_norm);
     crate::backend::channel_lifecycle::get_lifecycle_manager().remove_channel(&channel_norm);

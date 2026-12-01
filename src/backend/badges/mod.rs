@@ -234,6 +234,19 @@ impl TwitchBadgeCache {
         *self.token.write().await = Some(token);
     }
 
+    /// Release per-channel badge entries when a channel is closed.
+    pub fn clear_channel(&self, channel_login: &str, channel_id: Option<&str>) {
+        let login_key = channel_login.trim_start_matches('#').to_lowercase();
+        if !login_key.is_empty() {
+            self.ffz_channel_badges.remove(&login_key);
+        }
+        if let Some(id) = channel_id
+            && !id.is_empty()
+        {
+            self.channels.remove(id);
+        }
+    }
+
     /// Clear the OAuth token (used when entering anonymous mode)
     pub async fn clear_token(&self) {
         *self.token.write().await = None;

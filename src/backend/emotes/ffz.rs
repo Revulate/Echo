@@ -291,6 +291,7 @@ where
 }
 
 fn convert_ffz_emotes(emotes: &[FFZEmote], channel: Option<&str>) -> Vec<Emote> {
+    let channel_arc: Option<Arc<str>> = channel.map(Arc::from);
     emotes
         .iter()
         .filter_map(|e| {
@@ -301,11 +302,21 @@ fn convert_ffz_emotes(emotes: &[FFZEmote], channel: Option<&str>) -> Vec<Emote> 
                     .or_else(|| normalize_ffz_url(&e.animated, "1"))
                     .or_else(|| normalize_ffz_url(&e.animated, "4"))
             };
-            let url_1x = animated_variant("1").or_else(|| normalize_ffz_url(&e.urls, "1"));
-            let url_2x = animated_variant("2").or_else(|| normalize_ffz_url(&e.urls, "2"));
-            let url_4x = animated_variant("4").or_else(|| normalize_ffz_url(&e.urls, "4"));
+            let url_1x: Option<Arc<str>> = animated_variant("1")
+                .or_else(|| normalize_ffz_url(&e.urls, "1"))
+                .map(Arc::from);
+            let url_2x: Option<Arc<str>> = animated_variant("2")
+                .or_else(|| normalize_ffz_url(&e.urls, "2"))
+                .map(Arc::from);
+            let url_4x: Option<Arc<str>> = animated_variant("4")
+                .or_else(|| normalize_ffz_url(&e.urls, "4"))
+                .map(Arc::from);
 
-            let default_url = url_1x.clone().or(url_2x.clone()).or(url_4x.clone())?;
+            let default_url = url_1x
+                .as_ref()
+                .or(url_2x.as_ref())
+                .or(url_4x.as_ref())
+                .map(Arc::clone)?;
 
             let is_animated = has_animated_map
                 || [url_1x.as_deref(), url_2x.as_deref(), url_4x.as_deref()]
@@ -321,18 +332,18 @@ fn convert_ffz_emotes(emotes: &[FFZEmote], channel: Option<&str>) -> Vec<Emote> 
             };
             Some(Emote {
                 id: Arc::from(e.id.to_string()),
-                name: Arc::from(e.name.clone()),
-                url: Arc::from(default_url),
+                name: Arc::from(e.name.as_str()),
+                url: default_url,
                 provider: EmoteProvider::FFZ,
-                channel: channel.map(Arc::from),
+                channel: channel_arc.clone(),
                 original_name: None,
                 creator_name: None,
                 twitch_owner_login: None,
                 twitch_owner_id: None,
                 twitch_emote_type: None,
-                url_1x: url_1x.map(Arc::from),
-                url_2x: url_2x.map(Arc::from),
-                url_4x: url_4x.map(Arc::from),
+                url_1x,
+                url_2x,
+                url_4x,
                 zero_width: false,
                 is_animated,
                 width,

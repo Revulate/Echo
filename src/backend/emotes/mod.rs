@@ -4888,6 +4888,7 @@ pub fn prune_tracking_maps() {
             pruned += 1;
         }
     }
+    prune_seventv_channel_fetch_cache();
 
     CHANNEL_MISS_REFRESH_LAST_AT.retain(|_, v| {
         let keep = *v > cutoff;

@@ -212,6 +212,9 @@ impl ChatterList {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.state.is_open = false;
+        self.state.chatters = Arc::new(Vec::new());
+        self.visible_indices = Arc::new(Vec::new());
+        self.state.total_count = 0;
         cx.notify();
     }
 
