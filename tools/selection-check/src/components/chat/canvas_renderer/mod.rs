@@ -22,7 +22,7 @@ pub mod layout {
     pub struct CanvasMessageLayout {
         pub source_text: String,
         #[allow(dead_code)] // read by selection.rs's own unit tests
-        pub source_char_positions: Vec<f32>,
+        pub source_char_len: usize,
         pub segments: Vec<LayoutSegment>,
     }
 
@@ -31,7 +31,7 @@ pub mod layout {
         pub fn new(_message_id: String, _channel: &str) -> Self {
             Self {
                 source_text: String::new(),
-                source_char_positions: Vec::new(),
+                source_char_len: 0,
                 segments: Vec::new(),
             }
         }

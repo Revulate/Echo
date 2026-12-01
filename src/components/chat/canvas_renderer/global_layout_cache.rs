@@ -223,7 +223,7 @@ fn cost_weight_for(layout: &CanvasMessageLayout) -> u32 {
         + layout.text_paint_commands.len()
         + layout.image_paint_commands.len()
         + layout.hitbox_regions.len()
-        + layout.source_char_positions.len() / 8
+        + layout.source_char_len / 8
         + layout.source_text.len() / 32;
 
     match approx {

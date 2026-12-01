@@ -42,7 +42,6 @@ pub(super) fn build_day_divider_layout(
 ) {
     layout.height = DAY_DIVIDER_ROW_HEIGHT;
     layout.line_count = 1;
-    layout.line_y_positions.push(0.0);
 
     let label_text = SharedString::from(date_iso);
     let text_width = measure_day_divider_label(&label_text, window);

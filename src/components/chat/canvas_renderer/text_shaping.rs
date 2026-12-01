@@ -234,10 +234,6 @@ fn contains_url(text: &str) -> bool {
     text.contains("http://") || text.contains("https://")
 }
 
-/// Use per-character prefix measurement for short runs to keep hit-testing and selection
-/// tightly aligned with painted glyph positions (kerning/ligatures/subpixel).
-const PRECISE_CHAR_POSITION_MAX: usize = 64;
-
 #[inline]
 fn push_wrapped_non_whitespace_run(builder: &mut LayoutBuilder<'_>, run: &str, color: Hsla) {
     let run_width = builder.measure_text_width(run, false);

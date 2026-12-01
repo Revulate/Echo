@@ -3,7 +3,6 @@
 //! Replaces the hardcoded character width estimation with actual GPUI text measurement.
 //! Provides pixel-perfect text positioning for crystal-clear rendering.
 
-use dashmap::DashMap;
 use gpui::{
     App, Font, FontFeatures, FontStyle, FontWeight, Pixels, SharedString, TextRun, Window, px,
 };
@@ -111,11 +110,14 @@ pub fn scaled_font_size() -> f32 {
 // Cached Font Metrics
 // ============================================================================
 
+/// Sentinel value for an unpopulated slot in `CachedFontMetrics::ascii_advances`.
+const UNSET_ADVANCE: f32 = -1.0;
+
 /// Cached metrics for a specific font configuration
 #[derive(Clone, Debug)]
 pub struct CachedFontMetrics {
-    /// Per-character advance widths measured from GPUI
-    pub char_advances: DashMap<char, f32>,
+    /// Per-ASCII-character advance widths measured from GPUI (`< 0.0` = unset)
+    ascii_advances: [f32; 128],
     /// Space width (common lookup)
     pub space_width: f32,
     /// Average character width for unknown characters
@@ -127,10 +129,30 @@ pub struct CachedFontMetrics {
 impl Default for CachedFontMetrics {
     fn default() -> Self {
         Self {
-            char_advances: DashMap::with_capacity(256),
+            ascii_advances: [UNSET_ADVANCE; 128],
             space_width: 4.0,
             average_width: 7.0,
             is_initialized: false,
+        }
+    }
+}
+
+impl CachedFontMetrics {
+    #[inline]
+    fn set_ascii(&mut self, ch: char, width: f32) {
+        let idx = ch as usize;
+        if idx < self.ascii_advances.len() {
+            self.ascii_advances[idx] = width;
+        }
+    }
+
+    #[inline]
+    fn ascii_advance(&self, byte: u8) -> f32 {
+        let width = self.ascii_advances[byte as usize];
+        if width >= 0.0 {
+            width
+        } else {
+            self.average_width
         }
     }
 }
@@ -174,19 +196,19 @@ impl FontMetricsProvider {
 
     /// Create estimated metrics (fallback when GPUI not available)
     fn create_estimated_metrics() -> CachedFontMetrics {
-        let metrics = CachedFontMetrics::default();
+        let mut metrics = CachedFontMetrics::default();
 
         // Pre-populate with estimated character widths for common ASCII
         // These are calibrated for 14px system font and slightly overestimate
 
         // Very narrow characters (3-4px)
         for c in ['i', 'l', '|', '!', '.', ',', ';', '\'', '`', 'I', 'j', '1'] {
-            metrics.char_advances.insert(c, 4.0);
+            metrics.set_ascii(c, 4.0);
         }
 
         // Narrow characters (5px)
         for c in [':', 'f', 't', 'r', '(', ')', '[', ']', '{', '}'] {
-            metrics.char_advances.insert(c, 5.0);
+            metrics.set_ascii(c, 5.0);
         }
 
         // Medium-narrow characters (6-7px)
@@ -194,7 +216,7 @@ impl FontMetricsProvider {
             'a', 'c', 'e', 'g', 'n', 'o', 'p', 'q', 's', 'u', 'v', 'x', 'y', 'z', '2', '3', '4',
             '5', '6', '7', '8', '9', '0', '-', '_', '"', '/',
         ] {
-            metrics.char_advances.insert(c, 7.0);
+            metrics.set_ascii(c, 7.0);
         }
 
         // Medium characters (8px)
@@ -202,45 +224,46 @@ impl FontMetricsProvider {
             'b', 'd', 'h', 'k', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'N', 'O',
             'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'X', 'Y', 'Z', '?', '+', '=', '<', '>',
         ] {
-            metrics.char_advances.insert(c, 8.0);
+            metrics.set_ascii(c, 8.0);
         }
 
         // Wide characters (10px)
         for c in ['m', 'w', 'M', 'W', '@', '#', '$', '%', '&', '*', '~'] {
-            metrics.char_advances.insert(c, 10.0);
+            metrics.set_ascii(c, 10.0);
         }
 
         // Space
-        metrics.char_advances.insert(' ', 4.0);
+        metrics.set_ascii(' ', 4.0);
 
         // Tab
-        metrics.char_advances.insert('\t', 32.0);
+        metrics.set_ascii('\t', 32.0);
 
-        CachedFontMetrics {
-            char_advances: metrics.char_advances,
-            space_width: 4.0,
-            average_width: 7.0,
-            is_initialized: false,
-        }
+        metrics.space_width = 4.0;
+        metrics.average_width = 7.0;
+        metrics.is_initialized = false;
+        metrics
     }
 
     /// Create estimated bold metrics
     fn create_estimated_metrics_bold() -> CachedFontMetrics {
         let normal = Self::create_estimated_metrics();
-        let bold = CachedFontMetrics::default();
+        let mut bold = CachedFontMetrics::default();
 
         // Copy with bold multiplier
-        for entry in normal.char_advances.iter() {
-            bold.char_advances
-                .insert(*entry.key(), *entry.value() * BOLD_MULTIPLIER);
+        for (dst, &src) in bold
+            .ascii_advances
+            .iter_mut()
+            .zip(normal.ascii_advances.iter())
+        {
+            if src >= 0.0 {
+                *dst = src * BOLD_MULTIPLIER;
+            }
         }
 
-        CachedFontMetrics {
-            char_advances: bold.char_advances,
-            space_width: normal.space_width * BOLD_MULTIPLIER,
-            average_width: normal.average_width * BOLD_MULTIPLIER,
-            is_initialized: false,
-        }
+        bold.space_width = normal.space_width * BOLD_MULTIPLIER;
+        bold.average_width = normal.average_width * BOLD_MULTIPLIER;
+        bold.is_initialized = false;
+        bold
     }
 
     /// Initialize metrics using GPUI's text system (call once with context)
@@ -250,44 +273,45 @@ impl FontMetricsProvider {
         }
 
         // Measure common ASCII characters
-        let test_chars: Vec<char> = (32u8..127u8).map(|b| b as char).collect();
-
-        for &ch in &test_chars {
+        for b in 32u8..127u8 {
+            let ch = b as char;
             if let Some(width) = self.measure_char_with_gpui(ch, false, window) {
-                self.normal_metrics.char_advances.insert(ch, width);
+                self.normal_metrics.set_ascii(ch, width);
             }
             if let Some(width) = self.measure_char_with_gpui(ch, true, window) {
-                self.bold_metrics.char_advances.insert(ch, width);
+                self.bold_metrics.set_ascii(ch, width);
             }
         }
 
         // Update space width and average
-        if let Some(space) = self.normal_metrics.char_advances.get(&' ') {
-            self.normal_metrics.space_width = *space;
+        let normal_space = self.normal_metrics.ascii_advances[b' ' as usize];
+        if normal_space >= 0.0 {
+            self.normal_metrics.space_width = normal_space;
         }
-        if let Some(space) = self.bold_metrics.char_advances.get(&' ') {
-            self.bold_metrics.space_width = *space;
+        let bold_space = self.bold_metrics.ascii_advances[b' ' as usize];
+        if bold_space >= 0.0 {
+            self.bold_metrics.space_width = bold_space;
         }
 
         // Calculate actual average from measured characters
-        let total: f32 = self
+        let (total, count) = self
             .normal_metrics
-            .char_advances
+            .ascii_advances
             .iter()
-            .map(|e| *e.value())
-            .sum();
-        let count = self.normal_metrics.char_advances.len();
+            .copied()
+            .filter(|&w| w >= 0.0)
+            .fold((0.0f32, 0usize), |(sum, n), w| (sum + w, n + 1));
         if count > 0 {
             self.normal_metrics.average_width = total / count as f32;
         }
 
-        let total_bold: f32 = self
+        let (total_bold, count_bold) = self
             .bold_metrics
-            .char_advances
+            .ascii_advances
             .iter()
-            .map(|e| *e.value())
-            .sum();
-        let count_bold = self.bold_metrics.char_advances.len();
+            .copied()
+            .filter(|&w| w >= 0.0)
+            .fold((0.0f32, 0usize), |(sum, n), w| (sum + w, n + 1));
         if count_bold > 0 {
             self.bold_metrics.average_width = total_bold / count_bold as f32;
         }
@@ -345,26 +369,29 @@ impl FontMetricsProvider {
             &self.normal_metrics
         };
 
-        if let Some(width) = metrics.char_advances.get(&ch) {
-            return *width;
+        let code = ch as u32;
+        if code < 128 {
+            return metrics.ascii_advance(code as u8);
         }
 
-        // For emoji and other wide characters, estimate based on character width hint
-        if ch.is_ascii() {
-            metrics.average_width
-        } else {
-            // Non-ASCII typically wider (emoji, CJK, etc.)
-            metrics.average_width * 2.0
-        }
+        // Non-ASCII typically wider (emoji, CJK, etc.)
+        metrics.average_width * 2.0
     }
 
     /// Measure string width using cached character widths
     pub fn measure_string(&self, text: &str, is_bold: bool) -> f32 {
         let scale = ports::font_scale();
-        text.chars()
-            .map(|c| self.char_width(c, is_bold))
-            .sum::<f32>()
-            * scale
+        let metrics = if is_bold {
+            &self.bold_metrics
+        } else {
+            &self.normal_metrics
+        };
+        let sum: f32 = if text.is_ascii() {
+            text.bytes().map(|b| metrics.ascii_advance(b)).sum()
+        } else {
+            text.chars().map(|c| self.char_width(c, is_bold)).sum()
+        };
+        sum * scale
     }
 
     /// Measure string width with GPUI for accuracy (when context available)
@@ -422,18 +449,29 @@ impl FontMetricsProvider {
         text: &str,
         start_x: f32,
         is_bold: bool,
-        source_positions: &mut SmallVec<[f32; 48]>,
         pending_positions: &mut SmallVec<[f32; 24]>,
         source_text: &mut String,
     ) -> f32 {
         let scale = ports::font_scale();
+        let metrics = if is_bold {
+            &self.bold_metrics
+        } else {
+            &self.normal_metrics
+        };
         let mut x = start_x;
+        source_text.push_str(text);
 
-        for ch in text.chars() {
-            source_positions.push(x);
-            pending_positions.push(x);
-            source_text.push(ch);
-            x += self.char_width(ch, is_bold) * scale;
+        if text.is_ascii() {
+            pending_positions.reserve(text.len());
+            for byte in text.bytes() {
+                pending_positions.push(x);
+                x += metrics.ascii_advance(byte) * scale;
+            }
+        } else {
+            for ch in text.chars() {
+                pending_positions.push(x);
+                x += self.char_width(ch, is_bold) * scale;
+            }
         }
 
         x

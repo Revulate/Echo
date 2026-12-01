@@ -143,7 +143,7 @@ pub(super) fn paint_text_direct(
 }
 
 #[inline]
-pub(super) fn cached_shape_line(
+pub(in crate::components::chat::canvas_renderer) fn cached_shape_line(
     text: &SharedString,
     font_size: f32,
     runs: &[TextRun],

@@ -96,6 +96,7 @@ use self::state::{
     PaintedAnimationSlots, PendingTextClick, PreloadState, ScrollController, SelectionGranularity,
     UNSLOTTED_IMAGE_STATE_SHIFT, UNSLOTTED_NAME_PAINT, ViewportFrameState, WakeState,
 };
+pub(in crate::components::chat::canvas_renderer) use self::text_paint::cached_shape_line;
 use self::trace::{CanvasRenderTraceGuard, RENDER_TRACE_ENABLED, SCROLL_SMOKE_TRACE_ENABLED};
 use self::viewport_element::render_visible_rows_viewport_element;
 use self::visible_rows::{ScrollDirection, VisibleRenderRow};

@@ -65,13 +65,9 @@ pub(super) struct LayoutBuilder<'a> {
     /// Mention highlight regions (x, y, width, height)
     pub(super) mention_highlights: SmallVec<[(f32, f32, f32, f32); 4]>,
 
-    /// Selection map line offsets
-    pub(super) line_offsets: Vec<usize>,
     /// Total source text length in characters (Unicode scalar values)
     pub(super) source_offset: usize,
-    /// Absolute X positions for each character (for selection highlighting)
-    pub(super) source_char_positions: SmallVec<[f32; 48]>,
-    /// Source text for clipboard (built alongside positions for consistency)
+    /// Source text for clipboard
     pub(super) source_text: String,
 
     /// Twitch/BTTV URLs that did not have decoded dimensions when this layout
@@ -99,9 +95,6 @@ pub(super) struct LayoutBuilder<'a> {
 
     /// Buffer for current line items (committed on wrap or finalize)
     pub(super) line_buffer: LineBuffer,
-
-    /// Y positions for each committed line (for selection hit testing)
-    pub(super) line_y_positions: SmallVec<[f32; 8]>,
 
     /// Index where hitboxes for current line start (for Y adjustment after commit)
     pub(super) line_hitbox_start_idx: usize,
@@ -140,8 +133,6 @@ impl<'a> LayoutBuilder<'a> {
         strike_content: bool,
     ) -> Self {
         let initial_y = MESSAGE_PADDING_VERTICAL + y_offset;
-        let mut line_y_positions = SmallVec::new();
-        line_y_positions.push(initial_y);
 
         let cached_line_height = line_height();
         if let Some(win) = window.as_deref_mut() {
@@ -167,9 +158,7 @@ impl<'a> LayoutBuilder<'a> {
             shaped_lines: SmallVec::new(),
             hitboxes: SmallVec::new(),
             mention_highlights: SmallVec::new(),
-            line_offsets: vec![0],
             source_offset: 0,
-            source_char_positions: SmallVec::new(),
             source_text: String::new(),
             pending_native_dimension_urls: SmallVec::new(),
             reserved_badge_channel: None,
@@ -179,7 +168,6 @@ impl<'a> LayoutBuilder<'a> {
             last_token_type: LastTokenType::None,
             last_text_ended_with_whitespace: false,
             line_buffer: LineBuffer::new(cached_line_height),
-            line_y_positions,
             line_hitbox_start_idx: 0,
             line_mention_highlight_start_idx: 0,
             window,
@@ -319,7 +307,6 @@ impl<'a> LayoutBuilder<'a> {
     /// and every range computation depend on.
     pub(super) fn ensure_source_separator(&mut self) {
         if !self.last_text_ended_with_whitespace && !self.source_text.is_empty() {
-            self.source_char_positions.push(self.current_x);
             self.source_text.push(' ');
             self.source_offset += 1;
             self.last_text_ended_with_whitespace = true;
@@ -329,16 +316,16 @@ impl<'a> LayoutBuilder<'a> {
     /// Append exact source text whose rendered object begins at `current_x`.
     ///
     /// Unicode emoji can contain several scalar values while occupying one image
-    /// hitbox. Give each scalar the same boundary position so source ranges stay
-    /// exact without allowing pointer selection to split the rendered image.
+    /// hitbox. Track the full scalar span so source ranges stay exact without
+    /// allowing pointer selection to split the rendered image.
     pub(super) fn append_source_text_at_current_x(&mut self, text: &str) -> (usize, usize) {
         let start_char = self.source_offset;
-        let mut len_chars = 0usize;
-        for ch in text.chars() {
-            self.source_char_positions.push(self.current_x);
-            self.source_text.push(ch);
-            len_chars += 1;
-        }
+        let len_chars = if text.is_ascii() {
+            text.len()
+        } else {
+            text.chars().count()
+        };
+        self.source_text.push_str(text);
         self.source_offset += len_chars;
         if let Some(last) = text.chars().last() {
             self.last_text_ended_with_whitespace = last.is_whitespace();
@@ -409,89 +396,36 @@ impl<'a> LayoutBuilder<'a> {
         let measure_bold = font_weight.map_or(bold, |weight| uses_bold_metrics(Some(weight)));
 
         let start_x = self.current_x;
-        let pending_before = self.pending_char_positions.len();
-        self.current_x = font_metrics().batch_char_positions_into(
-            text,
-            start_x,
-            measure_bold,
-            &mut self.source_char_positions,
-            &mut self.pending_char_positions,
-            &mut self.source_text,
-        );
-        let char_count = self
-            .pending_char_positions
-            .len()
-            .saturating_sub(pending_before);
-
-        if self.window.is_some() && char_count > 0 {
-            let source_start = self.source_char_positions.len().saturating_sub(char_count);
-            let has_precise_budget = char_count <= PRECISE_CHAR_POSITION_MAX;
-
-            if has_precise_budget {
-                let font_size = scaled_font_size();
-                let run = TextRun {
-                    len: text.len(),
-                    font: Font {
-                        family: if self.monospace_text {
-                            text_run_intern::mono_font_family()
-                        } else {
-                            text_run_intern::system_font_family()
-                        },
-                        weight: if measure_bold {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        },
-                        ..Default::default()
-                    },
-                    color: colors::text_primary(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let Some(window) = self.window.as_mut() else {
-                    debug_assert!(
-                        false,
-                        "add_text_run_weighted: window was None inside is_some() guard"
-                    );
-                    return;
-                };
-                let shaped = window.text_system().shape_line(
-                    SharedString::from(text),
-                    px(font_size),
-                    std::slice::from_ref(&run),
-                    None,
-                );
-
-                for (i, (byte_idx, _)) in text.char_indices().enumerate() {
-                    let x = start_x + shaped.x_for_index(byte_idx).as_f32();
-                    self.pending_char_positions[pending_before + i] = x;
-                    self.source_char_positions[source_start + i] = x;
-                }
-                self.current_x = start_x + shaped.width().as_f32();
+        let char_count = if self.window.is_some() {
+            self.source_text.push_str(text);
+            self.current_x = start_x + self.measure_text_width(text, measure_bold);
+            if text.is_ascii() {
+                text.len()
             } else {
-                let accurate_width = self.measure_text_width(text, measure_bold);
-                let estimated_width = (self.current_x - start_x).max(0.0);
-                if estimated_width > f32::EPSILON {
-                    let scale = accurate_width / estimated_width;
-                    for i in 0..char_count {
-                        let adjusted = start_x
-                            + (self.pending_char_positions[pending_before + i] - start_x) * scale;
-                        self.pending_char_positions[pending_before + i] = adjusted;
-                        self.source_char_positions[source_start + i] = adjusted;
-                    }
-                } else {
-                    for i in 0..char_count {
-                        self.pending_char_positions[pending_before + i] = start_x;
-                        self.source_char_positions[source_start + i] = start_x;
-                    }
-                }
-                self.current_x = start_x + accurate_width;
+                text.chars().count()
             }
-        }
+        } else {
+            let pending_before = self.pending_char_positions.len();
+            self.current_x = font_metrics().batch_char_positions_into(
+                text,
+                start_x,
+                measure_bold,
+                &mut self.pending_char_positions,
+                &mut self.source_text,
+            );
+            self.pending_char_positions
+                .len()
+                .saturating_sub(pending_before)
+        };
 
         self.pending_text.push_str(text);
-        self.pending_runs.push(run);
+        if let Some(last) = self.pending_runs.last_mut()
+            && last.has_same_style(&run)
+        {
+            last.len += run.len;
+        } else {
+            self.pending_runs.push(run);
+        }
         self.pending_char_count += char_count;
         self.source_offset += char_count;
         self.last_text_ended_with_whitespace = text.chars().last().is_some_and(char::is_whitespace);
@@ -654,10 +588,6 @@ impl<'a> LayoutBuilder<'a> {
         let line_idx = self.shaped_lines.len();
         let seg_len_chars = self.pending_char_count;
         let seg_start_char = self.source_offset.saturating_sub(seg_len_chars);
-        let width = self.current_x - self.text_segment_start_x;
-
-        let mut char_positions = std::mem::take(&mut self.pending_char_positions);
-        char_positions.push(self.current_x);
 
         let text: SharedString = std::mem::take(&mut self.pending_text).into();
         let runs = std::mem::take(&mut self.pending_runs);
@@ -672,6 +602,31 @@ impl<'a> LayoutBuilder<'a> {
                 colors::text_primary(),
             ));
         }
+        let gpui_runs_hash = hash_gpui_text_runs(&gpui_runs);
+
+        let mut char_positions = std::mem::take(&mut self.pending_char_positions);
+        let width = if let Some(window) = self.window.as_mut() {
+            let shaped = crate::components::chat::canvas_renderer::painter::cached_shape_line(
+                &text,
+                scaled_font_size(),
+                &gpui_runs,
+                gpui_runs_hash,
+                window,
+            );
+            char_positions.clear();
+            char_positions.reserve(seg_len_chars + 1);
+            for (byte_idx, _) in text.char_indices() {
+                char_positions
+                    .push(self.text_segment_start_x + shaped.x_for_index(byte_idx).as_f32());
+            }
+            let shaped_width = shaped.width().as_f32();
+            self.current_x = self.text_segment_start_x + shaped_width;
+            char_positions.push(self.current_x);
+            shaped_width
+        } else {
+            char_positions.push(self.current_x);
+            self.current_x - self.text_segment_start_x
+        };
 
         let bidi = BidiAnalysis::new(text.as_ref());
         let (visual_char_positions, visual_to_logical) = if bidi.needs_reordering {
@@ -686,7 +641,7 @@ impl<'a> LayoutBuilder<'a> {
 
         self.shaped_lines.push(ShapedLineData {
             text,
-            gpui_runs_hash: hash_gpui_text_runs(&gpui_runs),
+            gpui_runs_hash,
             gpui_runs,
             char_positions,
             visual_char_positions,
@@ -862,11 +817,9 @@ impl<'a> LayoutBuilder<'a> {
         if !self.line_buffer.is_empty() {
             self.commit_line();
             self.current_line += 1;
-            self.line_y_positions.push(self.current_y);
             self.current_x = self.content_start_x;
             self.text_segment_start_x = self.content_start_x;
             self.last_emote_buffer_idx = None;
-            self.line_offsets.push(self.source_offset);
         }
     }
 
@@ -877,8 +830,6 @@ impl<'a> LayoutBuilder<'a> {
         self.commit_line();
 
         self.current_line += 1;
-
-        self.line_y_positions.push(self.current_y);
 
         self.last_emote_buffer_idx = None;
         self.last_media_height = None;
@@ -898,8 +849,6 @@ impl<'a> LayoutBuilder<'a> {
 
         self.current_x = indent;
         self.text_segment_start_x = indent;
-
-        self.line_offsets.push(self.source_offset);
     }
 
     /// Wrap at authored whitespace that does not fit the line. The whitespace
@@ -916,11 +865,12 @@ impl<'a> LayoutBuilder<'a> {
     /// bytes as Unicode scalar positions.
     pub(super) fn hard_break(&mut self, source_break: &str) {
         self.flush_text_segment();
-        for ch in source_break.chars() {
-            self.source_char_positions.push(self.current_x);
-            self.source_text.push(ch);
-            self.source_offset += 1;
-        }
+        self.source_text.push_str(source_break);
+        self.source_offset += if source_break.is_ascii() {
+            source_break.len()
+        } else {
+            source_break.chars().count()
+        };
         self.last_text_ended_with_whitespace = true;
         self.last_token_type = LastTokenType::None;
         self.wrap_line();
@@ -936,11 +886,10 @@ impl<'a> LayoutBuilder<'a> {
         layout.height = self.current_y + MESSAGE_PADDING_VERTICAL;
         layout.line_count = self.current_line + 1;
 
-        self.source_char_positions.push(self.current_x);
         debug_assert_eq!(
-            self.source_char_positions.len(),
-            self.source_text.chars().count() + 1,
-            "canvas source positions must retain one boundary per Unicode scalar"
+            self.source_offset,
+            self.source_text.chars().count(),
+            "canvas source length must match Unicode scalar count"
         );
 
         let mut final_segments = std::mem::take(&mut layout.segments);
@@ -954,10 +903,8 @@ impl<'a> LayoutBuilder<'a> {
         layout.hitbox_regions = final_hitboxes;
         layout.mention_highlights = self.mention_highlights;
 
-        layout.line_y_positions = self.line_y_positions;
-
         layout.source_text = self.source_text;
-        layout.source_char_positions = self.source_char_positions;
+        layout.source_char_len = self.source_offset;
         layout.pending_native_dimension_urls = self.pending_native_dimension_urls;
         layout.reserved_badge_channel = self.reserved_badge_channel;
 

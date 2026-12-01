@@ -450,15 +450,8 @@ pub struct CanvasMessageLayout {
     /// Original source text for clipboard (includes username prefix)
     pub source_text: String,
 
-    /// Character X positions for source_text (for accurate selection highlighting).
-    ///
-    /// Inline cap of 48: source_text includes the username prefix ("Author: msg body"),
-    /// so it is longer than any single shaped line. Typical Twitch messages with a
-    /// username (avg ~10 chars) + body (~30 chars) + separator fit in ~48 entries.
-    /// Messages longer than 48 chars spill to heap. Cap reduced from 128 (512 B) to
-    /// 48 (192 B), saving 320 B per cached layout. Across ~8 000 cached layouts that
-    /// is ~2.5 MB of inline footprint recovered.
-    pub source_char_positions: SmallVec<[f32; 48]>,
+    /// Source text length in Unicode scalar values (chars), cached alongside `source_text`.
+    pub source_char_len: usize,
 
     /// Mention highlight regions (x, y, width, height for background rectangles)
     pub mention_highlights: SmallVec<[(f32, f32, f32, f32); 4]>,
@@ -468,10 +461,6 @@ pub struct CanvasMessageLayout {
 
     /// Whether this message has a reply indicator row
     pub has_reply_indicator: bool,
-
-    /// Y positions for each line (for dynamic line height selection hit testing)
-    /// Index i = Y position where line i starts, relative to message origin
-    pub line_y_positions: SmallVec<[f32; 8]>,
 
     /// Emote resolution version when this layout was created
     /// Used to detect when emotes have loaded/changed and layout needs rebuilding
@@ -541,11 +530,10 @@ impl CanvasMessageLayout {
             highlight_type: None,
             low_trust: LowTrustTreatment::None,
             source_text: String::new(),
-            source_char_positions: SmallVec::new(),
+            source_char_len: 0,
             mention_highlights: SmallVec::new(),
             line_count: 1,
             has_reply_indicator: false,
-            line_y_positions: SmallVec::new(),
             emote_version_at_creation: VersionRegistry::emote_resolution_version(),
             animated_emote_count: 0, // Incremented during layout building
             channel: channel_arc,
@@ -573,7 +561,7 @@ impl CanvasMessageLayout {
     /// Selection indices in this renderer are char-based, not byte-based.
     #[inline]
     pub fn source_char_len(&self) -> usize {
-        self.source_char_positions.len().saturating_sub(1)
+        self.source_char_len
     }
 
     /// Mark this layout as created for the current emote versions.
@@ -1466,6 +1454,17 @@ impl TextRunData {
     pub fn struck(mut self) -> Self {
         self.strikethrough = true;
         self
+    }
+
+    /// Whether two adjacent runs have identical styling and can be coalesced.
+    #[inline]
+    pub fn has_same_style(&self, other: &Self) -> bool {
+        self.font_weight == other.font_weight
+            && self.color == other.color
+            && self.background_color == other.background_color
+            && self.underline == other.underline
+            && self.strikethrough == other.strikethrough
+            && self.font_family == other.font_family
     }
 }
 

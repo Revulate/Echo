@@ -19,6 +19,9 @@ use unicode_bidi::{BidiClass, BidiInfo, bidi_class};
 /// - RTL override/embedding markers
 #[inline]
 pub fn contains_rtl(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
     text.chars().any(|c| {
         matches!(
             bidi_class(c),

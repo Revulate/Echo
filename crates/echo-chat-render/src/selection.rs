@@ -437,7 +437,7 @@ mod tests {
     fn layout_with_text(message_id: &str, text: &str, channel: &str) -> Arc<CanvasMessageLayout> {
         let mut layout = CanvasMessageLayout::new(message_id.to_string(), channel);
         layout.source_text = text.to_string();
-        layout.source_char_positions = (0..=text.chars().count()).map(|i| i as f32).collect();
+        layout.source_char_len = text.chars().count();
         Arc::new(layout)
     }
 
