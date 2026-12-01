@@ -109,7 +109,7 @@ impl CanvasMessageList {
                         _ => return None,
                     };
                     Some(crate::backend::embeds::state::PreviewOccurrence {
-                        message_id: hitbox.message_id.clone(),
+                        message_id: hitbox.message_id.to_string(),
                         embed_id,
                         resource_key: crate::backend::link_types::ResourceKey::for_url(&url),
                     })
@@ -409,7 +409,7 @@ impl CanvasMessageList {
         let mut static_urls: Vec<SharedString> = Vec::new();
         let mut requested = 0usize;
         let mut request = |url: &str, is_animated: bool, static_urls: &mut Vec<SharedString>| {
-            if image_cache::get_cached_render_image(url).is_some() {
+            if image_cache::has_cached_render_image(url) {
                 return;
             }
             if is_animated {
@@ -730,7 +730,7 @@ impl CanvasMessageList {
                         ),
                         url,
                     );
-                } else if image_cache::get_cached_render_image(url).is_none() {
+                } else if !image_cache::has_cached_render_image(url) {
                     misses.note(
                         matches!(
                             image_cache::get_state(url),
@@ -753,7 +753,7 @@ impl CanvasMessageList {
                     } => url.as_ref(),
                     _ => continue,
                 };
-                if image_cache::get_cached_render_image(url).is_some() {
+                if image_cache::has_cached_render_image(url) {
                     continue;
                 }
                 misses.note(
@@ -781,7 +781,7 @@ impl CanvasMessageList {
                             ),
                             url,
                         );
-                    } else if image_cache::get_cached_render_image(url).is_none() {
+                    } else if !image_cache::has_cached_render_image(url) {
                         misses.note(
                             matches!(
                                 image_cache::get_state(url),
@@ -837,7 +837,7 @@ impl CanvasMessageList {
                     can_retry.hash(&mut hasher);
                     pending_count += 1;
                 } else {
-                    if image_cache::get_cached_render_image(cmd.url.as_ref()).is_some() {
+                    if image_cache::has_cached_render_image(cmd.url.as_ref()) {
                         continue;
                     }
 
@@ -871,7 +871,7 @@ impl CanvasMessageList {
                     } => url,
                     _ => continue,
                 };
-                if image_cache::get_cached_render_image(url.as_ref()).is_some() {
+                if image_cache::has_cached_render_image(url.as_ref()) {
                     continue;
                 }
 
@@ -913,7 +913,7 @@ impl CanvasMessageList {
                         can_retry.hash(&mut hasher);
                         pending_count += 1;
                     } else {
-                        if image_cache::get_cached_render_image(url).is_some() {
+                        if image_cache::has_cached_render_image(url) {
                             continue;
                         }
                         let (state, downloading) = image_cache::get_state_and_downloading(url);

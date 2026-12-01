@@ -93,14 +93,16 @@ pub fn register_visible_metadata(metadata: Arc<AnimationMetadata>) {
                 entry.frame = frame;
                 entry.metadata.clear();
             }
-            if entry.metadata.len() >= UNATTRIBUTED_CAP
-                || entry
-                    .metadata
-                    .iter()
-                    .any(|known| Arc::ptr_eq(known, &metadata))
-            {
+            if entry.metadata.len() >= UNATTRIBUTED_CAP {
                 return;
             }
+        }
+        if entry
+            .metadata
+            .iter()
+            .any(|known| Arc::ptr_eq(known, &metadata))
+        {
+            return;
         }
         entry.metadata.push(metadata);
     });

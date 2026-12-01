@@ -110,7 +110,7 @@ pub struct HitboxManager {
 pub struct ManagedHitbox {
     pub bounds: Bounds<Pixels>,
     pub kind: HitboxKind,
-    pub message_id: String,
+    pub message_id: gpui::SharedString,
 }
 
 impl HitboxManager {
@@ -203,7 +203,10 @@ impl HitboxManager {
     }
 
     /// Add a hitbox from layout
-    pub fn add(&mut self, region: &HitboxRegion, message_id: &str, message_y: f32) {
+    pub fn add(&mut self, region: &HitboxRegion, message_id: &gpui::SharedString, message_y: f32) {
+        if matches!(region.kind, HitboxKind::MessageBackground { .. }) {
+            return;
+        }
         let idx = self.hitboxes.len();
 
         let bounds = Bounds::new(
@@ -223,7 +226,7 @@ impl HitboxManager {
         self.hitboxes.push(ManagedHitbox {
             bounds,
             kind: region.kind.clone(),
-            message_id: message_id.to_string(),
+            message_id: message_id.clone(),
         });
     }
 
@@ -275,7 +278,8 @@ mod tests {
     #[test]
     fn translate_cached_range_to_scroll_updates_bounds_and_cache_scroll() {
         let mut manager = HitboxManager::new();
-        manager.add(&mention_region(10.0, 5.0, 24.0, 10.0), "m1", 100.0);
+        let msg_id = gpui::SharedString::from("m1");
+        manager.add(&mention_region(10.0, 5.0, 24.0, 10.0), &msg_id, 100.0);
         manager.validate_cache(3, 7, 120.0);
 
         let translated = manager.translate_cached_range_to_scroll(3, 7, 140.0);
@@ -295,7 +299,8 @@ mod tests {
     #[test]
     fn translate_cached_range_to_scroll_respects_guards() {
         let mut manager = HitboxManager::new();
-        manager.add(&mention_region(0.0, 0.0, 20.0, 10.0), "m1", 50.0);
+        let msg_id = gpui::SharedString::from("m1");
+        manager.add(&mention_region(0.0, 0.0, 20.0, 10.0), &msg_id, 50.0);
         manager.validate_cache(1, 4, 100.0);
 
         // Tiny deltas should not trigger translation.

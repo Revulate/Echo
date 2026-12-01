@@ -451,7 +451,7 @@ impl CanvasMessageList {
             | HitboxKind::MediaInspector { .. }
             | HitboxKind::AutomodAction { .. }
             | HitboxKind::ModAction { .. } => Some(PendingTextClick {
-                message_id: hitbox.message_id.clone(),
+                message_id: hitbox.message_id.to_string(),
                 kind: hitbox.kind.clone(),
                 x: window_pos.x.into(),
                 y: window_pos.y.into(),
@@ -580,7 +580,7 @@ impl CanvasMessageList {
                         x,
                         y,
                         url.to_string(),
-                        hitbox.message_id.clone(),
+                        hitbox.message_id.to_string(),
                         *embed_id,
                     ));
                 }

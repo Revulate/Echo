@@ -248,7 +248,7 @@ impl Render for CanvasMessageList {
                     for region in row.layout.hitbox_regions.iter() {
                         self.interaction_state.hitbox_manager.add(
                             region,
-                            row.layout.message_id_shared.as_ref(),
+                            &row.layout.message_id_shared,
                             row.viewport_y,
                         );
                     }

@@ -463,12 +463,21 @@ impl FrameLayer {
         popout: &std::collections::HashSet<u64>,
         canonical_hash: u64,
     ) -> bool {
-        ((inline.contains(&canonical_hash) || popout.contains(&canonical_hash))
-            && self.resolve_hash(canonical_hash) == canonical_hash)
-            || inline
-                .iter()
-                .chain(popout.iter())
-                .any(|hash| self.resolve_hash(*hash) == canonical_hash)
+        if inline.is_empty() && popout.is_empty() {
+            return false;
+        }
+        if (inline.contains(&canonical_hash) || popout.contains(&canonical_hash))
+            && self.resolve_hash(canonical_hash) == canonical_hash
+        {
+            return true;
+        }
+        if self.url_aliases.is_empty() {
+            return false;
+        }
+        inline
+            .iter()
+            .chain(popout.iter())
+            .any(|hash| self.resolve_hash(*hash) == canonical_hash)
     }
 
     /// Whether one canonical animation is eligible in either picker viewport.
@@ -1593,14 +1602,13 @@ impl FrameLayer {
         let picker_visible = self.picker_visible_canonical_hashes();
         let chat_visible = self.chat_visible_canonical_hashes();
         let mut demotion_checked = false;
-        // Candidates the live picker check refused. The snapshots above are not
-        // refreshed inside the loop, so without this the same refused candidate
-        // would be picked again forever while holding the mutation lock that the
-        // paint path also takes.
-        let mut refused: SmallVec<[FrameKey; 8]> = SmallVec::new();
+        let mut refused: std::collections::HashSet<FrameKey> = std::collections::HashSet::new();
 
-        while self.frames.len() > entry_limit {
-            let candidate = self
+        // Collect and sort eligible candidates once per pass (O(N log N))
+        // instead of scanning all frames per evicted entry (O(K * N)) while
+        // holding `frame_mutation_lock`.
+        'passes: while self.frames.len() > entry_limit {
+            let mut candidates: Vec<(FrameKey, bool, bool, u64)> = self
                 .frames
                 .iter()
                 .filter_map(|entry| {
@@ -1628,50 +1636,82 @@ impl FrameLayer {
                         entry.last_accessed_ms.load(Ordering::Relaxed),
                     ))
                 })
-                .min_by_key(|(_, sole_fallback, visible, accessed)| {
-                    (*sole_fallback, *visible, *accessed)
-                });
+                .collect();
 
-            let Some((candidate, _, candidate_visible, _)) = candidate else {
+            if candidates.is_empty() {
                 break;
-            };
-            if candidate_visible && !demotion_checked {
-                demotion_checked = true;
-                while self.frames.len() > entry_limit {
-                    let Some(hash) = self.largest_visible_full_cycle_locked(
-                        &picker_visible,
-                        &chat_visible,
-                        false,
-                    ) else {
-                        break;
-                    };
-                    freed += self.demote_full_cycle_locked(hash, Some(protected_key));
-                }
-                continue;
             }
-            let size_bytes = with_picker_visible_hash_sets(|inline, popout| {
-                let is_visible =
-                    self.picker_sets_contain_canonical(inline, popout, candidate.url_hash)
-                        || chat_visible.contains(&candidate.url_hash);
-                let url_frames = self
-                    .frame_counts
-                    .get(&candidate.url_hash)
-                    .map_or(0, |count| *count);
-                let displayed_fallback = self
-                    .fallback_frame_indices
-                    .get(&candidate.url_hash)
-                    .is_some_and(|fallback| *fallback == candidate.frame_idx);
-                if is_visible && (url_frames <= 1 || displayed_fallback) {
-                    None
-                } else {
-                    self.remove_frame(candidate)
-                }
+            candidates.sort_unstable_by_key(|(_, sole_fallback, visible, accessed)| {
+                (*sole_fallback, *visible, *accessed)
             });
-            if let Some(size_bytes) = size_bytes {
-                removed += 1;
-                freed += size_bytes;
-            } else {
-                refused.push(candidate);
+
+            let mut pass_progress = false;
+            for (candidate, was_sole_fallback, candidate_visible, _) in candidates {
+                if self.frames.len() <= entry_limit {
+                    break 'passes;
+                }
+                if candidate_visible && !demotion_checked {
+                    demotion_checked = true;
+                    let mut demoted_any = false;
+                    while self.frames.len() > entry_limit {
+                        let Some(hash) = self.largest_visible_full_cycle_locked(
+                            &picker_visible,
+                            &chat_visible,
+                            false,
+                        ) else {
+                            break;
+                        };
+                        let demoted_bytes =
+                            self.demote_full_cycle_locked(hash, Some(protected_key));
+                        freed += demoted_bytes;
+                        demoted_any |= demoted_bytes > 0;
+                    }
+                    if demoted_any {
+                        continue 'passes;
+                    }
+                }
+
+                // If earlier evictions in this pass reduced a non-sole URL down
+                // to its final frame, defer it to the next pass so multi-frame
+                // URLs still evict before any sole fallback frame.
+                if !was_sole_fallback
+                    && self
+                        .frame_counts
+                        .get(&candidate.url_hash)
+                        .is_some_and(|count| *count <= 1)
+                {
+                    continue;
+                }
+
+                let size_bytes = with_picker_visible_hash_sets(|inline, popout| {
+                    let is_visible =
+                        self.picker_sets_contain_canonical(inline, popout, candidate.url_hash)
+                            || chat_visible.contains(&candidate.url_hash);
+                    let url_frames = self
+                        .frame_counts
+                        .get(&candidate.url_hash)
+                        .map_or(0, |count| *count);
+                    let displayed_fallback = self
+                        .fallback_frame_indices
+                        .get(&candidate.url_hash)
+                        .is_some_and(|fallback| *fallback == candidate.frame_idx);
+                    if is_visible && (url_frames <= 1 || displayed_fallback) {
+                        None
+                    } else {
+                        self.remove_frame(candidate)
+                    }
+                });
+                if let Some(size_bytes) = size_bytes {
+                    removed += 1;
+                    freed += size_bytes;
+                    pass_progress = true;
+                } else {
+                    refused.insert(candidate);
+                }
+            }
+
+            if !pass_progress {
+                break;
             }
         }
 
@@ -1729,31 +1769,42 @@ impl FrameLayer {
 
     /// Trigger prefetch of upcoming frames
     fn trigger_prefetch(&self, url_hash: u64, current_frame: u16, metadata: &AnimationMetadata) {
+        // Keep the regular one-frame lookahead while adding frame zero only
+        // inside the bounded loop-seam runway. Check frame residency read-only
+        // first so steady-state full-cycle and already-warmed animations never
+        // take `PREFETCH_URL_IN_FLIGHT` write locks on every paint.
+        let mut candidate_frames: SmallVec<[u16; 4]> = SmallVec::new();
+        for i in 0..=Self::PREFETCH_FRAMES {
+            candidate_frames.push((current_frame + i) % metadata.frame_count);
+        }
+
+        let seam_due = animation_loop_seam_prefetch_due(current_frame, metadata.frame_count)
+            && !candidate_frames.contains(&0);
+        let mut picker_visible_cached: Option<bool> = None;
+        if seam_due {
+            let picker_visible = self.picker_animation_hash_is_visible(url_hash);
+            picker_visible_cached = Some(picker_visible);
+            let picker_two_frame_runway = picker_visible
+                && self.resident_frame_limit(url_hash, true)
+                    <= PICKER_MAX_RESIDENT_FRAMES_PER_ANIMATION;
+            if !picker_two_frame_runway {
+                candidate_frames.push(0);
+            }
+        }
+
+        if candidate_frames.iter().all(|&next_frame| {
+            self.frames
+                .contains_key(&FrameKey::new(url_hash, next_frame))
+        }) {
+            return;
+        }
+
         let prefetch_token = NEXT_PREFETCH_TOKEN.fetch_add(1, Ordering::Relaxed);
         match PREFETCH_URL_IN_FLIGHT.entry(url_hash) {
             Entry::Occupied(_) => return,
             Entry::Vacant(entry) => {
                 entry.insert(prefetch_token);
             }
-        }
-
-        // Keep the regular one-frame lookahead while adding frame zero only
-        // inside the bounded loop-seam runway. The loader still processes the
-        // same four-frame refill window; this merely gives that work more than
-        // one final-frame duration to finish.
-        let mut candidate_frames: SmallVec<[u16; 4]> = SmallVec::new();
-        for i in 0..=Self::PREFETCH_FRAMES {
-            candidate_frames.push((current_frame + i) % metadata.frame_count);
-        }
-        let picker_visible = self.picker_animation_hash_is_visible(url_hash);
-        let picker_two_frame_runway = picker_visible
-            && self.resident_frame_limit(url_hash, true)
-                <= PICKER_MAX_RESIDENT_FRAMES_PER_ANIMATION;
-        if !picker_two_frame_runway
-            && animation_loop_seam_prefetch_due(current_frame, metadata.frame_count)
-            && !candidate_frames.contains(&0)
-        {
-            candidate_frames.push(0);
         }
 
         let mut requested_frames: SmallVec<[u16; 4]> = SmallVec::new();
@@ -1787,7 +1838,8 @@ impl FrameLayer {
                 let url = url_ref.clone();
                 let frame_count = requested_frames.len();
                 let start_frame = requested_frames[0];
-                let picker_visible = self.picker_animation_hash_is_visible(url_hash);
+                let picker_visible = picker_visible_cached
+                    .unwrap_or_else(|| self.picker_animation_hash_is_visible(url_hash));
                 if let Some(prefetch) = ANIMATED_FRAME_PREFETCH.get() {
                     prefetch(
                         url,

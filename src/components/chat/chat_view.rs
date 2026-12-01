@@ -200,12 +200,13 @@ impl ChatView {
                     user_login,
                     user_id,
                 } => {
+                    let is_visible = this.canvas_list.read(cx).is_tab_visible();
                     let changed = this.canvas_list.update(cx, |list, cx| {
                         let affected = list.invalidate_user_decoration_layouts(
                             user_login.as_ref(),
                             user_id.as_deref(),
                         );
-                        if affected {
+                        if affected && is_visible {
                             crate::backend::metrics::record_ui_notify_source(
                                 "chat_view.user_decorations_changed",
                             );
@@ -223,15 +224,16 @@ impl ChatView {
                             "chat_view.user_decorations_changed"
                         );
                     }
-                    if changed {
+                    if changed && is_visible {
                         this.mark_dirty_for(ChatViewDirtyReason::DecorationEvent);
                         cx.notify();
                     }
                 }
                 ChatStateEvent::BadgeDecorationsChanged => {
+                    let is_visible = this.canvas_list.read(cx).is_tab_visible();
                     let changed = this.canvas_list.update(cx, |list, cx| {
                         let affected = list.invalidate_badge_decorations();
-                        if affected {
+                        if affected && is_visible {
                             crate::backend::metrics::record_ui_notify_source(
                                 "chat_view.badge_decorations_changed",
                             );
@@ -239,7 +241,7 @@ impl ChatView {
                         }
                         affected
                     });
-                    if changed {
+                    if changed && is_visible {
                         this.mark_dirty_for(ChatViewDirtyReason::DecorationEvent);
                         cx.notify();
                     }

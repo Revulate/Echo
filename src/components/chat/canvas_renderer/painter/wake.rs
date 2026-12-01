@@ -333,12 +333,16 @@ impl CanvasMessageList {
         if painted.slots.is_empty() {
             return AnimationPatchOutcome::NoSlots;
         }
+        let mut resolved_images: FxHashMap<&str, Option<Arc<RenderImage>>> = FxHashMap::default();
         for (key, source) in &painted.slots {
             let failure = match source {
                 AnimationSlotSource::Image(url) => {
-                    match image_cache::get_current_animated_render_image(url.as_ref()) {
+                    let image = resolved_images.entry(url.as_ref()).or_insert_with(|| {
+                        image_cache::get_current_animated_render_image(url.as_ref())
+                    });
+                    match image.as_ref() {
                         None => Some(PatchFailure::NoFrame),
-                        Some(image) => (!window.patch_animated_image(*key, &image, 0))
+                        Some(image) => (!window.patch_animated_image(*key, image, 0))
                             .then_some(PatchFailure::Rejected),
                     }
                 }

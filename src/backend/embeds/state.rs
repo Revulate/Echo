@@ -65,6 +65,9 @@ pub fn set_embed_expanded(occurrence: PreviewOccurrence, expanded: bool) {
 
 /// Drop disclosure state when its backing message leaves a bounded buffer.
 pub fn prune_message_id(message_id: &str) {
+    if EXPANSION_STATE.expanded.is_empty() {
+        return;
+    }
     EXPANSION_STATE
         .expanded
         .retain(|occurrence, _| occurrence.message_id != message_id);

@@ -32,7 +32,8 @@ pub fn set_hidden_canvas_rows(rows: usize) {
     HIDDEN_CANVAS_ROWS.store(rows as u64, Ordering::Relaxed);
 }
 fn interval_secs() -> u64 {
-    echo_core::env::parsed("ECHO_MEM_REPORT_SECS").unwrap_or(0)
+    static INTERVAL_SECS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *INTERVAL_SECS.get_or_init(|| echo_core::env::parsed("ECHO_MEM_REPORT_SECS").unwrap_or(0))
 }
 
 /// Time until [`maybe_log_memory_breakdown`] next logs, or `None` when the

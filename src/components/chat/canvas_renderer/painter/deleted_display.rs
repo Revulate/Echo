@@ -64,11 +64,13 @@ impl DeletedDisplayState {
             return Arc::clone(&applied.output);
         }
 
-        let output = if self.source.iter().any(|msg| msg.flags.is_deleted) {
-            self.project_deleted(mode)
-        } else {
+        let output = if mode == DeletedMessageMode::Dim
+            || !self.source.iter().any(|msg| msg.flags.is_deleted)
+        {
             self.derived.clear();
             Arc::clone(&self.source)
+        } else {
+            self.project_deleted(mode)
         };
         self.applied = Some(AppliedProjection {
             mode,
