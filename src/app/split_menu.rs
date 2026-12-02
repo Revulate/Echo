@@ -23,6 +23,7 @@ enum SplitMenuAction {
     AddSplit,
     ChangeChannel,
     LiveFollowedChannels,
+    OpenFollowedChannelsWindow,
     OpenChatters,
     OpenChannelPopup,
     ModLog,
@@ -238,6 +239,11 @@ impl EchoApp {
                 label: "Live followed channels…".into(),
                 shortcut: None,
             },
+            SplitMenuRow {
+                action: SplitMenuAction::OpenFollowedChannelsWindow,
+                label: "Followed channels window".into(),
+                shortcut: None,
+            },
         ];
         if !is_whispers {
             rows.extend([
@@ -421,6 +427,11 @@ impl EchoApp {
                                             .split_id_at_path(&path);
                                         this.open_live_followed_switcher(source, window, cx);
                                         return;
+                                    }
+                                    SplitMenuAction::OpenFollowedChannelsWindow => {
+                                        crate::components::overlays::open_followed_channels_window(
+                                            cx,
+                                        );
                                     }
                                     SplitMenuAction::OpenChatters => {
                                         backend::open_chatter_list_async(ch.clone());

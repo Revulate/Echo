@@ -22,6 +22,7 @@ pub enum TabMenuAction {
     ReopenClosed,
     ToggleUnread,
     ToggleLock,
+    ToggleAlwaysShow,
     SortAlpha,
 }
 
@@ -37,6 +38,7 @@ impl TabMenuAction {
             Self::ReopenClosed => "reopen_closed",
             Self::ToggleUnread => "toggle_unread",
             Self::ToggleLock => "toggle_lock",
+            Self::ToggleAlwaysShow => "toggle_always_show",
             Self::SortAlpha => "sort_alpha",
         }
     }
@@ -81,6 +83,7 @@ pub const TAB_CONTEXT_MENU_ITEMS: &[TabMenuItem] = &[
     TabMenuItem::Divider,
     tab_menu_action("Mark unread on new messages", TabMenuAction::ToggleUnread),
     tab_menu_action("Lock tab layout", TabMenuAction::ToggleLock),
+    tab_menu_action("Always show tab", TabMenuAction::ToggleAlwaysShow),
     TabMenuItem::Divider,
     tab_menu_action("Sort tabs alphabetically", TabMenuAction::SortAlpha),
 ];
@@ -640,10 +643,12 @@ impl TabManager {
         action: TabMenuAction,
         is_locked: bool,
         mark_unread: bool,
+        always_show: bool,
     ) -> Option<bool> {
         match action {
             TabMenuAction::ToggleLock => Some(is_locked),
             TabMenuAction::ToggleUnread => Some(mark_unread),
+            TabMenuAction::ToggleAlwaysShow => Some(always_show),
             _ => None,
         }
     }

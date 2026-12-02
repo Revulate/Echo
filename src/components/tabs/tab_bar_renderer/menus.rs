@@ -48,13 +48,16 @@ impl TabBarRenderer {
                         idx,
                         tab.is_locked,
                         tab.mark_unread_on_new,
+                        tab.always_show,
                         tab.valid_active_split_path(),
                         tab.channel_targets(),
                     )
                 })
             })
         };
-        let Some((idx, is_locked, mark_unread, active_split_path, channel_targets)) = target else {
+        let Some((idx, is_locked, mark_unread, always_show, active_split_path, channel_targets)) =
+            target
+        else {
             self.close_context_menu();
             cx.notify();
             return div().into_any_element();
@@ -99,8 +102,8 @@ impl TabBarRenderer {
             let tab_id = tab_id.clone();
             let app_state = app_state.clone();
             let tab_bar = tab_bar.clone();
-            let checked =
-                TabManager::get_toggle_state(action, is_locked, mark_unread) == Some(true);
+            let checked = TabManager::get_toggle_state(action, is_locked, mark_unread, always_show)
+                == Some(true);
             let run: MenuAction = Rc::new(move |window: &mut Window, cx: &mut App| {
                 tab_bar.update(cx, |this, cx| {
                     this.handle_tab_action(action, &tab_id, app_state.clone(), window, cx);
@@ -498,6 +501,14 @@ impl TabBarRenderer {
                     if idx < state.tabs.len() {
                         let current = state.tabs[idx].is_locked;
                         state.tabs_mut()[idx].is_locked = !current;
+                    }
+                });
+            }
+            TabMenuAction::ToggleAlwaysShow => {
+                app_state.update(cx, |state, _cx| {
+                    if idx < state.tabs.len() {
+                        let current = state.tabs[idx].always_show;
+                        state.tabs_mut()[idx].always_show = !current;
                     }
                 });
             }

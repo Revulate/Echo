@@ -163,6 +163,10 @@ pub struct TabState {
     /// Whether to mark as unread on new messages (user preference per tab)
     #[serde(default)]
     pub mark_unread_on_new: bool,
+
+    /// Keep this tab visible in filtered views (such as "Only live") even when offline
+    #[serde(default)]
+    pub always_show: bool,
 }
 
 impl TabState {
@@ -186,6 +190,7 @@ impl TabState {
             has_unread: false,
             highlight_state: TabHighlightState::None,
             mark_unread_on_new: false,
+            always_show: false,
         }
     }
 
@@ -368,6 +373,7 @@ impl TabState {
             has_unread: false,
             highlight_state: TabHighlightState::None,
             mark_unread_on_new: self.mark_unread_on_new,
+            always_show: self.always_show,
         }
     }
 

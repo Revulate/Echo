@@ -241,6 +241,9 @@ pub struct TabDescriptor {
     pub visibility: TabVisibility,
     /// Mark as unread on new messages
     pub mark_unread_on_new: bool,
+    /// Keep this tab visible in filtered views even when offline
+    #[serde(default)]
+    pub always_show: bool,
 }
 
 impl From<&TabState> for TabDescriptor {
@@ -255,6 +258,7 @@ impl From<&TabState> for TabDescriptor {
             is_locked: tab.is_locked,
             visibility: tab.visibility.clone(),
             mark_unread_on_new: tab.mark_unread_on_new,
+            always_show: tab.always_show,
         }
     }
 }
@@ -275,6 +279,7 @@ impl From<TabDescriptor> for TabState {
             has_unread: false,
             highlight_state: crate::state::TabHighlightState::None,
             mark_unread_on_new: desc.mark_unread_on_new,
+            always_show: desc.always_show,
         }
     }
 }

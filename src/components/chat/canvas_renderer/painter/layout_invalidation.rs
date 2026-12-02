@@ -19,8 +19,12 @@ impl CanvasMessageList {
     pub fn set_viewport_height(&mut self, height: f32) {
         let height_diff = height - self.viewport_height;
         if height_diff.abs() > 1.0 {
+            if self.scroll_controller.state.scroll_animating {
+                self.scroll_controller.state.scroll_animating = false;
+                self.scroll_controller.state.scroll_desired = self.scroll_controller.offset;
+            }
             let was_at_bottom = self.is_at_bottom();
-            let scroll_anchor = if was_at_bottom || self.scroll_controller.state.scroll_animating {
+            let scroll_anchor = if was_at_bottom {
                 None
             } else {
                 self.capture_viewport_scroll_anchor()

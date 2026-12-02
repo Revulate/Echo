@@ -456,6 +456,54 @@ pub fn toggle_maximize(window: &Window) {
 ///     |w, h| settings::set_my_window_size(w, h),
 /// );
 /// ```
+#[cfg(target_os = "windows")]
+fn normal_window_bounds_if_snapped(window: &gpui::Window) -> Option<(f32, f32, f32, f32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, GetWindowRect, WINDOWPLACEMENT,
+    };
+
+    let hwnd = window_hwnd(window)?;
+    let scale = window.scale_factor().max(0.5);
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    let mut current_rect = RECT::default();
+    // SAFETY: `hwnd` is a live window handle and both structs are valid out-pointers.
+    unsafe {
+        GetWindowPlacement(hwnd, &mut placement).ok()?;
+        GetWindowRect(hwnd, &mut current_rect).ok()?;
+    }
+    let normal = placement.rcNormalPosition;
+    let normal_w = normal.right - normal.left;
+    let normal_h = normal.bottom - normal.top;
+    if normal_w <= 0 || normal_h <= 0 {
+        return None;
+    }
+    // When a window is Aero-snapped on Windows, GetWindowRect reports the
+    // snapped half/quarter screen rect while rcNormalPosition holds the true
+    // restored normal window bounds. Persist rcNormalPosition when they differ.
+    let is_snapped_or_different = (current_rect.left - normal.left).abs() > 2
+        || (current_rect.top - normal.top).abs() > 2
+        || (current_rect.right - normal.right).abs() > 2
+        || (current_rect.bottom - normal.bottom).abs() > 2;
+    if !is_snapped_or_different {
+        return None;
+    }
+    Some((
+        normal.left as f32 / scale,
+        normal.top as f32 / scale,
+        normal_w as f32 / scale,
+        normal_h as f32 / scale,
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn normal_window_bounds_if_snapped(_window: &gpui::Window) -> Option<(f32, f32, f32, f32)> {
+    None
+}
+
 pub fn persist_window_bounds(
     window: &gpui::Window,
     last_position: &mut Option<(f32, f32)>,
@@ -463,11 +511,18 @@ pub fn persist_window_bounds(
     on_position_changed: impl FnOnce(f32, f32),
     on_size_changed: impl FnOnce(f32, f32),
 ) {
-    let bounds = window.window_bounds().get_bounds();
-    let window_x: f32 = bounds.origin.x.into();
-    let window_y: f32 = bounds.origin.y.into();
-    let window_width: f32 = bounds.size.width.into();
-    let window_height: f32 = bounds.size.height.into();
+    let (window_x, window_y, window_width, window_height) =
+        if let Some(normal) = normal_window_bounds_if_snapped(window) {
+            normal
+        } else {
+            let bounds = window.window_bounds().get_bounds();
+            (
+                bounds.origin.x.into(),
+                bounds.origin.y.into(),
+                bounds.size.width.into(),
+                bounds.size.height.into(),
+            )
+        };
 
     let position_changed = last_position
         .map(|(x, y)| (x - window_x).abs() >= 1.0 || (y - window_y).abs() >= 1.0)

@@ -2279,6 +2279,13 @@ pub struct AppSettings {
     pub deleted_log_char_limit: usize,
 
     pub open_links_incognito: bool,
+    /// Open Twitch stream links (`twitch.tv/<channel>`) normally even when
+    /// `open_links_incognito` is enabled.
+    #[serde(default)]
+    pub exclude_stream_links_from_incognito: bool,
+    /// Optional custom recent-messages API base URL (empty uses default Zonian/Robotty).
+    #[serde(default)]
+    pub recent_messages_url: String,
     /// Skip Echo's external-link confirmation for every HTTP(S) domain.
     pub skip_open_link_confirmation: bool,
     /// Exact, normalized HTTP(S) hosts that may open without confirmation.
@@ -2972,6 +2979,8 @@ impl Default for AppSettings {
             log_deleted_messages: false,
             deleted_log_char_limit: 500,
             open_links_incognito: false,
+            exclude_stream_links_from_incognito: false,
+            recent_messages_url: String::new(),
             skip_open_link_confirmation: false,
             trusted_link_domains: Vec::new(),
             auto_check_updates: true,
@@ -3777,6 +3786,78 @@ pub fn settings_dir_path() -> PathBuf {
 /// Directory containing timestamped settings import backups.
 pub fn settings_backups_dir_path() -> PathBuf {
     settings_dir_path().join("settings-backups")
+}
+
+#[derive(Clone, Debug)]
+pub struct SettingsBackupEntry {
+    pub filename: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+    pub modified_unix_secs: u64,
+}
+
+/// List available JSON backups in `settings_backups_dir_path()`, newest first.
+pub fn list_settings_backups() -> Vec<SettingsBackupEntry> {
+    let dir = settings_backups_dir_path();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut backups = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(filename) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
+            continue;
+        };
+        let meta = entry.metadata().ok();
+        let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let modified_unix_secs = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        backups.push(SettingsBackupEntry {
+            filename,
+            path,
+            size_bytes,
+            modified_unix_secs,
+        });
+    }
+    backups.sort_by(|a, b| {
+        b.modified_unix_secs
+            .cmp(&a.modified_unix_secs)
+            .then_with(|| b.filename.cmp(&a.filename))
+    });
+    backups
+}
+
+/// Create a timestamped backup of the current settings file in `settings-backups/`.
+pub fn create_manual_settings_backup() -> Result<PathBuf, String> {
+    save_settings();
+    let dir = settings_backups_dir_path();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create backups directory: {e}"))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let filename = format!("settings-manual-{stamp}.json");
+    let target = dir.join(filename);
+    let snapshot = export_settings_to_json()?;
+    std::fs::write(&target, snapshot).map_err(|e| format!("Could not write backup: {e}"))?;
+    Ok(target)
+}
+
+/// Restore settings from a backup file inside `settings-backups/`.
+pub fn restore_settings_backup(filename: &str) -> Result<SettingsImportResult, String> {
+    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+        return Err("Invalid backup filename".to_string());
+    }
+    let path = settings_backups_dir_path().join(filename);
+    let json = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Could not read backup '{filename}': {e}"))?;
+    let parsed: AppSettings = serde_json::from_str(&json)
+        .map_err(|e| format!("Backup '{filename}' is not valid settings JSON: {e}"))?;
+    replace_settings_snapshot(parsed, false)
 }
 
 /// Export the current settings snapshot as disk-safe JSON.
@@ -8445,6 +8526,28 @@ pub fn get_open_links_incognito() -> bool {
 /// Set incognito mode for link opening
 pub fn set_open_links_incognito(enabled: bool) {
     SETTINGS.lock_or_recover().open_links_incognito = enabled;
+    save_settings();
+}
+
+pub fn get_exclude_stream_links_from_incognito() -> bool {
+    SETTINGS
+        .lock_or_recover()
+        .exclude_stream_links_from_incognito
+}
+
+pub fn set_exclude_stream_links_from_incognito(enabled: bool) {
+    SETTINGS
+        .lock_or_recover()
+        .exclude_stream_links_from_incognito = enabled;
+    save_settings();
+}
+
+pub fn get_recent_messages_url() -> String {
+    SETTINGS.lock_or_recover().recent_messages_url.clone()
+}
+
+pub fn set_recent_messages_url(url: String) {
+    SETTINGS.lock_or_recover().recent_messages_url = url.trim().trim_end_matches('/').to_string();
     save_settings();
 }
 

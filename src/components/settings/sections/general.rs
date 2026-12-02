@@ -2965,6 +2965,8 @@ fn render_links_surface<T: 'static>(
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let open_links_incognito = crate::backend::settings::get_open_links_incognito();
+    let exclude_stream_links_incognito =
+        crate::backend::settings::get_exclude_stream_links_from_incognito();
     let ask_before_opening_links = !crate::backend::settings::get_skip_open_link_confirmation();
     let trusted_link_domain_count = crate::backend::settings::get_trusted_link_domains().len();
     let defaults = settings_defaults();
@@ -3021,6 +3023,10 @@ fn render_links_surface<T: 'static>(
                     "Link handling",
                     Some(&more_summary),
                     usize::from(open_links_incognito != defaults.open_links_incognito)
+                        + usize::from(
+                            exclude_stream_links_incognito
+                                != defaults.exclude_stream_links_from_incognito,
+                        )
                         + usize::from(browser_path_modified),
                     more,
                     cx,
@@ -3057,6 +3063,35 @@ fn render_links_surface<T: 'static>(
                                     }),
                                     stacked,
                                 ),
+                            ))
+                            .child(crate::components::settings::widgets::setting_compact_row(
+                                "links-exclude-streams-incognito",
+                                "Exclude Twitch stream links from private window",
+                                Some("Open twitch.tv/<channel> links in your normal browser session even when private mode is on."),
+                                labelled_toggle(
+                                    "exclude-stream-links-incognito",
+                                    "Exclude Twitch stream links from private window",
+                                    exclude_stream_links_incognito,
+                                    cx,
+                                    |enabled, cx| {
+                                        crate::backend::settings::set_exclude_stream_links_from_incognito(enabled);
+                                        cx.notify();
+                                    },
+                                ),
+                                exclude_stream_links_incognito != defaults.exclude_stream_links_from_incognito,
+                                (exclude_stream_links_incognito != defaults.exclude_stream_links_from_incognito).then(|| {
+                                    let value = defaults.exclude_stream_links_from_incognito;
+                                    setting_reset(
+                                        "reset-exclude-stream-links-incognito",
+                                        "Exclude Twitch stream links from private window",
+                                        cx,
+                                        move |cx| {
+                                            crate::backend::settings::set_exclude_stream_links_from_incognito(value);
+                                            cx.notify();
+                                        },
+                                    )
+                                }),
+                                stacked,
                             ))
                             .child(
                                 setting_row_with_control_width(

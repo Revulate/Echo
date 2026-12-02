@@ -585,7 +585,7 @@ impl AppState {
 
     fn live_tab_indices(&self) -> Vec<usize> {
         (0..self.tabs.len())
-            .filter(|&idx| self.tab_has_live_channels(idx))
+            .filter(|&idx| self.tab_has_live_channels(idx) || self.tabs[idx].always_show)
             .collect()
     }
 

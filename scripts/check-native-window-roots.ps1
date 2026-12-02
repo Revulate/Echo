@@ -67,6 +67,7 @@ $expectedCurrentCallers = @(
     "components/debug_popup.rs",
     "components/streamer_overlay/window.rs",
     "components/overlays/emote_picker/popout.rs",
+    "components/overlays/followed_channels_window.rs",
     "components/overlays/media_inspector.rs",
     "components/overlays/user_card_popout.rs",
     "components/settings/settings_popout.rs"

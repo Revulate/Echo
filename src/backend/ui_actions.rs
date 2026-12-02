@@ -101,6 +101,12 @@ pub enum ChannelToolsRequest {
 pub enum UiAction {
     /// Open one of Echo's official-Helix channel & moderation tool dialogs.
     OpenChannelTools(ChannelToolsRequest),
+    /// Open the dedicated live Followed Channels native popout window.
+    OpenFollowedChannelsWindow,
+    /// Open a Twitch channel in a new tab in the main workspace.
+    OpenChannelInNewTab {
+        channel: String,
+    },
     /// Set reply state for a message
     Reply {
         channel: String,

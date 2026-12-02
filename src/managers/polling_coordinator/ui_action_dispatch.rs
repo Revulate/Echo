@@ -111,6 +111,23 @@ fn dispatch_ui_action(
                 manager.open_channel_tools(req, cx);
             });
         }
+        backend::UiAction::OpenFollowedChannelsWindow => {
+            cx.update(|cx| {
+                crate::components::overlays::open_followed_channels_window(cx);
+            });
+        }
+        backend::UiAction::OpenChannelInNewTab { channel } => {
+            let normalized = channel.trim().trim_start_matches('#').to_lowercase();
+            if !normalized.is_empty() {
+                app_state.update(cx, |state, cx| {
+                    let tab = crate::state::TabState::with_layout(crate::state::SplitNode::leaf(
+                        normalized.clone(),
+                    ));
+                    let idx = state.add_tab(tab, cx);
+                    state.switch_tab(idx, cx);
+                });
+            }
+        }
         backend::UiAction::OpenChannelPopup { channel } => {
             let popup_app_state = app_state.clone();
             cx.update(|cx| {

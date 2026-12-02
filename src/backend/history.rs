@@ -274,7 +274,47 @@ pub async fn fetch_recent_messages_with_limit_tokenized(
     tokenize: bool,
 ) -> Result<Vec<ChatMessage>, String> {
     let clamped_limit = std::cmp::min(limit, 800);
-    let raw_messages =
+    let custom_url = crate::backend::settings::get_recent_messages_url();
+    let custom_base = custom_url.trim().trim_end_matches('/');
+    let raw_messages = if !custom_base.is_empty()
+        && (custom_base.starts_with("https://") || custom_base.starts_with("http://"))
+    {
+        match fetch_raw_recent_messages(custom_base, channel, clamped_limit, 1).await {
+            Ok(raw) => raw,
+            Err(RecentMessagesError::Rejected(error)) => return Err(error),
+            Err(RecentMessagesError::Unavailable(error)) => {
+                crate::log_net!(
+                    warn,
+                    "Custom recent-message API ({}) failed for {}: {}; trying default",
+                    custom_base,
+                    channel,
+                    error
+                );
+                match fetch_raw_recent_messages(RECENT_MESSAGES_API, channel, clamped_limit, 0)
+                    .await
+                {
+                    Ok(raw) => raw,
+                    Err(RecentMessagesError::Rejected(error)) => return Err(error),
+                    Err(RecentMessagesError::Unavailable(_)) => {
+                        match fetch_raw_recent_messages(
+                            RECENT_MESSAGES_FALLBACK_API,
+                            channel,
+                            clamped_limit,
+                            3,
+                        )
+                        .await
+                        {
+                            Ok(raw) => raw,
+                            Err(
+                                RecentMessagesError::Rejected(error)
+                                | RecentMessagesError::Unavailable(error),
+                            ) => return Err(error),
+                        }
+                    }
+                }
+            }
+        }
+    } else {
         match fetch_raw_recent_messages(RECENT_MESSAGES_API, channel, clamped_limit, 0).await {
             Ok(raw) => raw,
             Err(RecentMessagesError::Rejected(error)) => return Err(error),
@@ -302,7 +342,8 @@ pub async fn fetch_recent_messages_with_limit_tokenized(
                     }
                 }
             }
-        };
+        }
+    };
 
     let channel_owned = channel.to_string();
     tokio::task::spawn_blocking(move || {

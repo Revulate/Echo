@@ -87,13 +87,53 @@ fn record_successful_url_open(url: &str) {
     );
 }
 
+fn is_twitch_stream_link(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let is_twitch = host.eq_ignore_ascii_case("twitch.tv")
+        || host.eq_ignore_ascii_case("www.twitch.tv")
+        || host.eq_ignore_ascii_case("m.twitch.tv");
+    if !is_twitch {
+        return false;
+    }
+    let segments: Vec<&str> = parsed
+        .path_segments()
+        .map(|s| s.filter(|seg| !seg.is_empty()).collect())
+        .unwrap_or_default();
+    if segments.len() != 1 {
+        return false;
+    }
+    let first = segments[0].to_ascii_lowercase();
+    !matches!(
+        first.as_str(),
+        "directory"
+            | "downloads"
+            | "jobs"
+            | "p"
+            | "settings"
+            | "subscriptions"
+            | "inventory"
+            | "drops"
+            | "wallet"
+            | "turbo"
+            | "videos"
+            | "search"
+    )
+}
+
 /// Open a URL using the configured link-opening mode.
 pub fn open_url(url: &str) {
     let Some(target) = checked_external_url(url) else {
         return;
     };
 
-    let incognito = crate::backend::settings::get_open_links_incognito();
+    let incognito = crate::backend::settings::get_open_links_incognito()
+        && !(crate::backend::settings::get_exclude_stream_links_from_incognito()
+            && is_twitch_stream_link(&target));
     spawn_launch(url.trim().to_string(), target, incognito);
 }
 

@@ -187,6 +187,8 @@ pub(super) fn render_configuration_actions<T: 'static>(
                     },
                 )),
         ))
+        .child(render_backups_group(ui.stacked, cx))
+        .child(render_recent_messages_url_group(ui.stacked, window, cx))
         .child(settings_group(
             "advanced-import-settings",
             "Import settings JSON",
@@ -409,6 +411,236 @@ pub(crate) fn reset_settings_import_editor_after_settings_replace() {
         status: Some("Settings import draft reset after settings were replaced".to_string()),
         ..SettingsImportEditor::default()
     });
+}
+
+static BACKUPS_STATUS: LazyLock<std::sync::Mutex<Option<(String, bool)>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
+
+static RECENT_MESSAGES_URL_DRAFT: LazyLock<std::sync::Mutex<Option<String>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
+
+fn set_backups_status(msg: String, is_error: bool) {
+    if let Ok(mut guard) = BACKUPS_STATUS.lock() {
+        *guard = Some((msg, is_error));
+    }
+}
+
+fn render_backups_group<T: 'static>(
+    stacked: bool,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    let backups = crate::backend::settings::list_settings_backups();
+    let status = BACKUPS_STATUS.lock().ok().and_then(|g| g.clone());
+    let mut rows = div().w_full().flex().flex_col().gap_1();
+
+    if backups.is_empty() {
+        rows = rows.child(
+            div()
+                .text_xs()
+                .text_color(colors::text_muted())
+                .child("No backups found yet. Backups are created automatically before imports or manually here."),
+        );
+    } else {
+        for backup in backups.into_iter().take(12) {
+            let filename_display = backup.filename.clone();
+            let filename_for_restore = backup.filename.clone();
+            let kb = (backup.size_bytes + 1023) / 1024;
+            rows = rows.child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded(Radii::sm())
+                    .bg(colors::bg_surface())
+                    .border_1()
+                    .border_color(colors::border())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family("monospace")
+                                    .text_color(colors::text_primary())
+                                    .truncate()
+                                    .child(filename_display),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors::text_muted())
+                                    .child(format!("{kb} KB")),
+                            ),
+                    )
+                    .child(quiet_action_button(
+                        format!("restore-backup-{}", backup.filename),
+                        "Restore",
+                        false,
+                        cx,
+                        move |cx| {
+                            match crate::backend::settings::restore_settings_backup(
+                                &filename_for_restore,
+                            ) {
+                                Ok(_) => {
+                                    set_backups_status(
+                                        format!("Restored backup {filename_for_restore}"),
+                                        false,
+                                    );
+                                }
+                                Err(err) => set_backups_status(err, true),
+                            }
+                            cx.notify();
+                        },
+                    )),
+            );
+        }
+    }
+
+    settings_group(
+        "advanced-settings-backups",
+        "Backups",
+        false,
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(crate::components::settings::widgets::setting_compact_row(
+                "advanced-create-backup",
+                "Create settings backup",
+                Some("Save a timestamped snapshot into your settings-backups folder."),
+                quiet_action_button("create-manual-backup", "Create backup", false, cx, |cx| {
+                    match crate::backend::settings::create_manual_settings_backup() {
+                        Ok(path) => {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("backup");
+                            set_backups_status(format!("Created backup {name}"), false);
+                        }
+                        Err(err) => set_backups_status(err, true),
+                    }
+                    cx.notify();
+                }),
+                false,
+                None,
+                stacked,
+            ))
+            .when_some(status, |col, (msg, is_error)| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(if is_error {
+                            colors::signal_red()
+                        } else {
+                            colors::accent_text()
+                        })
+                        .child(msg),
+                )
+            })
+            .child(rows),
+    )
+}
+
+fn render_recent_messages_url_group<T: 'static>(
+    stacked: bool,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    let saved = crate::backend::settings::get_recent_messages_url();
+    let draft = RECENT_MESSAGES_URL_DRAFT
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| saved.clone());
+    let modified = !saved.is_empty();
+
+    let url_input = DraftInput::new(
+        "advanced-recent-messages-url",
+        &draft,
+        "Default: https://logs.zonian.dev/api/v2/recent-messages",
+    )
+    .label("Custom recent-messages API URL")
+    .monospace(true)
+    .on_change(|text, _cx| {
+        if let Ok(mut guard) = RECENT_MESSAGES_URL_DRAFT.lock() {
+            *guard = Some(text);
+        }
+    })
+    .on_enter(|cx| {
+        let value = RECENT_MESSAGES_URL_DRAFT
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .unwrap_or_default();
+        crate::backend::settings::set_recent_messages_url(value);
+        cx.notify();
+    })
+    .prepare(window, cx);
+
+    let draft_for_save = draft.clone();
+
+    settings_group(
+        "advanced-recent-messages-api",
+        "Recent messages history API",
+        false,
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(colors::text_secondary())
+                    .child("Override the base URL used to fetch recent channel history (leave empty for default Zonian/Robotty)."),
+            )
+            .child(url_input.render(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(stacked, |row| row.flex_wrap())
+                    .child(quiet_action_button(
+                        "save-recent-messages-url",
+                        "Save URL",
+                        false,
+                        cx,
+                        move |cx| {
+                            crate::backend::settings::set_recent_messages_url(
+                                draft_for_save.clone(),
+                            );
+                            if let Ok(mut guard) = RECENT_MESSAGES_URL_DRAFT.lock() {
+                                *guard = None;
+                            }
+                            cx.notify();
+                        },
+                    ))
+                    .when(modified, |row| {
+                        row.child(quiet_action_button(
+                            "reset-recent-messages-url",
+                            "Reset to default",
+                            false,
+                            cx,
+                            |cx| {
+                                crate::backend::settings::set_recent_messages_url(String::new());
+                                if let Ok(mut guard) = RECENT_MESSAGES_URL_DRAFT.lock() {
+                                    *guard = None;
+                                }
+                                cx.notify();
+                            },
+                        ))
+                    }),
+            ),
+    )
 }
 
 #[cfg(test)]

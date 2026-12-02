@@ -577,9 +577,8 @@ impl QuickSwitcher {
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .min_w_0()
+                                                .flex_shrink_0()
                                                 .text_sm()
-                                                .truncate()
                                                 .text_color(if is_selected {
                                                     colors::accent_text()
                                                 } else {

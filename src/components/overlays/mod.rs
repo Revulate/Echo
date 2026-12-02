@@ -12,6 +12,7 @@ mod chatter_list;
 mod confirmation_modal;
 mod context_menu;
 mod emote_picker;
+mod followed_channels_window;
 mod global_tooltip;
 mod hotkey_cheat_sheet;
 mod image_ready;
@@ -33,6 +34,7 @@ pub use confirmation_modal::*;
 pub use context_menu::*;
 pub(crate) use emote_picker::record_emote_usage;
 pub use emote_picker::*;
+pub use followed_channels_window::*;
 pub use global_tooltip::*;
 pub use hotkey_cheat_sheet::*;
 pub use image_ready::{
