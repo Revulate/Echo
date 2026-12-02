@@ -325,12 +325,14 @@ mod state {
                 &self.favorites
             }
 
-            pub fn get_usage_count(&self, id: &str, _provider: &str) -> u32 {
-                match id {
-                    "7tv-channel" => 50,
-                    "bttv-channel" => 20,
-                    _ => 0,
-                }
+            pub fn usage_counts(&self) -> &HashMap<String, u32> {
+                static COUNTS: OnceLock<HashMap<String, u32>> = OnceLock::new();
+                COUNTS.get_or_init(|| {
+                    HashMap::from([
+                        ("7tv-channel:SevenTV".to_string(), 50),
+                        ("bttv-channel:BTTV".to_string(), 20),
+                    ])
+                })
             }
 
             pub fn is_favorite(&self, id: &str, provider: &str) -> bool {
