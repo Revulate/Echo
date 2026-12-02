@@ -161,6 +161,7 @@ pub(super) fn add_emote_render_unit(
     overlays: &[std::sync::Arc<crate::backend::emotes::Emote>],
     still: &[bool],
     remove_emote_spacing: bool,
+    scale_multiplier: f32,
 ) {
     let render_url = chat_display_url_shared_for_scale(
         base,
@@ -191,10 +192,22 @@ pub(super) fn add_emote_render_unit(
         builder.last_token_type = LastTokenType::Text;
     }
 
-    let ((base_width, base_height), base_dimensions_pending) =
+    let ((mut base_width, mut base_height), base_dimensions_pending) =
         emote_dimensions_from_decoded_media(base, &render_url);
-    if base_dimensions_pending {
+    if base_dimensions_pending && !echo_chat_render::ports::image_failed(&render_url) {
         builder.track_pending_native_dimension_url(&render_url);
+    }
+    let scale_multiplier = scale_multiplier.max(1.0);
+    if scale_multiplier > 1.0 {
+        let max_width = (builder.right_boundary - MESSAGE_PADDING_LEFT).max(base_width);
+        let scaled_w = base_width * scale_multiplier;
+        let clamped_ratio = if scaled_w > max_width {
+            max_width / scaled_w
+        } else {
+            1.0
+        };
+        base_width = scaled_w * clamped_ratio;
+        base_height = base_height * scale_multiplier * clamped_ratio;
     }
     advance_before_emote_like(builder, remove_emote_spacing, base_height);
 
@@ -216,10 +229,14 @@ pub(super) fn add_emote_render_unit(
         );
         let overlay_still = still.get(overlay_index + 1).copied().unwrap_or(false);
         let overlay_is_animated = !overlay_still && emote_is_animated(overlay, &overlay_url);
-        let ((overlay_width, overlay_height), overlay_dimensions_pending) =
+        let ((mut overlay_width, mut overlay_height), overlay_dimensions_pending) =
             emote_dimensions_from_decoded_media(overlay, &overlay_url);
-        if overlay_dimensions_pending {
+        if overlay_dimensions_pending && !echo_chat_render::ports::image_failed(&overlay_url) {
             builder.track_pending_native_dimension_url(&overlay_url);
+        }
+        if scale_multiplier > 1.0 {
+            overlay_width *= scale_multiplier;
+            overlay_height *= scale_multiplier;
         }
         layered_emote.add_overlay(
             SharedString::from(overlay_url),
@@ -287,6 +304,7 @@ pub(super) fn add_emote_render_unit_with_rules(
     channel: &str,
     text_color: Hsla,
     remove_emote_spacing: bool,
+    scale_multiplier: f32,
 ) {
     let mut flags: SmallVec<[settings::EmoteDisplayFlags; 5]> =
         SmallVec::with_capacity(unit.overlays.len() + 1);
@@ -332,6 +350,7 @@ pub(super) fn add_emote_render_unit_with_rules(
             &unit.overlays[index..end - 1],
             &still,
             remove_emote_spacing,
+            scale_multiplier,
         );
         index = end;
     }

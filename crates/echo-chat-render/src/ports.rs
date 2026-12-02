@@ -18,6 +18,7 @@ static EMOTE_SCALE: OnceLock<fn() -> f32> = OnceLock::new();
 static CLIPBOARD_WRITER: OnceLock<fn(&str)> = OnceLock::new();
 static TEXT_PRIMARY: OnceLock<fn() -> Hsla> = OnceLock::new();
 static DECODED_IMAGE_SIZE: OnceLock<DecodedImageSizeFn> = OnceLock::new();
+static IMAGE_FAILED: OnceLock<fn(&str) -> bool> = OnceLock::new();
 static BADGE_SET_PENDING: OnceLock<fn(&str) -> bool> = OnceLock::new();
 
 /// Install the user's chat font scale accessor.
@@ -56,6 +57,12 @@ pub fn install_text_primary(callback: fn() -> Hsla) {
 /// only receives an already-decoded, side-effect-free size probe.
 pub fn install_decoded_image_size(callback: DecodedImageSizeFn) {
     let _ = DECODED_IMAGE_SIZE.set(callback);
+}
+
+/// Install the probe that reports whether an image URL failed or was rejected
+/// (for example oversized), so layouts with pending native dimensions relayout.
+pub fn install_image_failed(callback: fn(&str) -> bool) {
+    let _ = IMAGE_FAILED.set(callback);
 }
 
 /// Install the probe that reports whether a channel's (or the global) Twitch
@@ -107,6 +114,12 @@ pub fn text_primary() -> Hsla {
     TEXT_PRIMARY
         .get()
         .map_or_else(gpui::white, |callback| callback())
+}
+
+/// Whether `url` has failed or been rejected (e.g. oversized) in the media cache.
+#[inline]
+pub fn image_failed(url: &str) -> bool {
+    IMAGE_FAILED.get().is_some_and(|callback| callback(url))
 }
 
 /// Whether the Twitch badge metadata a row in `channel` needs is still loading.

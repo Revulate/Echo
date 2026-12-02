@@ -1240,10 +1240,33 @@ impl ContextMenu {
             .map(str::trim)
             .filter(|id| !id.is_empty())
         {
-            let user_id = user_id.to_string();
+            let user_id_owned = user_id.to_string();
             extra_copy_items.push(ContextMenuItem::action("Copy user ID", move || {
-                utils::copy_text(&user_id);
+                utils::copy_text(&user_id_owned);
             }));
+            if let Some(paint) = backend::cosmetics::get_cached_user_cosmetics(user_id)
+                .and_then(|cosmetics| cosmetics.paint)
+            {
+                let paint_id = paint.id.clone();
+                let paint_name = if paint.name.trim().is_empty() {
+                    paint.id.clone()
+                } else {
+                    paint.name.clone()
+                };
+                let hidden = backend::settings::is_seventv_paint_hidden(&paint_id);
+                let label = if hidden {
+                    format!("Show 7TV paint ({paint_name})")
+                } else {
+                    format!("Hide 7TV paint ({paint_name})")
+                };
+                extra_copy_items.push(ContextMenuItem::action(label, move || {
+                    if hidden {
+                        backend::settings::unhide_seventv_paint(&paint_id);
+                    } else {
+                        backend::settings::hide_seventv_paint(&paint_id);
+                    }
+                }));
+            }
         }
 
         let mut items = vec![

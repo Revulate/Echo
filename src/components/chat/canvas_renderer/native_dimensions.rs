@@ -32,3 +32,9 @@ pub(crate) fn decoded_image_size(url: &str) -> Option<(u32, u32)> {
         None => native_sizes::remembered(url),
     }
 }
+
+/// Whether the image cache has rejected or failed `url` (e.g. oversized media).
+#[inline]
+pub(crate) fn image_failed(url: &str) -> bool {
+    matches!(loader::get_state(url), loader::ImageLoadState::Failed)
+}

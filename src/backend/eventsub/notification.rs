@@ -143,6 +143,8 @@ struct RewardInfo {
     #[serde(default)]
     id: String,
     title: String,
+    #[serde(default)]
+    prompt: String,
     cost: u32,
 }
 
@@ -533,7 +535,19 @@ fn parse_raid_event(event: &serde_json::Value) -> Result<TwitchEvent, String> {
 /// Parse channel point redemption event
 fn parse_channel_point_event(event: &serde_json::Value) -> Result<TwitchEvent, String> {
     let e: ChannelPointRedemptionEvent = decode(event, "channel point")?;
-    let RewardInfo { id, title, cost } = e.reward;
+    let RewardInfo {
+        id,
+        title,
+        prompt,
+        cost,
+    } = e.reward;
+
+    if !id.is_empty()
+        && (title.to_ascii_lowercase().contains("ffz:ge")
+            || prompt.to_ascii_lowercase().contains("ffz:ge"))
+    {
+        super::record_ffz_giant_emote_reward(&id);
+    }
 
     Ok(TwitchEvent {
         event_type: TwitchEventType::ChannelPointRedemption,

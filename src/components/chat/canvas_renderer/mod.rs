@@ -40,6 +40,7 @@ pub fn install_render_ports() {
     echo_chat_render::ports::install_clipboard_writer(crate::utils::copy_text);
     echo_chat_render::ports::install_text_primary(crate::theme::colors::text_primary);
     echo_chat_render::ports::install_decoded_image_size(native_dimensions::decoded_image_size);
+    echo_chat_render::ports::install_image_failed(native_dimensions::image_failed);
     echo_chat_render::ports::install_badge_set_pending(
         crate::backend::badges::is_badge_set_pending,
     );

@@ -589,7 +589,9 @@ async fn fetch_seventv_channel_raw(
         });
     }
 
-    let user: SevenTvUser = resp.json().await.map_err(|e| e.to_string())?;
+    let body = resp.text().await.map_err(|e| e.to_string())?;
+    crate::backend::cosmetics::ingest_seventv_user_response(channel_id, &body);
+    let user: SevenTvUser = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let subscription_identity = seventv_channel_subscription_identity(&user, channel_id);
 
     match user.emote_set {
@@ -795,7 +797,9 @@ pub(super) async fn fetch_seventv_personal_emotes(
         return Err(format!("7TV API returned status: {}", status));
     }
 
-    let user_data: SevenTvUserWithPersonalEmotes = resp.json().await.map_err(|e| {
+    let body = resp.text().await.map_err(|e| e.to_string())?;
+    crate::backend::cosmetics::ingest_seventv_user_response(twitch_user_id, &body);
+    let user_data: SevenTvUserWithPersonalEmotes = serde_json::from_str(&body).map_err(|e| {
         crate::log_emotes!(info, "Failed to parse 7TV user response: {}", e);
         e.to_string()
     })?;

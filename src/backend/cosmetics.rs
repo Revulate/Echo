@@ -940,6 +940,40 @@ pub fn refresh_live_seventv_user(seventv_user_id: &str) {
     });
 }
 
+/// Reuse an already-fetched `/v3/users/twitch/{id}` JSON payload from emote
+/// loading so startup doesn't issue a second HTTP request for the same user's
+/// 7TV cosmetics.
+pub fn ingest_seventv_user_response(twitch_user_id: &str, body: &str) {
+    let trimmed = twitch_user_id.trim();
+    if trimmed.is_empty() || body.is_empty() {
+        return;
+    }
+    let Ok(profile) = parse_user_profile_json(body) else {
+        return;
+    };
+    if !profile.id.is_empty() {
+        SEVENTV_COSMETICS_CACHE.remember_seventv_mapping(&profile.id, trimmed);
+    }
+    let user_id: Arc<str> = Arc::from(trimmed);
+    crate::backend::bridge::get_runtime().spawn(async move {
+        let Ok(catalog) = SEVENTV_COSMETICS_CACHE.load_catalog().await else {
+            return;
+        };
+        let previous = SEVENTV_COSMETICS_CACHE
+            .users
+            .get(user_id.as_ref())
+            .and_then(|entry| entry.cosmetics.clone());
+        let cosmetics = Some(resolve_user_cosmetics(&profile, &catalog));
+        let retry = SEVENTV_COSMETICS_CACHE.has_unconfirmed_unknown_ids(&profile, &catalog);
+        if SEVENTV_COSMETICS_CACHE
+            .store_user_cosmetics(&user_id, previous, cosmetics, Some(&profile), retry)
+            .is_some()
+        {
+            crate::backend::settings::bump_layout_settings_version();
+        }
+    });
+}
+
 /// 7TV cosmetic kinds whose entitlement events can change a chatter's name
 /// paint or badge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

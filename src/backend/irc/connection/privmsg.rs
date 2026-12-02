@@ -313,6 +313,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     let is_first_msg = privmsg_tag(&msg, "first-msg") == Some("1");
     let client_origin =
         echo_core::message::ClientOrigin::detect_from_nonce(privmsg_tag(&msg, "client-nonce"));
+    let is_gigantified_emote = privmsg_tag(&msg, "msg-id") == Some("gigantified-emote-message");
     let is_returning_chatter = privmsg_tag(&msg, "returning-chatter") == Some("1");
     let is_elevated_message = privmsg_tag(&msg, "elevated-msg")
         .or_else(|| privmsg_tag(&msg, "elevated-message"))
@@ -355,6 +356,10 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     };
     let reward_id = privmsg_tag_owned(&msg, "custom-reward-id").unwrap_or_default();
     let is_reward_message = !reward_id.is_empty();
+    let is_ffz_giant_emote = !is_gigantified_emote
+        && is_reward_message
+        && (reward_id.to_ascii_lowercase().contains("ffzge")
+            || crate::backend::eventsub::is_ffz_giant_emote_reward(&reward_id));
 
     let timestamp = privmsg_tag(&msg, "tmi-sent-ts")
         .and_then(|ts| ts.parse::<i64>().ok())
@@ -543,6 +548,8 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             is_hype_chat,
             is_similar: is_similar_dim,
             client_origin,
+            is_gigantified_emote,
+            is_ffz_giant_emote,
             ..Default::default()
         },
         twitch_gifs_tag,

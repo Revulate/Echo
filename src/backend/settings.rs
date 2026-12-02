@@ -1004,7 +1004,7 @@ pub fn broadcast_settings_event(event: SettingsEvent) {
 /// Bump the chat layout settings version, recording the caller for
 /// `ECHO_RELAYOUT_TRACE`.
 #[track_caller]
-fn bump_layout_settings_version() {
+pub(crate) fn bump_layout_settings_version() {
     crate::components::chat::canvas_renderer::relayout_trace::note_layout_invalidation(
         "settings_version",
         0,
@@ -2101,6 +2101,15 @@ pub struct AppSettings {
 
     pub show_seventv_name_paints: bool,
     pub show_seventv_paint_shadows: bool,
+    /// Specific 7TV paint IDs hidden by the user while keeping other paints visible.
+    #[serde(default)]
+    pub hidden_seventv_paints: Vec<String>,
+    /// Scale multiplier for gigantified / FFZ:GE giant emotes (default 2.5x).
+    #[serde(default = "default_giant_emote_scale")]
+    pub giant_emote_scale: f32,
+    /// Scale multiplier for inline Twitch GIFs (default 1.0x).
+    #[serde(default = "default_twitch_gif_scale")]
+    pub twitch_gif_scale: f32,
     pub show_seventv_cosmetic_badges: bool,
     pub show_seventv_profile_avatars: bool,
 
@@ -2719,6 +2728,9 @@ impl Default for AppSettings {
             show_ffz_bot_badges: true,
             show_seventv_name_paints: true,
             show_seventv_paint_shadows: true,
+            hidden_seventv_paints: Vec::new(),
+            giant_emote_scale: default_giant_emote_scale(),
+            twitch_gif_scale: default_twitch_gif_scale(),
             show_seventv_cosmetic_badges: true,
             show_seventv_profile_avatars: true,
             always_on_top: false,
@@ -6168,6 +6180,97 @@ pub fn set_show_ffz_bot_badges(show: bool) {
 
 pub fn get_show_seventv_name_paints() -> bool {
     SETTINGS.lock_or_recover().show_seventv_name_paints
+}
+
+fn default_giant_emote_scale() -> f32 {
+    2.5
+}
+
+fn default_twitch_gif_scale() -> f32 {
+    1.0
+}
+
+pub fn get_giant_emote_scale() -> f32 {
+    SETTINGS.lock_or_recover().giant_emote_scale.clamp(1.5, 4.0)
+}
+
+pub fn set_giant_emote_scale(scale: f32) {
+    let clamped = scale.clamp(1.5, 4.0);
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if (settings.giant_emote_scale - clamped).abs() < 0.001 {
+            return;
+        }
+        settings.giant_emote_scale = clamped;
+    }
+    save_settings();
+    bump_layout_settings_version();
+}
+
+pub fn get_twitch_gif_scale() -> f32 {
+    SETTINGS.lock_or_recover().twitch_gif_scale.clamp(0.5, 2.0)
+}
+
+pub fn set_twitch_gif_scale(scale: f32) {
+    let clamped = scale.clamp(0.5, 2.0);
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if (settings.twitch_gif_scale - clamped).abs() < 0.001 {
+            return;
+        }
+        settings.twitch_gif_scale = clamped;
+    }
+    save_settings();
+    bump_layout_settings_version();
+}
+
+pub fn get_hidden_seventv_paints() -> Vec<String> {
+    SETTINGS.lock_or_recover().hidden_seventv_paints.clone()
+}
+
+pub fn is_seventv_paint_hidden(paint_id: &str) -> bool {
+    let settings = SETTINGS.lock_or_recover();
+    settings
+        .hidden_seventv_paints
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(paint_id))
+}
+
+pub fn hide_seventv_paint(paint_id: &str) {
+    let trimmed = paint_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings
+            .hidden_seventv_paints
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(trimmed))
+        {
+            return;
+        }
+        settings.hidden_seventv_paints.push(trimmed.to_string());
+    }
+    save_settings();
+    bump_layout_settings_version();
+    broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
+}
+
+pub fn unhide_seventv_paint(paint_id: &str) {
+    let removed = {
+        let mut settings = SETTINGS.lock_or_recover();
+        let before = settings.hidden_seventv_paints.len();
+        settings
+            .hidden_seventv_paints
+            .retain(|id| !id.eq_ignore_ascii_case(paint_id));
+        settings.hidden_seventv_paints.len() != before
+    };
+    if removed {
+        save_settings();
+        bump_layout_settings_version();
+        broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
+    }
 }
 
 pub fn set_show_seventv_name_paints(show: bool) {

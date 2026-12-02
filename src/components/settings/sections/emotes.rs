@@ -45,6 +45,20 @@ const ZERO_WIDTH_EMOTES: SettingDescriptor = SettingDescriptor {
     control_id: "zero-width",
     disclosures: &[EMOTES_DISCLOSURE],
 };
+const GIANT_EMOTE_SCALE: SettingDescriptor = SettingDescriptor {
+    id: "emotes.giant-emote-scale",
+    label: "Giant emote size",
+    aliases: &["gigantify", "gigantified", "ffz:ge", "giant emote"],
+    control_id: "giant-emote-scale",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const TWITCH_GIF_SCALE: SettingDescriptor = SettingDescriptor {
+    id: "emotes.twitch-gif-scale",
+    label: "Twitch GIF size",
+    aliases: &["gif", "giphy", "twitch gif", "gif scale"],
+    control_id: "twitch-gif-scale",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
 const ANIMATE_EMOTES: SettingDescriptor = SettingDescriptor {
     id: "emotes.animate",
     label: "Animate emotes",
@@ -152,6 +166,8 @@ pub const CHAT_EMOTES_MORE_SETTINGS: &[SettingDescriptor] = &[
     EMOJI_STYLE,
     EMOTE_SPACING,
     ZERO_WIDTH_EMOTES,
+    GIANT_EMOTE_SCALE,
+    TWITCH_GIF_SCALE,
     SEVENTV_EMOTES,
     BTTV_EMOTES,
     FFZ_EMOTES,
@@ -170,6 +186,8 @@ pub const EMOTES_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     EMOJI_STYLE,
     EMOTE_SPACING,
     ZERO_WIDTH_EMOTES,
+    GIANT_EMOTE_SCALE,
+    TWITCH_GIF_SCALE,
     ANIMATE_EMOTES,
 ];
 pub const EMOTES_PROVIDERS_SETTINGS: &[SettingDescriptor] =
@@ -271,10 +289,20 @@ pub fn render_chat_emotes_more<T: 'static>(
     let defaults = settings_defaults();
     let emotes = ui.disclosure(EMOTES_DISCLOSURE, cx);
     let emoji_select = ui.select(EMOJI_STYLE.control_id, cx);
+    let giant_scale_select = ui.select(GIANT_EMOTE_SCALE.control_id, cx);
+    let gif_scale_select = ui.select(TWITCH_GIF_SCALE.control_id, cx);
+    let giant_emote_scale = settings::get_giant_emote_scale();
+    let twitch_gif_scale = settings::get_twitch_gif_scale();
+    let hidden_paints = settings::get_hidden_seventv_paints();
+    let giant_scale_modified = (giant_emote_scale - defaults.giant_emote_scale).abs() > 0.01;
+    let gif_scale_modified = (twitch_gif_scale - defaults.twitch_gif_scale).abs() > 0.01;
     let stacked = ui.stacked;
     let modified_count = usize::from(current.emoji_style != defaults.emoji_style)
         + usize::from(current.remove_spacing != defaults.remove_emote_spacing)
         + usize::from(current.zero_width_enabled != defaults.zero_width_enabled)
+        + usize::from(giant_scale_modified)
+        + usize::from(gif_scale_modified)
+        + usize::from(!hidden_paints.is_empty())
         + usize::from(current.enable_seventv_emotes != defaults.enable_seventv_emotes)
         + usize::from(current.enable_bttv_emotes != defaults.enable_bttv_emotes)
         + usize::from(current.enable_ffz_emotes != defaults.enable_ffz_emotes)
@@ -360,6 +388,89 @@ pub fn render_chat_emotes_more<T: 'static>(
                     cx,
                     settings::set_zero_width_enabled,
                 ))
+                .child(setting_target(
+                    GIANT_EMOTE_SCALE,
+                    setting_row(
+                        GIANT_EMOTE_SCALE.id,
+                        GIANT_EMOTE_SCALE.label,
+                        Some("Size multiplier for Twitch gigantified and FFZ:GE giant emotes"),
+                        settings_select(
+                            GIANT_EMOTE_SCALE.control_id,
+                            GIANT_EMOTE_SCALE.label,
+                            &[
+                                SelectOption::new("1.5", "1.5x"),
+                                SelectOption::new("2.0", "2.0x"),
+                                SelectOption::new("2.5", "2.5x"),
+                                SelectOption::new("3.0", "3.0x"),
+                                SelectOption::new("4.0", "4.0x"),
+                            ],
+                            &format!("{giant_emote_scale:.1}"),
+                            &giant_scale_select,
+                            cx,
+                            |value, cx| {
+                                if let Ok(parsed) = value.parse::<f32>() {
+                                    settings::set_giant_emote_scale(parsed);
+                                    cx.notify();
+                                }
+                            },
+                        ),
+                        giant_scale_modified,
+                        giant_scale_modified.then(|| {
+                            setting_reset(
+                                "reset-giant-emote-scale",
+                                GIANT_EMOTE_SCALE.label,
+                                cx,
+                                move |cx| {
+                                    settings::set_giant_emote_scale(defaults.giant_emote_scale);
+                                    cx.notify();
+                                },
+                            )
+                        }),
+                        stacked,
+                    ),
+                ))
+                .child(setting_target(
+                    TWITCH_GIF_SCALE,
+                    setting_row(
+                        TWITCH_GIF_SCALE.id,
+                        TWITCH_GIF_SCALE.label,
+                        Some("Size multiplier for inline Twitch GIFs in chat"),
+                        settings_select(
+                            TWITCH_GIF_SCALE.control_id,
+                            TWITCH_GIF_SCALE.label,
+                            &[
+                                SelectOption::new("0.5", "50%"),
+                                SelectOption::new("0.75", "75%"),
+                                SelectOption::new("1.0", "100%"),
+                                SelectOption::new("1.25", "125%"),
+                                SelectOption::new("1.5", "150%"),
+                                SelectOption::new("2.0", "200%"),
+                            ],
+                            &format!("{twitch_gif_scale}"),
+                            &gif_scale_select,
+                            cx,
+                            |value, cx| {
+                                if let Ok(parsed) = value.parse::<f32>() {
+                                    settings::set_twitch_gif_scale(parsed);
+                                    cx.notify();
+                                }
+                            },
+                        ),
+                        gif_scale_modified,
+                        gif_scale_modified.then(|| {
+                            setting_reset(
+                                "reset-twitch-gif-scale",
+                                TWITCH_GIF_SCALE.label,
+                                cx,
+                                move |cx| {
+                                    settings::set_twitch_gif_scale(defaults.twitch_gif_scale);
+                                    cx.notify();
+                                },
+                            )
+                        }),
+                        stacked,
+                    ),
+                ))
                 .child(settings_subheading("Providers"))
                 .child(crate::components::settings::widgets::setting_toggle_row(SEVENTV_EMOTES, current.enable_seventv_emotes, defaults.enable_seventv_emotes, "Show global, channel, and personal 7TV emotes in chat and picker", stacked, cx, settings::set_enable_seventv_emotes))
                 .child(crate::components::settings::widgets::setting_toggle_row(BTTV_EMOTES, current.enable_bttv_emotes, defaults.enable_bttv_emotes, "Show global, channel, and shared BetterTTV emotes in chat and picker", stacked, cx, settings::set_enable_bttv_emotes))
@@ -401,6 +512,49 @@ pub fn render_chat_emotes_more<T: 'static>(
                 )))
                 .child(crate::components::settings::widgets::setting_toggle_row(SEVENTV_COSMETIC_BADGES, current.show_seventv_cosmetic_badges, defaults.show_seventv_cosmetic_badges, "Render 7TV cosmetic badges in chat and user cards", stacked, cx, settings::set_show_seventv_cosmetic_badges))
                 .child(crate::components::settings::widgets::setting_toggle_row(SEVENTV_PROFILE_AVATARS, current.show_seventv_profile_avatars, defaults.show_seventv_profile_avatars, "Use 7TV profile avatar images in user cards", stacked, cx, settings::set_show_seventv_profile_avatars))
+                .when(!hidden_paints.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors::text_secondary())
+                                    .child(format!("Hidden 7TV paints ({})", hidden_paints.len())),
+                            )
+                            .children(hidden_paints.iter().enumerate().map(|(idx, paint_id)| {
+                                let paint_id_owned = paint_id.clone();
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(Radii::sm())
+                                    .bg(colors::bg_surface())
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(colors::text_secondary())
+                                            .child(paint_id.clone()),
+                                    )
+                                    .child(action_button_keyed(
+                                        format!("unhide-7tv-paint-{}", idx),
+                                        "Show",
+                                        false,
+                                        cx,
+                                        move |cx| {
+                                            settings::unhide_seventv_paint(&paint_id_owned);
+                                            cx.notify();
+                                        },
+                                    ))
+                            })),
+                    )
+                })
         },
     )
 }

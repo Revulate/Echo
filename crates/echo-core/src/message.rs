@@ -299,6 +299,10 @@ pub struct MessageFlags {
     pub is_alternate_row: bool,
     /// Client platform inferred from the `client-nonce` IRC tag.
     pub client_origin: ClientOrigin,
+    /// Twitch Bits power-up gigantified emote (`msg-id=gigantified-emote-message`).
+    pub is_gigantified_emote: bool,
+    /// FrankerFaceZ Giant Emote channel-point reward (`FFZ:GE`).
+    pub is_ffz_giant_emote: bool,
 }
 
 /// Complete chat message with all parsed data

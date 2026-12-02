@@ -706,11 +706,9 @@ impl CanvasMessageLayout {
             return true;
         }
 
-        if self
-            .pending_native_dimension_urls
-            .iter()
-            .any(|url| ports::decoded_image_size(url.as_ref()).is_some())
-        {
+        if self.pending_native_dimension_urls.iter().any(|url| {
+            ports::decoded_image_size(url.as_ref()).is_some() || ports::image_failed(url.as_ref())
+        }) {
             return true;
         }
 

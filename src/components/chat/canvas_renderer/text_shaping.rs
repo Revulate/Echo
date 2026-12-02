@@ -680,7 +680,7 @@ pub fn build_message_layout(
         let maybe_paint = seven_tv_cosmetics
             .as_ref()
             .and_then(|cosmetics| cosmetics.paint.as_ref())
-            .filter(|_| show_7tv_paints);
+            .filter(|paint| show_7tv_paints && !settings::is_seventv_paint_hidden(&paint.id));
         let display_name = maybe_paint
             .map(|paint| paint.transformed_display_name(base_display_name))
             .unwrap_or_else(|| base_display_name.to_string());
@@ -794,6 +794,20 @@ pub fn build_message_layout(
         (SharedString::from(url), thumbnail_url)
     });
 
+    let giant_emote_unit_index = if msg.flags.is_gigantified_emote || msg.flags.is_ffz_giant_emote {
+        render_units
+            .iter()
+            .rposition(|unit| matches!(unit, SlotRenderUnit::Emote(_)))
+    } else {
+        None
+    };
+    let giant_emote_scale = if giant_emote_unit_index.is_some() {
+        settings::get_giant_emote_scale()
+    } else {
+        1.0
+    };
+    let twitch_gif_scale = settings::get_twitch_gif_scale();
+
     for (unit_index, unit) in render_units.iter().enumerate() {
         match unit {
             SlotRenderUnit::Text(text) => {
@@ -860,27 +874,36 @@ pub fn build_message_layout(
                     }
                 }
             }
-            SlotRenderUnit::Emote(emote_unit) => match emote_display_rules.as_deref() {
-                None => add_emote_render_unit(
-                    &mut builder,
-                    &emote_unit.base,
-                    &emote_unit.overlays,
-                    &[],
-                    remove_emote_spacing,
-                ),
-                Some(rules) => add_emote_render_unit_with_rules(
-                    &mut builder,
-                    emote_unit,
-                    EmoteSlotSource {
-                        slots: &msg.slots,
-                        cursor: &mut emote_slot_cursor,
-                    },
-                    rules,
-                    msg.channel.as_ref(),
-                    message_color,
-                    remove_emote_spacing,
-                ),
-            },
+            SlotRenderUnit::Emote(emote_unit) => {
+                let scale_multiplier = if giant_emote_unit_index == Some(unit_index) {
+                    giant_emote_scale
+                } else {
+                    1.0
+                };
+                match emote_display_rules.as_deref() {
+                    None => add_emote_render_unit(
+                        &mut builder,
+                        &emote_unit.base,
+                        &emote_unit.overlays,
+                        &[],
+                        remove_emote_spacing,
+                        scale_multiplier,
+                    ),
+                    Some(rules) => add_emote_render_unit_with_rules(
+                        &mut builder,
+                        emote_unit,
+                        EmoteSlotSource {
+                            slots: &msg.slots,
+                            cursor: &mut emote_slot_cursor,
+                        },
+                        rules,
+                        msg.channel.as_ref(),
+                        message_color,
+                        remove_emote_spacing,
+                        scale_multiplier,
+                    ),
+                }
+            }
             SlotRenderUnit::TwitchGif {
                 id: _,
                 url,
@@ -893,14 +916,17 @@ pub fn build_message_layout(
                 }
 
                 let available_width = (builder.right_boundary - builder.current_x).max(1.0);
-                let max_height = 100.0 * emote_size() / echo_chat_render::layout::EMOTE_SIZE_BASE;
+                let max_height = 100.0 * twitch_gif_scale * emote_size()
+                    / echo_chat_render::layout::EMOTE_SIZE_BASE;
                 let (gif_width, gif_height) = if let Some((width, height)) =
                     echo_chat_render::ports::decoded_image_size(url)
                 {
                     let scale = (available_width / width as f32).min(max_height / height as f32);
                     (width as f32 * scale, height as f32 * scale)
                 } else {
-                    builder.track_pending_native_dimension_url(url);
+                    if !echo_chat_render::ports::image_failed(url) {
+                        builder.track_pending_native_dimension_url(url);
+                    }
                     let size = max_height.min(available_width);
                     (size, size)
                 };

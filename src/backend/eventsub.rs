@@ -9,11 +9,32 @@ use super::deduplicator::MessageDeduplicator;
 use super::lock_utils::{MutexExt, RwLockExt};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
+
+static FFZ_GIANT_EMOTE_REWARDS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+pub(crate) fn record_ffz_giant_emote_reward(reward_id: &str) {
+    let trimmed = reward_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut cache = FFZ_GIANT_EMOTE_REWARDS.lock_or_recover();
+    if cache.len() >= 256 {
+        cache.clear();
+    }
+    cache.insert(trimmed.to_string());
+}
+
+pub(crate) fn is_ffz_giant_emote_reward(reward_id: &str) -> bool {
+    FFZ_GIANT_EMOTE_REWARDS
+        .lock_or_recover()
+        .contains(reward_id.trim())
+}
 use std::time::Duration;
 use tokio::sync::{Mutex as TokioMutex, mpsc};
 use tokio_tungstenite::tungstenite::Message;

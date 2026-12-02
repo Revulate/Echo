@@ -312,9 +312,11 @@ pub fn render_tooltip_content_for_hitbox(hovered: &HitboxKind) -> Option<AnyElem
             color,
             ..
         } => render_username_tooltip(display_name, login, *color),
-        HitboxKind::Url { url, .. } => render_url_tooltip(url),
-        HitboxKind::EmbedPreview { url, .. } => render_url_tooltip(url),
-        HitboxKind::MediaInspector { url, .. } => render_url_tooltip(url),
+        HitboxKind::Url {
+            url, display_text, ..
+        } => render_url_tooltip(url, Some(display_text.as_ref())),
+        HitboxKind::EmbedPreview { url, .. } => render_url_tooltip(url, None),
+        HitboxKind::MediaInspector { url, .. } => render_url_tooltip(url, None),
         HitboxKind::ReplyIndicator {
             parent_display_name,
             parent_preview,
@@ -757,8 +759,9 @@ fn url_tooltip_thumbnail_url(meta: &crate::backend::link_types::EmbedMetadata) -
     .then_some(url)
 }
 
-/// Render URL tooltip: metadata preview plus full URL
-fn render_url_tooltip(url: &str) -> AnyElement {
+/// Render URL tooltip: optional caption (e.g. inline Twitch GIF alt text),
+/// metadata preview, plus full URL.
+fn render_url_tooltip(url: &str, display_text: Option<&str>) -> AnyElement {
     use crate::backend::link_types::{format_content_length, get_domain, short_content_type_label};
 
     let meta = if crate::backend::upload_history::is_known_upload_deletion_url(url) {
@@ -769,6 +772,20 @@ fn render_url_tooltip(url: &str) -> AnyElement {
     let host = get_domain(url);
 
     let mut panel = tooltip_panel_col(px(400.0)).gap(px(3.0));
+
+    if let Some(caption) = display_text
+        .map(str::trim)
+        .filter(|caption| !caption.is_empty() && !caption.eq_ignore_ascii_case(url))
+    {
+        panel = panel.child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(colors::text_primary())
+                .max_w(px(400.0))
+                .child(caption.to_string()),
+        );
+    }
 
     if crate::utils::is_url_opened(url) {
         panel = panel.child(render_meta_line_left("Opened in Echo this session"));

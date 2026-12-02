@@ -574,6 +574,117 @@ pub async fn cmd_usercard(channel: &str, args: &str) -> CommandResult {
     CommandResult::Success(None)
 }
 
+pub async fn cmd_seventv_presence(channel: &str, args: &str) -> CommandResult {
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+
+    static LAST_PRESENCE_USE: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
+    const COOLDOWN: Duration = Duration::from_secs(10);
+
+    let channel_login = channel.trim().trim_start_matches('#').to_lowercase();
+    if channel_login.is_empty() || crate::backend::whispers::is_whispers_channel(&channel_login) {
+        return CommandResult::Error("/seventv-presence must be used in a Twitch channel.".into());
+    }
+
+    {
+        let mut last = LAST_PRESENCE_USE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        if let Some(prev) = *last
+            && now.duration_since(prev) < COOLDOWN
+        {
+            let remaining = COOLDOWN
+                .saturating_sub(now.duration_since(prev))
+                .as_secs()
+                .max(1);
+            return CommandResult::Error(format!(
+                "Command is on cooldown, try again in {remaining}s."
+            ));
+        }
+        *last = Some(now);
+    }
+
+    let room_id = match crate::backend::twitch_api::get_cached_channel_id(&channel_login) {
+        Some(id) => id,
+        None => match crate::backend::twitch_api::get_user_id_cached(&channel_login).await {
+            Ok(id) => id,
+            Err(err) => {
+                return CommandResult::Error(format!(
+                    "Could not resolve channel #{channel_login}: {err}"
+                ));
+            }
+        },
+    };
+
+    let target_arg = args
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('@');
+    let target_twitch_id = if target_arg.is_empty() {
+        let Some(login) = crate::backend::settings::get_username() else {
+            return CommandResult::Error(
+                "Sign in or pass a username: /seventv-presence <user>".into(),
+            );
+        };
+        match crate::backend::twitch_api::get_user_id_cached(&login).await {
+            Ok(id) => id,
+            Err(err) => return CommandResult::Error(format!("Failed to find user: {err}")),
+        }
+    } else {
+        match crate::backend::twitch_api::get_user_id_cached(target_arg).await {
+            Ok(id) => id,
+            Err(err) => return CommandResult::Error(format!("Failed to find user: {err}")),
+        }
+    };
+
+    let client = crate::backend::http::client();
+    let user_url = format!("https://7tv.io/v3/users/twitch/{target_twitch_id}");
+    let user_resp = match client.get(&user_url).send().await {
+        Ok(resp) if resp.status().is_success() => resp,
+        Ok(resp) => {
+            return CommandResult::Error(format!(
+                "Failed to find 7TV user (HTTP {})",
+                resp.status()
+            ));
+        }
+        Err(err) => return CommandResult::Error(format!("Failed to find 7TV user: {err}")),
+    };
+    let user_json: serde_json::Value = match user_resp.json().await {
+        Ok(v) => v,
+        Err(err) => return CommandResult::Error(format!("Invalid 7TV user response: {err}")),
+    };
+    let Some(stv_user_id) = user_json
+        .get("user")
+        .and_then(|u| u.get("id"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return CommandResult::Error("No 7TV user ID found for that account.".into());
+    };
+
+    let presence_url = format!("https://7tv.io/v3/users/{stv_user_id}/presences");
+    let body = serde_json::json!({
+        "kind": 1,
+        "data": {
+            "platform": "TWITCH",
+            "id": room_id,
+        }
+    });
+    match client.post(&presence_url).json(&body).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            CommandResult::Success(Some("Updated 7TV presence.".into()))
+        }
+        Ok(resp) => CommandResult::Error(format!(
+            "Failed to update 7TV presence (HTTP {})",
+            resp.status()
+        )),
+        Err(err) => CommandResult::Error(format!("Failed to update 7TV presence: {err}")),
+    }
+}
+
 pub fn cmd_observed_chatters(channel: &str, reason: Option<&str>) -> CommandResult {
     let chatters = crate::backend::get_recent_chatters(channel, usize::MAX);
     let entries: Vec<ChatterListEntry> = chatters
