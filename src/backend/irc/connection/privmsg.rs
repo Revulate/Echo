@@ -529,8 +529,20 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             )
         },
     );
-    let highlight_type = highlight_decision.highlight_type.take();
+    let mut highlight_type = highlight_decision.highlight_type.take();
+    if highlight_type.is_none() && is_reward_message {
+        highlight_type = Some(HighlightType::ChannelPointRedeem {
+            reward_id: reward_id.clone(),
+            reward_title: "Channel reward".to_string(),
+            reward_cost: 0,
+        });
+    }
     let is_similar_dim = highlight_decision.is_similar_dim;
+    let pending_suspicious = take_pending_suspicious_flags(&msg.channel_login, &msg.message_id);
+    let (is_suspicious_user, is_restricted, is_monitored) = match pending_suspicious {
+        Some((restricted, monitored)) => (true, restricted, monitored),
+        None => (false, false, false),
+    };
 
     let reply = match (reply_parent_msg_id, reply_parent_user_login) {
         (Some(parent_id), Some(parent_user)) => Some(ReplyInfo {
@@ -578,6 +590,9 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             client_origin,
             is_gigantified_emote,
             is_ffz_giant_emote,
+            is_suspicious_user,
+            is_restricted,
+            is_monitored,
             ..Default::default()
         },
         twitch_gifs_tag,

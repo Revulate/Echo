@@ -648,6 +648,23 @@ pub fn insert_event_message(event: &TwitchEvent) {
         return;
     }
 
+    if event.event_type == TwitchEventType::SuspiciousUserMessage
+        && flag_overrides.is_monitored
+        && !flag_overrides.is_restricted
+        && let Some(msg_id) = held_id
+        && crate::backend::irc::unify_suspicious_user_message(
+            channel,
+            msg_id,
+            flag_overrides.is_restricted,
+            flag_overrides.is_monitored,
+        )
+    {
+        crate::backend::components::event_notification::mark_recent_event_chat_visible(
+            event.timestamp,
+        );
+        return;
+    }
+
     let explicit_id = if event.event_type == TwitchEventType::AutomodMessageHold {
         held_id.map(crate::backend::irc::automod_row_id)
     } else {
@@ -655,15 +672,63 @@ pub fn insert_event_message(event: &TwitchEvent) {
     };
 
     crate::backend::irc::add_system_row(crate::backend::irc::SystemRow {
-        highlight: highlight_type,
+        highlight: highlight_type.clone(),
         flags: flag_overrides,
         id: explicit_id,
+        target_user: event.user_login.as_deref().or(event.user_name.as_deref()),
         ..crate::backend::irc::SystemRow::new(
             channel,
             &text,
             crate::backend::models::SystemMessageType::Info,
         )
     });
+    if event.event_type == TwitchEventType::ChannelPointRedemption
+        && crate::backend::settings::get_forward_redemptions_to_mentions()
+    {
+        let mention_text = format!("#{channel} — {text}");
+        let slots: std::sync::Arc<[_]> = vec![crate::backend::slots::MessageSlot::text(
+            mention_text.as_str(),
+        )]
+        .into();
+        let mention_msg = crate::backend::ChatMessage {
+            id: std::sync::Arc::from(format!("redeem-mention-{}", event.timestamp)),
+            channel: std::sync::Arc::from(channel.as_str()),
+            emote_lookup_channel: None,
+            emote_lookup_source_id: None,
+            sender: std::sync::Arc::from(
+                event
+                    .user_login
+                    .as_deref()
+                    .or(event.user_name.as_deref())
+                    .unwrap_or("System"),
+            ),
+            display_name: std::sync::Arc::from(
+                event
+                    .user_name
+                    .as_deref()
+                    .or(event.user_login.as_deref())
+                    .unwrap_or("System"),
+            ),
+            content: std::sync::Arc::from(mention_text.as_str()),
+            color: None,
+            badges: smallvec::SmallVec::new(),
+            timestamp: event.timestamp,
+            slots,
+            structure_hash: 0,
+            reply: None,
+            flags: crate::backend::models::MessageFlags {
+                highlight_type,
+                is_system: true,
+                system_type: Some(crate::backend::models::SystemMessageType::Info),
+                ..Default::default()
+            },
+            twitch_gifs_tag: None,
+            twitch_emotes_tag: None,
+            user_id: event.user_id.as_deref().map(std::sync::Arc::from),
+            reply_emote_offset: 0,
+        };
+        crate::backend::irc::record_activity_mention(channel, mention_msg);
+    }
     crate::backend::components::event_notification::mark_recent_event_chat_visible(event.timestamp);
 }
 

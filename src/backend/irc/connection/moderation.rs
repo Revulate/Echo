@@ -289,7 +289,9 @@ pub(super) fn add_timeout_system_message(
 
     let mut recent = RECENT_TIMEOUT_ROWS.lock();
     recent.retain(|_, row| now_ms.saturating_sub(row.at_ms) <= TIMEOUT_STACK_WINDOW_MS);
-    if let Some(row) = recent.get_mut(&key) {
+    if crate::backend::settings::get_stack_timeout_notices()
+        && let Some(row) = recent.get_mut(&key)
+    {
         let count = row.count.saturating_add(1);
         let text = timeout_row_text(user_login, seconds, streamer_text, count);
         let verdict = moderation_row_filter_verdict(channel, &text, user_login, "timeout", "", "");

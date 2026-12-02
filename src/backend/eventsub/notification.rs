@@ -182,10 +182,42 @@ struct UnbanEvent {
 #[derive(Debug, Deserialize)]
 struct EventSubChatMessage {
     #[serde(default)]
+    message_id: String,
+    #[serde(default)]
     text: String,
 }
 
-/// AutoMod held or updated message event.
+#[derive(Debug, Deserialize)]
+struct AutomodBoundary {
+    #[serde(default)]
+    start_pos: usize,
+    #[serde(default)]
+    end_pos: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct AutomodCategoryDetails {
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    level: Option<u8>,
+    #[serde(default)]
+    boundaries: Vec<AutomodBoundary>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BlockedTermFound {
+    #[serde(default)]
+    boundary: Option<AutomodBoundary>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BlockedTermDetails {
+    #[serde(default)]
+    terms_found: Vec<BlockedTermFound>,
+}
+
+/// AutoMod held or updated message event (supports EventSub v1 & v2 fields).
 #[derive(Debug, Deserialize)]
 struct AutomodMessageEvent {
     #[serde(default)]
@@ -204,6 +236,10 @@ struct AutomodMessageEvent {
     reason: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    automod: Option<AutomodCategoryDetails>,
+    #[serde(default)]
+    blocked_term: Option<BlockedTermDetails>,
 }
 
 /// Suspicious user status update event.
@@ -617,6 +653,43 @@ fn parse_automod_message_event(
 ) -> Result<TwitchEvent, String> {
     let e: AutomodMessageEvent = decode(event, "automod message")?;
 
+    let mut boundaries: Vec<(usize, usize)> = Vec::new();
+    let mut automod_category = None;
+    let mut automod_level = None;
+
+    if let Some(ref details) = e.automod {
+        automod_category = details
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        automod_level = details.level;
+        for b in &details.boundaries {
+            if b.end_pos >= b.start_pos {
+                boundaries.push((b.start_pos, b.end_pos));
+            }
+        }
+    }
+    if let Some(ref blocked) = e.blocked_term {
+        for term in &blocked.terms_found {
+            if let Some(ref b) = term.boundary
+                && b.end_pos >= b.start_pos
+            {
+                boundaries.push((b.start_pos, b.end_pos));
+            }
+        }
+    }
+
+    let resolved_reason = e
+        .reason
+        .or_else(|| match (automod_category.as_deref(), automod_level) {
+            (Some(cat), Some(lvl)) => Some(format!("{cat} (level {lvl})")),
+            (Some(cat), None) => Some(cat.to_string()),
+            _ if e.blocked_term.is_some() => Some("blocked_term".to_string()),
+            _ => None,
+        });
+
     Ok(TwitchEvent {
         event_type,
         channel: e.broadcaster_user_login,
@@ -626,8 +699,11 @@ fn parse_automod_message_event(
         message_id: (!e.message_id.is_empty()).then_some(e.message_id),
         moderator_name: e.moderator_user_name,
         message: (!e.message.text.is_empty()).then_some(e.message.text),
-        reason: e.reason,
+        reason: resolved_reason,
         status: e.status,
+        automod_category,
+        automod_level,
+        automod_boundaries: boundaries,
         ..Default::default()
     })
 }
@@ -641,6 +717,7 @@ fn parse_suspicious_user_message_event(event: &serde_json::Value) -> Result<Twit
         user_name: Some(e.user_name),
         user_login: (!e.user_login.is_empty()).then_some(e.user_login),
         user_id: (!e.user_id.is_empty()).then_some(e.user_id),
+        message_id: (!e.message.message_id.is_empty()).then_some(e.message.message_id),
         message: (!e.message.text.is_empty()).then_some(e.message.text),
         status: (!e.low_trust_status.is_empty()).then_some(e.low_trust_status),
         ..Default::default()

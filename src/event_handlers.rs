@@ -1138,6 +1138,48 @@ pub fn dispatch_hotkey_action(
                 });
             }
         }
+        HotkeyAction::AutomodReviewApprove
+        | HotkeyAction::AutomodReviewDeny
+        | HotkeyAction::AutomodReviewTimeout
+        | HotkeyAction::AutomodReviewBan => {
+            if let Some(ev) = backend::get_recent_twitch_events(50)
+                .into_iter()
+                .find(|ev| {
+                    ev.event_type == backend::types::TwitchEventType::AutomodMessageHold
+                        && ev
+                            .message_id
+                            .as_deref()
+                            .is_some_and(|id| !id.trim().is_empty())
+                })
+            {
+                let msg_id = ev.message_id.clone().unwrap_or_default();
+                let user = ev
+                    .user_login
+                    .clone()
+                    .or_else(|| ev.user_name.clone())
+                    .unwrap_or_default();
+                match action {
+                    HotkeyAction::AutomodReviewApprove => {
+                        backend::manage_held_automod_message_async(msg_id, true, ev.timestamp);
+                    }
+                    HotkeyAction::AutomodReviewDeny => {
+                        backend::manage_held_automod_message_async(msg_id, false, ev.timestamp);
+                    }
+                    HotkeyAction::AutomodReviewTimeout if !user.is_empty() => {
+                        backend::timeout_user(
+                            &ev.channel,
+                            &user,
+                            600,
+                            Some("AutoMod held message"),
+                        );
+                    }
+                    HotkeyAction::AutomodReviewBan if !user.is_empty() => {
+                        backend::ban_user(&ev.channel, &user, Some("AutoMod held message"));
+                    }
+                    _ => {}
+                }
+            }
+        }
 
         HotkeyAction::ClearMentions => {
             backend::clear_global_mentions();

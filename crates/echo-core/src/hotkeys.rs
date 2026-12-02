@@ -100,6 +100,10 @@ pub enum HotkeyAction {
     QuickTimeout30s,
     QuickTimeout10m,
     QuickBan,
+    AutomodReviewApprove,
+    AutomodReviewDeny,
+    AutomodReviewTimeout,
+    AutomodReviewBan,
     // Other
     ClearMentions,
     MarkWhispersRead,
@@ -303,6 +307,10 @@ pub const ALL_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::QuickTimeout30s,
     HotkeyAction::QuickTimeout10m,
     HotkeyAction::QuickBan,
+    HotkeyAction::AutomodReviewApprove,
+    HotkeyAction::AutomodReviewDeny,
+    HotkeyAction::AutomodReviewTimeout,
+    HotkeyAction::AutomodReviewBan,
     HotkeyAction::ClearMentions,
     HotkeyAction::MarkWhispersRead,
     HotkeyAction::CloseThreadViewer,
@@ -406,6 +414,10 @@ pub const MODERATION_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::QuickTimeout30s,
     HotkeyAction::QuickTimeout10m,
     HotkeyAction::QuickBan,
+    HotkeyAction::AutomodReviewApprove,
+    HotkeyAction::AutomodReviewDeny,
+    HotkeyAction::AutomodReviewTimeout,
+    HotkeyAction::AutomodReviewBan,
 ];
 
 pub const OTHER_ACTIONS: &[HotkeyAction] = &[
@@ -507,6 +519,10 @@ impl HotkeyAction {
             QuickTimeout30s => "Quick timeout (30s)",
             QuickTimeout10m => "Quick timeout (10m)",
             QuickBan => "Quick ban",
+            AutomodReviewApprove => "AutoMod: Allow held message",
+            AutomodReviewDeny => "AutoMod: Deny held message",
+            AutomodReviewTimeout => "AutoMod: Timeout sender (10m)",
+            AutomodReviewBan => "AutoMod: Ban sender",
             ClearMentions => "Clear mentions",
             MarkWhispersRead => "Mark whispers read",
             CloseThreadViewer => "Close thread viewer",
@@ -574,6 +590,9 @@ impl HotkeyAction {
             MarkWhispersRead => HotkeyScope::WhispersSidebar,
             CloseThreadViewer => HotkeyScope::ThreadViewer,
             QuickTimeout30s | QuickTimeout10m | QuickBan => HotkeyScope::UserCard,
+            AutomodReviewApprove | AutomodReviewDeny | AutomodReviewTimeout | AutomodReviewBan => {
+                HotkeyScope::Global
+            }
             _ => HotkeyScope::Global,
         }
     }
@@ -673,6 +692,12 @@ impl HotkeyAction {
             QuickTimeout30s => "Timeout the open user-card target for 30 seconds.",
             QuickTimeout10m => "Timeout the open user-card target for 10 minutes.",
             QuickBan => "Ban the open user-card target.",
+            AutomodReviewApprove => "Allow the latest held AutoMod message.",
+            AutomodReviewDeny => "Deny the latest held AutoMod message.",
+            AutomodReviewTimeout => {
+                "Timeout the sender of the latest held AutoMod message for 10m."
+            }
+            AutomodReviewBan => "Ban the sender of the latest held AutoMod message.",
             ClearMentions => "Clear retained entries from Activity Mentions.",
             MarkWhispersRead => "Mark every whisper thread as read.",
             CloseThreadViewer => "Close the open thread viewer overlay.",
@@ -772,6 +797,10 @@ impl HotkeyAction {
             QuickTimeout30s => "quickTimeout30s",
             QuickTimeout10m => "quickTimeout10m",
             QuickBan => "quickBan",
+            AutomodReviewApprove => "automodReviewApprove",
+            AutomodReviewDeny => "automodReviewDeny",
+            AutomodReviewTimeout => "automodReviewTimeout",
+            AutomodReviewBan => "automodReviewBan",
             ClearMentions => "clearMentions",
             MarkWhispersRead => "markWhispersRead",
             CloseThreadViewer => "closeThreadViewer",
@@ -997,6 +1026,10 @@ pub fn default_hotkeys() -> HashMap<String, HotkeyBinding> {
         (QuickTimeout30s, UNBOUND, NONE),
         (QuickTimeout10m, UNBOUND, NONE),
         (QuickBan, UNBOUND, NONE),
+        (AutomodReviewApprove, UNBOUND, NONE),
+        (AutomodReviewDeny, UNBOUND, NONE),
+        (AutomodReviewTimeout, UNBOUND, NONE),
+        (AutomodReviewBan, UNBOUND, NONE),
         // Other
         (ReloadEmotes, "f5", NONE),
         (ToggleFullscreen, "f11", NONE),
@@ -1071,7 +1104,7 @@ mod tests {
     #[test]
     fn test_default_hotkeys_count() {
         let defaults = default_hotkeys();
-        assert_eq!(defaults.len(), 88);
+        assert_eq!(defaults.len(), 92);
     }
 
     #[test]

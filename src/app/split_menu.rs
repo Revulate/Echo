@@ -26,6 +26,7 @@ enum SplitMenuAction {
     OpenChatters,
     OpenChannelPopup,
     ModLog,
+    OpenUnbanRequests,
     CycleDeletedMode,
     OpenCustomPlayer,
     OpenStreamlink,
@@ -252,6 +253,11 @@ impl EchoApp {
                     shortcut: None,
                 },
                 SplitMenuRow {
+                    action: SplitMenuAction::OpenUnbanRequests,
+                    label: "Unban requests".into(),
+                    shortcut: None,
+                },
+                SplitMenuRow {
                     action: SplitMenuAction::CycleDeletedMode,
                     label: match deleted_mode_override {
                         Some(mode) => format!("Deleted: {}", deleted_mode_label(mode)).into(),
@@ -403,6 +409,15 @@ impl EchoApp {
                                         );
                                     }
                                     SplitMenuAction::ModLog => this.open_mod_log(cx),
+                                    SplitMenuAction::OpenUnbanRequests => {
+                                        let login = ch.trim().trim_start_matches('#');
+                                        if !login.is_empty() {
+                                            let url = format!(
+                                                "https://dashboard.twitch.tv/u/{login}/moderation/unban-requests"
+                                            );
+                                            let _ = crate::utils::open_url(&url);
+                                        }
+                                    }
                                     SplitMenuAction::CycleDeletedMode => {
                                         this.set_split_deleted_mode(
                                             path.clone(),

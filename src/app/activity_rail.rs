@@ -447,23 +447,185 @@ impl EchoApp {
                     .child(body),
             )
             .when_some(automod_message_id, move |row, message_id| {
-                row.child(
+                let show_reason = backend::settings::get_automod_show_reason();
+                let show_context = backend::settings::get_automod_show_context();
+                let show_hints = backend::settings::get_automod_show_shortcut_hints();
+                let highlight_style = backend::settings::get_automod_match_highlight_style();
+                let sender_login = event
+                    .user_login
+                    .clone()
+                    .or_else(|| event.user_name.clone())
+                    .unwrap_or_default();
+                let channel_for_ctx = event.channel.clone();
+                let recent_context: Vec<String> = if show_context
+                    && !sender_login.is_empty()
+                    && !channel_for_ctx.is_empty()
+                {
+                    backend::get_user_message_context(&channel_for_ctx, &sender_login, 3)
+                        .recent_messages
+                        .into_iter()
+                        .filter(|m| !m.flags.is_system && !m.content.is_empty())
+                        .map(|m| m.content.to_string())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let category_badge = if show_reason {
+                    match (event.automod_category.as_deref(), event.automod_level) {
+                        (Some(cat), Some(lvl)) => Some(format!("{cat} · L{lvl}")),
+                        (Some(cat), None) => Some(cat.to_string()),
+                        _ => event.reason.clone(),
+                    }
+                } else {
+                    None
+                };
+                let flagged_spans: Vec<String> = if highlight_style
+                    != backend::settings::AutomodMatchHighlightStyle::None
+                    && !event.automod_boundaries.is_empty()
+                {
+                    event
+                        .message
+                        .as_deref()
+                        .map(|text| {
+                            let chars: Vec<char> = text.chars().collect();
+                            event
+                                .automod_boundaries
+                                .iter()
+                                .filter_map(|&(start, end)| {
+                                    if start <= end && end < chars.len() {
+                                        Some(chars[start..=end].iter().collect::<String>())
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let channel_for_timeout = event.channel.clone();
+                let user_for_timeout = sender_login.clone();
+                let channel_for_ban = event.channel.clone();
+                let user_for_ban = sender_login.clone();
+
+                row.when_some(category_badge, |el, badge| {
+                    el.child(
+                        div()
+                            .pt_1()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(Radii::xs())
+                                    .bg(colors::warning().opacity(0.16))
+                                    .text_xs()
+                                    .text_color(colors::warning())
+                                    .child(badge),
+                            )
+                            .children(flagged_spans.into_iter().map(|span| {
+                                let base = div().px_1().rounded(Radii::xs()).text_xs();
+                                match highlight_style {
+                                    backend::settings::AutomodMatchHighlightStyle::Outline => base
+                                        .border_1()
+                                        .border_color(colors::error())
+                                        .text_color(colors::error())
+                                        .child(span),
+                                    backend::settings::AutomodMatchHighlightStyle::OutlineAndFill => {
+                                        base.border_1()
+                                            .border_color(colors::error())
+                                            .bg(colors::error().opacity(0.18))
+                                            .text_color(colors::text_primary())
+                                            .child(span)
+                                    }
+                                    backend::settings::AutomodMatchHighlightStyle::Underline => {
+                                        base.underline()
+                                            .text_color(colors::error())
+                                            .child(span)
+                                    }
+                                    _ => base
+                                        .bg(colors::error().opacity(0.2))
+                                        .text_color(colors::text_primary())
+                                        .child(span),
+                                }
+                            })),
+                    )
+                })
+                .when(!recent_context.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .mt_1()
+                            .px_2()
+                            .py_1()
+                            .rounded(Radii::xs())
+                            .bg(colors::bg_elevated())
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors::text_muted())
+                                    .child("Recent sender messages:"),
+                            )
+                            .children(recent_context.into_iter().map(|line| {
+                                div()
+                                    .text_xs()
+                                    .text_color(colors::text_secondary())
+                                    .truncate()
+                                    .child(line)
+                            })),
+                    )
+                })
+                .child(
                     div()
                         .pt_2()
                         .flex()
-                        .gap_2()
+                        .flex_wrap()
+                        .gap_1p5()
                         .child(automod_action_button(
-                            "Allow",
+                            if show_hints { "Allow (A)" } else { "Allow" },
                             message_id.clone(),
                             true,
                             event_timestamp,
                         ))
                         .child(automod_action_button(
-                            "Deny",
+                            if show_hints { "Deny (D)" } else { "Deny" },
                             message_id,
                             false,
                             event_timestamp,
-                        )),
+                        ))
+                        .when(!user_for_timeout.is_empty() && !channel_for_timeout.is_empty(), |el| {
+                            el.child(accent_action_button(
+                                SharedString::from(format!("automod-to-{event_timestamp}")),
+                                if show_hints { "10m (T)" } else { "10m" },
+                                colors::warning(),
+                                move || {
+                                    backend::timeout_user(
+                                        &channel_for_timeout,
+                                        &user_for_timeout,
+                                        600,
+                                        Some("AutoMod held message"),
+                                    );
+                                },
+                            ))
+                            .child(accent_action_button(
+                                SharedString::from(format!("automod-ban-{event_timestamp}")),
+                                if show_hints { "Ban (B)" } else { "Ban" },
+                                colors::error(),
+                                move || {
+                                    backend::ban_user(
+                                        &channel_for_ban,
+                                        &user_for_ban,
+                                        Some("AutoMod held message"),
+                                    );
+                                },
+                            ))
+                        }),
                 )
             })
             .when_some(suspicious_user_target, move |row, target| {

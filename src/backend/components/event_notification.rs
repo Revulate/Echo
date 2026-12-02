@@ -89,6 +89,9 @@ pub struct TwitchEvent {
     pub prediction_outcomes: Vec<PredictionOutcomeSnapshot>,
     pub winning_outcome_id: Option<String>,
     pub is_permanent: bool,
+    pub automod_category: Option<String>,
+    pub automod_level: Option<u8>,
+    pub automod_boundaries: Vec<(usize, usize)>,
 }
 
 impl Default for TwitchEvent {
@@ -123,6 +126,9 @@ impl Default for TwitchEvent {
             prediction_outcomes: Vec::new(),
             winning_outcome_id: None,
             is_permanent: false,
+            automod_category: None,
+            automod_level: None,
+            automod_boundaries: Vec::new(),
         }
     }
 }

@@ -1917,6 +1917,17 @@ impl SettingsNavigationPrefs {
 /// of defaults. The two fields that keep a field-level `#[serde(default)]` are
 /// deliberate exceptions: there the type's default marks a file written before
 /// the field existed, which load-time migration must be able to tell apart.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomodMatchHighlightStyle {
+    None,
+    Outline,
+    #[default]
+    Fill,
+    OutlineAndFill,
+    Underline,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -2215,6 +2226,24 @@ pub struct AppSettings {
     pub show_pronouns: bool,
     pub show_follow_date: bool,
     pub show_follower_count: bool,
+    /// Merge repeated timeout notices for the same user into one stacked row.
+    #[serde(default = "default_true")]
+    pub stack_timeout_notices: bool,
+    /// Forward channel point redemptions (including non-text redemptions) to Activity Mentions.
+    #[serde(default)]
+    pub forward_redemptions_to_mentions: bool,
+    /// Show AutoMod hold reasons (category & level) in chat and Activity review.
+    #[serde(default = "default_true")]
+    pub automod_show_reason: bool,
+    /// Show recent sender chat context alongside AutoMod holds in Activity review.
+    #[serde(default = "default_true")]
+    pub automod_show_context: bool,
+    /// Show keyboard shortcut hints on AutoMod review action buttons.
+    #[serde(default = "default_true")]
+    pub automod_show_shortcut_hints: bool,
+    /// Visual style used to highlight AutoMod-flagged spans inside held messages.
+    #[serde(default)]
+    pub automod_match_highlight_style: AutomodMatchHighlightStyle,
 
     pub watchstreak_highlight_color: String,
     pub automod_highlight_color: String,
@@ -2846,6 +2875,12 @@ impl Default for AppSettings {
             show_pronouns: true,
             show_follow_date: true,
             show_follower_count: true,
+            stack_timeout_notices: true,
+            forward_redemptions_to_mentions: false,
+            automod_show_reason: true,
+            automod_show_context: true,
+            automod_show_shortcut_hints: true,
+            automod_match_highlight_style: AutomodMatchHighlightStyle::Fill,
             watchstreak_highlight_color: DEFAULT_WATCHSTREAK_HIGHLIGHT_COLOR.to_string(),
             automod_highlight_color: DEFAULT_AUTOMOD_HIGHLIGHT_COLOR.to_string(),
             announcement_highlight_color: DEFAULT_ANNOUNCEMENT_HIGHLIGHT_COLOR.to_string(),
@@ -7830,6 +7865,60 @@ pub fn get_show_follower_count() -> bool {
 /// Set whether to show follower count in user cards
 pub fn set_show_follower_count(enabled: bool) {
     SETTINGS.lock_or_recover().show_follower_count = enabled;
+    save_settings();
+}
+
+pub fn get_stack_timeout_notices() -> bool {
+    SETTINGS.lock_or_recover().stack_timeout_notices
+}
+
+pub fn set_stack_timeout_notices(enabled: bool) {
+    SETTINGS.lock_or_recover().stack_timeout_notices = enabled;
+    save_settings();
+}
+
+pub fn get_forward_redemptions_to_mentions() -> bool {
+    SETTINGS.lock_or_recover().forward_redemptions_to_mentions
+}
+
+pub fn set_forward_redemptions_to_mentions(enabled: bool) {
+    SETTINGS.lock_or_recover().forward_redemptions_to_mentions = enabled;
+    save_settings();
+}
+
+pub fn get_automod_show_reason() -> bool {
+    SETTINGS.lock_or_recover().automod_show_reason
+}
+
+pub fn set_automod_show_reason(enabled: bool) {
+    SETTINGS.lock_or_recover().automod_show_reason = enabled;
+    save_settings();
+}
+
+pub fn get_automod_show_context() -> bool {
+    SETTINGS.lock_or_recover().automod_show_context
+}
+
+pub fn set_automod_show_context(enabled: bool) {
+    SETTINGS.lock_or_recover().automod_show_context = enabled;
+    save_settings();
+}
+
+pub fn get_automod_show_shortcut_hints() -> bool {
+    SETTINGS.lock_or_recover().automod_show_shortcut_hints
+}
+
+pub fn set_automod_show_shortcut_hints(enabled: bool) {
+    SETTINGS.lock_or_recover().automod_show_shortcut_hints = enabled;
+    save_settings();
+}
+
+pub fn get_automod_match_highlight_style() -> AutomodMatchHighlightStyle {
+    SETTINGS.lock_or_recover().automod_match_highlight_style
+}
+
+pub fn set_automod_match_highlight_style(style: AutomodMatchHighlightStyle) {
+    SETTINGS.lock_or_recover().automod_match_highlight_style = style;
     save_settings();
 }
 

@@ -43,9 +43,57 @@ const SHOW_FOLLOWER_COUNT: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
+const STACK_TIMEOUT_NOTICES: SettingDescriptor = SettingDescriptor {
+    id: "moderation.stack-timeout-notices",
+    label: "Stack repeated timeout notices",
+    aliases: &["timeout", "stack", "merge", "moderation"],
+    control_id: "mod-stack-timeout-notices",
+    disclosures: &[],
+};
+
+const FORWARD_REDEMPTIONS_TO_MENTIONS: SettingDescriptor = SettingDescriptor {
+    id: "moderation.forward-redemptions-to-mentions",
+    label: "Forward channel point redemptions to Mentions",
+    aliases: &["channel points", "redemption", "reward", "mentions"],
+    control_id: "mod-forward-redemptions-to-mentions",
+    disclosures: &[],
+};
+
+const AUTOMOD_SHOW_REASON: SettingDescriptor = SettingDescriptor {
+    id: "moderation.automod-show-reason",
+    label: "Show AutoMod hold reasons",
+    aliases: &["automod", "category", "level", "reason"],
+    control_id: "mod-automod-show-reason",
+    disclosures: &[],
+};
+
+const AUTOMOD_SHOW_CONTEXT: SettingDescriptor = SettingDescriptor {
+    id: "moderation.automod-show-context",
+    label: "Show sender recent messages in AutoMod review",
+    aliases: &["automod", "context", "history"],
+    control_id: "mod-automod-show-context",
+    disclosures: &[],
+};
+
+const AUTOMOD_SHOW_SHORTCUT_HINTS: SettingDescriptor = SettingDescriptor {
+    id: "moderation.automod-show-shortcut-hints",
+    label: "Show AutoMod shortcut hints",
+    aliases: &["automod", "shortcut", "hotkey"],
+    control_id: "mod-automod-show-shortcut-hints",
+    disclosures: &[],
+};
+
 /// Moderation › User card.
-pub const MODERATION_USER_CARD_SETTINGS: &[SettingDescriptor] =
-    &[SHOW_PRONOUNS, SHOW_FOLLOW_DATE, SHOW_FOLLOWER_COUNT];
+pub const MODERATION_USER_CARD_SETTINGS: &[SettingDescriptor] = &[
+    SHOW_PRONOUNS,
+    SHOW_FOLLOW_DATE,
+    SHOW_FOLLOWER_COUNT,
+    STACK_TIMEOUT_NOTICES,
+    FORWARD_REDEMPTIONS_TO_MENTIONS,
+    AUTOMOD_SHOW_REASON,
+    AUTOMOD_SHOW_CONTEXT,
+    AUTOMOD_SHOW_SHORTCUT_HINTS,
+];
 
 const MOD_BUTTON_LABEL: SettingDescriptor = SettingDescriptor {
     id: "moderation.button-label",
@@ -169,7 +217,111 @@ pub fn render_moderation_section<T: 'static>(
                             ui.stacked,
                             cx,
                             backend::settings::set_show_follower_count,
-                        )),
+                        ))
+                        .child(render_user_card_toggle(
+                            STACK_TIMEOUT_NOTICES,
+                            "Merge repeated timeouts for the same user into a single stacked notice row.",
+                            backend::settings::get_stack_timeout_notices(),
+                            defaults.stack_timeout_notices,
+                            ui.stacked,
+                            cx,
+                            backend::settings::set_stack_timeout_notices,
+                        ))
+                        .child(render_user_card_toggle(
+                            FORWARD_REDEMPTIONS_TO_MENTIONS,
+                            "Forward channel point redemptions (including non-text rewards) into Activity Mentions.",
+                            backend::settings::get_forward_redemptions_to_mentions(),
+                            defaults.forward_redemptions_to_mentions,
+                            ui.stacked,
+                            cx,
+                            backend::settings::set_forward_redemptions_to_mentions,
+                        ))
+                        .child(render_user_card_toggle(
+                            AUTOMOD_SHOW_REASON,
+                            "Show AutoMod category, severity level, and flagged-term spans in Activity review.",
+                            backend::settings::get_automod_show_reason(),
+                            defaults.automod_show_reason,
+                            ui.stacked,
+                            cx,
+                            backend::settings::set_automod_show_reason,
+                        ))
+                        .child(render_user_card_toggle(
+                            AUTOMOD_SHOW_CONTEXT,
+                            "Show the sender's recent channel messages inside AutoMod review cards.",
+                            backend::settings::get_automod_show_context(),
+                            defaults.automod_show_context,
+                            ui.stacked,
+                            cx,
+                            backend::settings::set_automod_show_context,
+                        ))
+                        .child(render_user_card_toggle(
+                            AUTOMOD_SHOW_SHORTCUT_HINTS,
+                            "Display keyboard shortcut hints on AutoMod review action buttons.",
+                            backend::settings::get_automod_show_shortcut_hints(),
+                            defaults.automod_show_shortcut_hints,
+                            ui.stacked,
+                            cx,
+                            backend::settings::set_automod_show_shortcut_hints,
+                        ))
+                        .child({
+                            use backend::settings::AutomodMatchHighlightStyle;
+                            let active_style = backend::settings::get_automod_match_highlight_style();
+                            let styles = [
+                                (AutomodMatchHighlightStyle::None, "None"),
+                                (AutomodMatchHighlightStyle::Fill, "Fill"),
+                                (AutomodMatchHighlightStyle::Outline, "Outline"),
+                                (AutomodMatchHighlightStyle::OutlineAndFill, "Outline + Fill"),
+                                (AutomodMatchHighlightStyle::Underline, "Underline"),
+                            ];
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1p5()
+                                .pt_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(colors::text_secondary())
+                                        .child("AutoMod flagged-span style:"),
+                                )
+                                .children(styles.into_iter().enumerate().map(|(idx, (style, label))| {
+                                    let is_active = active_style == style;
+                                    div()
+                                        .id(("automod-hl-style", idx))
+                                        .cursor_pointer()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(crate::theme::tokens::Radii::sm())
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            colors::accent()
+                                        } else {
+                                            colors::border_subtle()
+                                        })
+                                        .bg(if is_active {
+                                            colors::accent().opacity(0.16)
+                                        } else {
+                                            colors::bg_surface()
+                                        })
+                                        .text_xs()
+                                        .text_color(if is_active {
+                                            colors::text_primary()
+                                        } else {
+                                            colors::text_muted()
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |_this, _ev, _window, cx| {
+                                                backend::settings::set_automod_match_highlight_style(
+                                                    style,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(label)
+                                }))
+                        }),
                 ),
             ),
         )

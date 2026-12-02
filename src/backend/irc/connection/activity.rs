@@ -136,6 +136,30 @@ pub(crate) fn unread_global_mention_count() -> usize {
     GLOBAL_UNREAD_MENTIONS.read().len()
 }
 
+/// Record a message (such as a forwarded channel-point redemption) into Activity Mentions.
+pub fn record_activity_mention(channel: &str, msg: ChatMessage) {
+    let channel_key = channel.trim().trim_start_matches('#').to_lowercase();
+    if channel_key.is_empty() {
+        return;
+    }
+    let msg_id = msg.id.clone();
+    let evicted = {
+        let mut mentions = GLOBAL_MENTIONS.write();
+        let evicted = (mentions.len() >= MAX_ACTIVITY_MENTIONS)
+            .then(|| mentions.pop_front())
+            .flatten();
+        mentions.push_back((channel_key.clone(), msg));
+        evicted
+    };
+    if let Some((evicted_channel, evicted_message)) = evicted {
+        remove_global_mention_unread(&evicted_channel, evicted_message.id.as_ref());
+    }
+    mark_global_mention_unread(&channel_key, msg_id.as_ref());
+    crate::state::ui_invalidation::request(
+        crate::state::ui_invalidation::UiInvalidation::TopBarState,
+    );
+}
+
 /// Mark only mention rows the canvas has proved are inside a visible viewport.
 pub(crate) fn mark_visible_global_mentions_read(visible: &HashSet<(String, String)>) -> bool {
     if visible.is_empty() {

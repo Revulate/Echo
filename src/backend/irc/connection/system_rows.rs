@@ -148,6 +148,74 @@ pub fn add_system_row(row: SystemRow<'_>) {
     );
 }
 
+static PENDING_SUSPICIOUS_MESSAGES: LazyLock<
+    dashmap::DashMap<(String, String), (bool, bool, std::time::Instant)>,
+> = LazyLock::new(dashmap::DashMap::new);
+
+/// Mark an already-buffered IRC PRIVMSG with suspicious-user flags (unifying
+/// EventSub `channel.suspicious_user.message` with the live IRC message row).
+/// If the IRC row has not arrived yet, queues the flags briefly so `privmsg.rs`
+/// can attach them on arrival without emitting a duplicate row.
+pub fn unify_suspicious_user_message(
+    channel: &str,
+    message_id: &str,
+    is_restricted: bool,
+    is_monitored: bool,
+) -> bool {
+    let channel_key = channel.trim().trim_start_matches('#').to_ascii_lowercase();
+    let msg_id = message_id.trim();
+    if channel_key.is_empty() || msg_id.is_empty() {
+        return false;
+    }
+
+    let updated = CHAT_MESSAGES.get_mut(&channel_key).is_some_and(|mut buf| {
+        buf.update_by_id(msg_id, |msg| {
+            msg.flags.is_suspicious_user = true;
+            msg.flags.is_restricted |= is_restricted;
+            msg.flags.is_monitored |= is_monitored;
+        })
+    });
+
+    if updated {
+        crate::components::chat::canvas_renderer::global_layout_cache::clear_layouts_for_messages(
+            &HashSet::from([Arc::from(msg_id)]),
+        );
+        bump_chat_version();
+        crate::backend::observers::get_observer_registry().notify(
+            &channel_key,
+            crate::backend::observers::ChannelEvent::MessagesRetokenized,
+        );
+        return true;
+    }
+
+    // EventSub can arrive slightly before IRC PRIVMSG for active monitoring.
+    if is_monitored && !is_restricted {
+        let now = std::time::Instant::now();
+        PENDING_SUSPICIOUS_MESSAGES.retain(|_, (_, _, at)| now.duration_since(*at).as_secs() < 15);
+        PENDING_SUSPICIOUS_MESSAGES.insert(
+            (channel_key, msg_id.to_string()),
+            (is_restricted, is_monitored, now),
+        );
+        return true;
+    }
+
+    false
+}
+
+/// Consume pending EventSub suspicious-user flags for an incoming IRC PRIVMSG.
+pub(super) fn take_pending_suspicious_flags(
+    channel: &str,
+    message_id: &str,
+) -> Option<(bool, bool)> {
+    let key = (
+        channel.trim().trim_start_matches('#').to_ascii_lowercase(),
+        message_id.trim().to_string(),
+    );
+    PENDING_SUSPICIOUS_MESSAGES
+        .remove(&key)
+        .map(|(_, (restricted, monitored, _))| (restricted, monitored))
+}
+
 /// Prefix that keeps AutoMod hold rows out of Twitch's real chat-message id
 /// namespace. Sharing the held id would make a CLEARMSG/mod-delete for that
 /// message resolve to the AutoMod system row instead of the user's message,
