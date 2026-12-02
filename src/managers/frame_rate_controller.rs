@@ -126,15 +126,16 @@ impl RenderMode {
     }
 
     /// How often `EchoApp`'s pending-UI task drains its queues in this mode.
-    /// It never needs frame cadence, so its fastest rate is 50 ms. In TrueIdle,
-    /// `pending_ui_wake()` wakes it immediately on new backend actions while a
-    /// 5 s ceiling still drives slow background housekeeping.
+    /// It never needs frame cadence, so its fastest rate is 50 ms. The pass
+    /// also polls state that `pending_ui_wake()` does not announce (tab
+    /// activity, embed metadata, UI invalidations, settings sync, focus
+    /// return), so the TrueIdle interval bounds how late those can show.
     pub fn pending_ui_interval(&self) -> Duration {
         match self {
             RenderMode::Interactive => Duration::from_millis(50),
             RenderMode::Animating | RenderMode::FocusedIdle => Duration::from_millis(100),
             RenderMode::DeepIdle => Duration::from_millis(250),
-            RenderMode::TrueIdle => Duration::from_secs(5),
+            RenderMode::TrueIdle => Duration::from_millis(500),
         }
     }
 
