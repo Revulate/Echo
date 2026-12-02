@@ -51,6 +51,7 @@ mod direct_paint;
 mod element_images;
 mod element_render;
 mod element_widgets;
+mod emote_modifiers;
 mod height_anchor;
 mod image_paint;
 mod interaction;

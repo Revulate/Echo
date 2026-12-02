@@ -250,11 +250,14 @@ impl<'a> LayoutBuilder<'a> {
             image_type,
         }) = self.pending_layered_emote.take()
         {
-            if emote.base.is_animated {
+            let modifier_animates =
+                (emote.modifier_flags & echo_emote_core::emote_modifiers::ANIMATED) != 0
+                    && crate::backend::settings::get_animate_emotes();
+            if emote.base.is_animated || modifier_animates {
                 self.animated_emote_count = self.animated_emote_count.saturating_add(1);
             }
             for overlay in &emote.overlays {
-                if overlay.is_animated {
+                if overlay.is_animated || modifier_animates {
                     self.animated_emote_count = self.animated_emote_count.saturating_add(1);
                 }
             }

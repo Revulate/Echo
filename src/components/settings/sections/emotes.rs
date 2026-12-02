@@ -59,6 +59,23 @@ const TWITCH_GIF_SCALE: SettingDescriptor = SettingDescriptor {
     control_id: "twitch-gif-scale",
     disclosures: &[EMOTES_DISCLOSURE],
 };
+const EMOTE_MODIFIERS: SettingDescriptor = SettingDescriptor {
+    id: "emotes.modifiers",
+    label: "FFZ & BTTV emote modifiers",
+    aliases: &[
+        "modifier",
+        "modifiers",
+        "ffzX",
+        "ffzY",
+        "ffzW",
+        "ffzSpin",
+        "ffzRainbow",
+        "ffzCursed",
+        "bttv modifier",
+    ],
+    control_id: "emote-modifiers",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
 const ANIMATE_EMOTES: SettingDescriptor = SettingDescriptor {
     id: "emotes.animate",
     label: "Animate emotes",
@@ -168,6 +185,7 @@ pub const CHAT_EMOTES_MORE_SETTINGS: &[SettingDescriptor] = &[
     ZERO_WIDTH_EMOTES,
     GIANT_EMOTE_SCALE,
     TWITCH_GIF_SCALE,
+    EMOTE_MODIFIERS,
     SEVENTV_EMOTES,
     BTTV_EMOTES,
     FFZ_EMOTES,
@@ -188,6 +206,7 @@ pub const EMOTES_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     ZERO_WIDTH_EMOTES,
     GIANT_EMOTE_SCALE,
     TWITCH_GIF_SCALE,
+    EMOTE_MODIFIERS,
     ANIMATE_EMOTES,
 ];
 pub const EMOTES_PROVIDERS_SETTINGS: &[SettingDescriptor] =
@@ -471,6 +490,70 @@ pub fn render_chat_emotes_more<T: 'static>(
                         stacked,
                     ),
                 ))
+                .child(crate::components::settings::widgets::setting_toggle_row(
+                    EMOTE_MODIFIERS,
+                    settings::get_enable_emote_modifiers(),
+                    true,
+                    "Apply FrankerFaceZ and BetterTTV emote modifiers (flip, wide, spin, rainbow, cursed, shake, etc.)",
+                    stacked,
+                    cx,
+                    settings::set_enable_emote_modifiers,
+                ))
+                .when(settings::get_enable_emote_modifiers(), |el| {
+                    let disabled = settings::get_disabled_emote_modifiers();
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .pt_1()
+                            .children(
+                                echo_emote_core::emote_modifiers::MODIFIER_TOGGLES
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, &(_, key, label))| {
+                                        let is_enabled = !disabled
+                                            .iter()
+                                            .any(|item| item.eq_ignore_ascii_case(key));
+                                        let key_owned = key.to_string();
+                                        div()
+                                            .id(("emote-modifier-chip", idx))
+                                            .cursor_pointer()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded(Radii::sm())
+                                            .border_1()
+                                            .border_color(if is_enabled {
+                                                colors::accent()
+                                            } else {
+                                                colors::border_subtle()
+                                            })
+                                            .bg(if is_enabled {
+                                                colors::accent().opacity(0.16)
+                                            } else {
+                                                colors::bg_surface()
+                                            })
+                                            .text_xs()
+                                            .text_color(if is_enabled {
+                                                colors::text_primary()
+                                            } else {
+                                                colors::text_muted()
+                                            })
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |_this, _ev, _window, cx| {
+                                                    settings::set_emote_modifier_enabled(
+                                                        &key_owned,
+                                                        !is_enabled,
+                                                    );
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(label)
+                                    }),
+                            ),
+                    )
+                })
                 .child(settings_subheading("Providers"))
                 .child(crate::components::settings::widgets::setting_toggle_row(SEVENTV_EMOTES, current.enable_seventv_emotes, defaults.enable_seventv_emotes, "Show global, channel, and personal 7TV emotes in chat and picker", stacked, cx, settings::set_enable_seventv_emotes))
                 .child(crate::components::settings::widgets::setting_toggle_row(BTTV_EMOTES, current.enable_bttv_emotes, defaults.enable_bttv_emotes, "Show global, channel, and shared BetterTTV emotes in chat and picker", stacked, cx, settings::set_enable_bttv_emotes))

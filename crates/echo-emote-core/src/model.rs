@@ -1,6 +1,139 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// How an emote modifier attaches to an adjacent emote.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum EmoteModifierPlacement {
+    #[default]
+    None,
+    Prefix,
+    Suffix,
+}
+
+/// Which third-party emote provider supplied an emote modifier.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum EmoteModifierSource {
+    #[default]
+    None,
+    BetterTTV,
+    FrankerFaceZ,
+}
+
+/// Bitflag definitions for FFZ and BTTV emote modifiers.
+pub mod emote_modifiers {
+    pub const HIDDEN: u32 = 1 << 0;
+    pub const FLIP_X: u32 = 1 << 1;
+    pub const FLIP_Y: u32 = 1 << 2;
+    pub const WIDE: u32 = 1 << 3;
+    pub const SLIDE: u32 = 1 << 4;
+    pub const APPEAR: u32 = 1 << 5;
+    pub const LEAVE: u32 = 1 << 6;
+    pub const SPIN: u32 = 1 << 7;
+    pub const ROTATE_90: u32 = 1 << 8;
+    pub const RAINBOW: u32 = 1 << 11;
+    pub const HYPER_RED: u32 = 1 << 12;
+    pub const SHAKE: u32 = 1 << 13;
+    pub const CURSED: u32 = 1 << 14;
+    pub const JAM: u32 = 1 << 15;
+    pub const BOUNCE: u32 = 1 << 16;
+    pub const ZERO_SPACE: u32 = 1 << 17;
+
+    pub const ROTATE_LEFT: u32 = 1 << 24;
+    pub const ROTATE_RIGHT: u32 = 1 << 25;
+    pub const PARTY: u32 = 1 << 26;
+    pub const BTTV_SHAKE: u32 = 1 << 27;
+    pub const BTTV_WIDE: u32 = 1 << 28;
+
+    pub const SUPPORTED: u32 = FLIP_X
+        | FLIP_Y
+        | WIDE
+        | SLIDE
+        | APPEAR
+        | LEAVE
+        | SPIN
+        | ROTATE_90
+        | RAINBOW
+        | HYPER_RED
+        | SHAKE
+        | CURSED
+        | JAM
+        | BOUNCE
+        | ZERO_SPACE
+        | ROTATE_LEFT
+        | ROTATE_RIGHT
+        | PARTY
+        | BTTV_SHAKE
+        | BTTV_WIDE;
+
+    pub const EFFECTS: u32 = SUPPORTED & !HIDDEN;
+
+    pub const ANIMATED: u32 = SLIDE
+        | APPEAR
+        | LEAVE
+        | SPIN
+        | RAINBOW
+        | HYPER_RED
+        | SHAKE
+        | JAM
+        | BOUNCE
+        | PARTY
+        | BTTV_SHAKE;
+
+    /// Toggleable modifier groups exposed in Settings (bitmask, stable key, display label).
+    pub const MODIFIER_TOGGLES: &[(u32, &str, &str)] = &[
+        (FLIP_X, "flip_x", "Flip X (ffzX / h!)"),
+        (FLIP_Y, "flip_y", "Flip Y (ffzY / v!)"),
+        (WIDE | BTTV_WIDE, "wide", "Wide (ffzW / w!)"),
+        (
+            ROTATE_90 | ROTATE_LEFT | ROTATE_RIGHT,
+            "rotate",
+            "Rotate (l! / r!)",
+        ),
+        (ZERO_SPACE, "zero_space", "Zero-space (z!)"),
+        (CURSED, "cursed", "Cursed (ffzCursed / c!)"),
+        (RAINBOW, "rainbow", "Rainbow (ffzRainbow)"),
+        (PARTY, "party", "Party (p!)"),
+        (HYPER_RED, "hyper_red", "Hyper (ffzHyper)"),
+        (SHAKE | BTTV_SHAKE, "shake", "Shake (s!)"),
+        (SPIN, "spin", "Spin (ffzSpin)"),
+        (JAM, "jam", "Jam (ffzJam)"),
+        (BOUNCE, "bounce", "Bounce (ffzBounce)"),
+        (SLIDE, "slide", "Slide (ffzSlide)"),
+        (APPEAR, "appear", "Arrive (ffzArrive)"),
+        (LEAVE, "leave", "Leave (ffzLeave)"),
+    ];
+
+    /// Map a BetterTTV modifier emote code (`h!`, `v!`, `w!`, ...) to its modifier bitflag.
+    pub fn bttv_flags_for_code(code: &str) -> u32 {
+        match code {
+            "w!" => BTTV_WIDE,
+            "h!" => FLIP_X,
+            "v!" => FLIP_Y,
+            "l!" => ROTATE_LEFT,
+            "r!" => ROTATE_RIGHT,
+            "z!" => ZERO_SPACE,
+            "c!" => CURSED,
+            "p!" => PARTY,
+            "s!" => BTTV_SHAKE,
+            _ => 0,
+        }
+    }
+
+    /// Compute the active bitmask after excluding any user-disabled modifier keys.
+    pub fn active_mask(enabled: bool, disabled_keys: &[String]) -> u32 {
+        if !enabled {
+            return 0;
+        }
+        let mut mask = EFFECTS;
+        for &(bits, key, _) in MODIFIER_TOGGLES {
+            if disabled_keys.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+                mask &= !bits;
+            }
+        }
+        mask
+    }
+}
+
 /// One emote from any provider, as cached, persisted and rendered.
 ///
 /// `url` is the default display copy; `url_1x`/`url_2x`/`url_4x` are the
@@ -40,6 +173,12 @@ pub struct Emote {
     pub width: Option<u32>,
     #[serde(default)]
     pub height: Option<u32>,
+    #[serde(default)]
+    pub modifier_flags: u32,
+    #[serde(default)]
+    pub modifier_placement: EmoteModifierPlacement,
+    #[serde(default)]
+    pub modifier_source: EmoteModifierSource,
 }
 
 /// The service an emote comes from. Variant names are part of the persisted

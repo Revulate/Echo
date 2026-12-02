@@ -211,6 +211,9 @@ fn create_twitch_emote(id: &Arc<str>, name: &Arc<str>) -> Emote {
         is_animated: true,
         width: Some(echo_emote_core::twitch_base_dimensions(id).0),
         height: Some(echo_emote_core::twitch_base_dimensions(id).1),
+        modifier_flags: 0,
+        modifier_placement: echo_emote_core::EmoteModifierPlacement::None,
+        modifier_source: echo_emote_core::EmoteModifierSource::None,
     }
 }
 

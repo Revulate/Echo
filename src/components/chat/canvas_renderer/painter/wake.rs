@@ -346,6 +346,30 @@ impl CanvasMessageList {
                             .then_some(PatchFailure::Rejected),
                     }
                 }
+                AnimationSlotSource::ModifiedImage {
+                    url,
+                    is_animated,
+                    modifier_flags,
+                } => {
+                    let base = if *is_animated {
+                        resolved_images
+                            .entry(url.as_ref())
+                            .or_insert_with(|| {
+                                image_cache::get_current_animated_render_image(url.as_ref())
+                            })
+                            .clone()
+                    } else {
+                        image_cache::get_cached_render_image(url.as_ref())
+                    };
+                    match base.and_then(|raw| {
+                        super::emote_modifiers::resolve_modified_image(&raw, *modifier_flags)
+                            .or(Some(raw))
+                    }) {
+                        None => Some(PatchFailure::NoFrame),
+                        Some(image) => (!window.patch_animated_image(*key, &image, 0))
+                            .then_some(PatchFailure::Rejected),
+                    }
+                }
                 AnimationSlotSource::NamePaint {
                     spec,
                     shaped_line,

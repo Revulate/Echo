@@ -154,7 +154,7 @@ fn paint_single_image_direct(
     cmd: &ImagePaintCommand,
     origin: Point<Pixels>,
     window: &mut Window,
-    slot: Option<(&mut AnimationSlotSink<'_>, u64)>,
+    mut slot: Option<(&mut AnimationSlotSink<'_>, u64)>,
 ) {
     let bounds = Bounds::new(
         origin + point(px(cmd.x), px(cmd.y)),
@@ -164,10 +164,21 @@ fn paint_single_image_direct(
         window.paint_quad(fill(bounds, background));
     }
 
+    let modifier_flags = cmd.modifier_flags;
+    let modifier_animated = super::emote_modifiers::modifier_is_animated(modifier_flags);
+    let needs_transform = super::emote_modifiers::needs_pixel_transform(modifier_flags);
+    let slot_animated = cmd.is_animated || modifier_animated;
+
     let render_image = if cmd.is_animated {
         crate::log_emotes!(trace, "[PAINT] Animated path for url={}", cmd.url);
         match image_cache::get_current_animated_render_image(cmd.url.as_ref()) {
-            Some(img) => {
+            Some(raw_img) => {
+                let img = if needs_transform {
+                    super::emote_modifiers::resolve_modified_image(&raw_img, modifier_flags)
+                        .unwrap_or(raw_img)
+                } else {
+                    raw_img
+                };
                 if let Some((sink, key)) = slot {
                     // Fully clipped images paint nothing and have no slot.
                     if let Ok(true) = window.paint_animated_image(
@@ -179,9 +190,16 @@ fn paint_single_image_direct(
                         0,
                         false,
                     ) {
-                        sink.slots
-                            .slots
-                            .push((key, AnimationSlotSource::Image(cmd.url.clone())));
+                        let source = if needs_transform {
+                            AnimationSlotSource::ModifiedImage {
+                                url: cmd.url.clone(),
+                                is_animated: true,
+                                modifier_flags,
+                            }
+                        } else {
+                            AnimationSlotSource::Image(cmd.url.clone())
+                        };
+                        sink.slots.slots.push((key, source));
                     }
                     if cmd.is_emote {
                         crate::diagnostics::startup_metrics::record(
@@ -196,7 +214,7 @@ fn paint_single_image_direct(
                 let cache_state = image_cache::get_animated_cache_state(cmd.url.as_ref());
                 // A failed animation stays on its static image, which never
                 // changes frame; the image-load waker repaints a later recovery.
-                if let Some((sink, _)) = slot
+                if let Some((sink, _)) = slot.as_mut()
                     && !matches!(cache_state, image_cache::AnimatedCacheState::Failed)
                 {
                     sink.slots.unslotted |=
@@ -213,11 +231,24 @@ fn paint_single_image_direct(
                     }
                     _ => {}
                 }
-                image_cache::get_cached_render_image(cmd.url.as_ref())
+                image_cache::get_cached_render_image(cmd.url.as_ref()).map(|raw| {
+                    if needs_transform {
+                        super::emote_modifiers::resolve_modified_image(&raw, modifier_flags)
+                            .unwrap_or(raw)
+                    } else {
+                        raw
+                    }
+                })
             }
         }
     } else {
-        let img = image_cache::get_cached_render_image(cmd.url.as_ref());
+        let img = image_cache::get_cached_render_image(cmd.url.as_ref()).map(|raw| {
+            if needs_transform {
+                super::emote_modifiers::resolve_modified_image(&raw, modifier_flags).unwrap_or(raw)
+            } else {
+                raw
+            }
+        });
         if img.is_none() {
             crate::backend::metrics::record_emote_event("canvas.paint.static_miss_placeholder");
             if should_audit_emote_url(cmd.url.as_ref()) {
@@ -234,6 +265,29 @@ fn paint_single_image_direct(
     };
 
     if let Some(img) = render_image {
+        if slot_animated
+            && !cmd.is_animated
+            && let Some((sink, key)) = slot
+        {
+            if let Ok(true) =
+                window.paint_animated_image(key, bounds, bounds, Corners::default(), img, 0, false)
+            {
+                sink.slots.slots.push((
+                    key,
+                    AnimationSlotSource::ModifiedImage {
+                        url: cmd.url.clone(),
+                        is_animated: false,
+                        modifier_flags,
+                    },
+                ));
+            }
+            if cmd.is_emote {
+                crate::diagnostics::startup_metrics::record(
+                    crate::diagnostics::startup_metrics::StartupMarker::FirstVisibleEmotePaint,
+                );
+            }
+            return;
+        }
         let _ = window.paint_image(bounds, bounds, Corners::default(), img, 0, false);
         if cmd.is_emote {
             crate::diagnostics::startup_metrics::record(
@@ -287,6 +341,7 @@ pub(super) fn paint_prepared_images_direct(
             continue;
         };
         if !command.is_animated
+            && command.modifier_flags == 0
             && let Some(img) = prepared.static_render_image.as_ref()
         {
             let bounds = Bounds::new(

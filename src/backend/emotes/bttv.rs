@@ -9,6 +9,8 @@ struct BTTVEmote {
     #[serde(default)]
     animated: bool,
     #[serde(default)]
+    modifier: bool,
+    #[serde(default)]
     width: Option<u32>,
     #[serde(default)]
     height: Option<u32>,
@@ -99,6 +101,25 @@ fn convert_bttv_emotes(emotes: Vec<BTTVEmote>, channel: Option<&str>) -> Vec<Emo
             let url_1x: Arc<str> = Arc::from(bttv_emote_url(&e.id, "1x"));
             let url_2x: Arc<str> = Arc::from(bttv_emote_url(&e.id, "2x"));
             let url_4x: Arc<str> = Arc::from(bttv_emote_url(&e.id, "3x"));
+            let bttv_mod_flags = if e.modifier {
+                echo_emote_core::emote_modifiers::bttv_flags_for_code(&e.code)
+            } else {
+                0
+            };
+            let (modifier_flags, modifier_placement, modifier_source) =
+                if (bttv_mod_flags & echo_emote_core::emote_modifiers::SUPPORTED) != 0 {
+                    (
+                        bttv_mod_flags,
+                        echo_emote_core::EmoteModifierPlacement::Prefix,
+                        echo_emote_core::EmoteModifierSource::BetterTTV,
+                    )
+                } else {
+                    (
+                        0,
+                        echo_emote_core::EmoteModifierPlacement::None,
+                        echo_emote_core::EmoteModifierSource::None,
+                    )
+                };
             Emote {
                 id: Arc::from(e.id),
                 name: Arc::from(e.code),
@@ -117,6 +138,9 @@ fn convert_bttv_emotes(emotes: Vec<BTTVEmote>, channel: Option<&str>) -> Vec<Emo
                 is_animated,
                 width,
                 height,
+                modifier_flags,
+                modifier_placement,
+                modifier_source,
             }
         })
         .collect()

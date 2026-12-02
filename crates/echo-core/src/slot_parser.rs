@@ -92,6 +92,42 @@ fn resolve_emote_token<'a>(
     })
 }
 
+/// Split directly-chained BetterTTV-style `X!` prefix modifiers off a single word
+/// (for example `h!KEKW` or `w!h!Kappa`), returning `(modifiers, base_emote)`.
+fn resolve_direct_prefix_modifiers(
+    resolver: &dyn SlotEmoteResolver,
+    word: &str,
+) -> Option<(Vec<Arc<Emote>>, Arc<Emote>)> {
+    const MAX_DIRECT_MODIFIERS: usize = 16;
+    if word.len() <= 2 || !word.is_ascii() {
+        return None;
+    }
+    let mut remainder = word;
+    let mut modifiers = Vec::new();
+    while remainder.len() > 2
+        && remainder.as_bytes()[1] == b'!'
+        && modifiers.len() < MAX_DIRECT_MODIFIERS
+    {
+        let prefix = &remainder[..2];
+        let Some(modifier) = resolver.resolve(prefix) else {
+            break;
+        };
+        if modifier.modifier_placement != echo_emote_core::EmoteModifierPlacement::Prefix {
+            break;
+        }
+        modifiers.push(modifier);
+        remainder = &remainder[2..];
+    }
+    if modifiers.is_empty() {
+        return None;
+    }
+    let base = resolver.resolve(remainder)?;
+    if base.modifier_placement != echo_emote_core::EmoteModifierPlacement::None {
+        return None;
+    }
+    Some((modifiers, base))
+}
+
 // ============================================================================
 // Slot Parser
 // ============================================================================
@@ -241,6 +277,22 @@ pub fn parse_to_slots(
                 continue;
             }
 
+            if let Some((modifiers, base)) = resolve_direct_prefix_modifiers(resolver, word) {
+                flush_text(&mut current_text, &mut slots);
+                for modifier in modifiers {
+                    resolver.on_resolved(modifier.name.as_ref(), &modifier);
+                    slots.push(MessageSlot::emote(modifier));
+                }
+                resolver.on_resolved(base.name.as_ref(), &base);
+                slots.push(MessageSlot::emote(base));
+                i = word_end;
+                if word_end < char_count && char_positions[word_end].1 == ' ' {
+                    current_text.push(' ');
+                    i += 1;
+                }
+                continue;
+            }
+
             resolver.on_unresolved(word);
         }
 
@@ -342,6 +394,22 @@ fn parse_ascii_to_slots(
                 if !resolved.trailing.is_empty() {
                     current_text.push_str(resolved.trailing);
                 }
+                i = word_end;
+                if i < bytes.len() && bytes[i] == b' ' {
+                    current_text.push(' ');
+                    i += 1;
+                }
+                continue;
+            }
+
+            if let Some((modifiers, base)) = resolve_direct_prefix_modifiers(resolver, word) {
+                flush_text(&mut current_text, &mut slots);
+                for modifier in modifiers {
+                    resolver.on_resolved(modifier.name.as_ref(), &modifier);
+                    slots.push(MessageSlot::emote(modifier));
+                }
+                resolver.on_resolved(base.name.as_ref(), &base);
+                slots.push(MessageSlot::emote(base));
                 i = word_end;
                 if i < bytes.len() && bytes[i] == b' ' {
                     current_text.push(' ');
@@ -767,6 +835,9 @@ mod tests {
             is_animated: false,
             width: Some(28),
             height: Some(28),
+            modifier_flags: 0,
+            modifier_placement: echo_emote_core::EmoteModifierPlacement::None,
+            modifier_source: echo_emote_core::EmoteModifierSource::None,
         })
     }
 

@@ -57,6 +57,12 @@ struct FFZEmote {
     #[serde(default, deserialize_with = "deserialize_ffz_animated_urls")]
     animated: HashMap<String, String>,
     #[serde(default)]
+    modifier: bool,
+    #[serde(default)]
+    modifier_flags: Option<u64>,
+    #[serde(default)]
+    modifier_prefix: bool,
+    #[serde(default)]
     width: Option<u32>,
     #[serde(default)]
     height: Option<u32>,
@@ -98,9 +104,28 @@ pub(super) async fn fetch_ffz_global() -> Result<Vec<Emote>, String> {
         .map(|set| set.emoticons.len())
         .sum();
     let mut emotes = Vec::with_capacity(total_emotes);
+    let mut seen_names = std::collections::HashSet::with_capacity(total_emotes);
     for set_id in &response.default_sets {
         if let Some(set) = response.sets.get(&set_id.to_string()) {
-            emotes.extend(convert_ffz_emotes(&set.emoticons, None));
+            for emote in convert_ffz_emotes(&set.emoticons, None, false) {
+                seen_names.insert(emote.name.clone());
+                emotes.push(emote);
+            }
+        }
+    }
+    // Also harvest global FFZ emote modifiers from non-default global sets
+    // (such as FFZ's dedicated modifiers set) without shadowing default emotes.
+    for (set_id_str, set) in &response.sets {
+        if set_id_str
+            .parse::<i64>()
+            .is_ok_and(|id| response.default_sets.contains(&id))
+        {
+            continue;
+        }
+        for emote in convert_ffz_emotes(&set.emoticons, None, true) {
+            if seen_names.insert(emote.name.clone()) {
+                emotes.push(emote);
+            }
         }
     }
     crate::log_emotes!(info, "Loaded {} global FFZ emotes", emotes.len());
@@ -125,7 +150,11 @@ pub(super) async fn fetch_ffz_channel_with_id(
     let total_emotes: usize = response.sets.values().map(|set| set.emoticons.len()).sum();
     let mut emotes = Vec::with_capacity(total_emotes);
     for set in response.sets.values() {
-        emotes.extend(convert_ffz_emotes(&set.emoticons, Some(channel_login)));
+        emotes.extend(convert_ffz_emotes(
+            &set.emoticons,
+            Some(channel_login),
+            false,
+        ));
     }
     Ok((emotes, twitch_id))
 }
@@ -290,11 +319,42 @@ where
         .unwrap_or_default())
 }
 
-fn convert_ffz_emotes(emotes: &[FFZEmote], channel: Option<&str>) -> Vec<Emote> {
+fn convert_ffz_emotes(
+    emotes: &[FFZEmote],
+    channel: Option<&str>,
+    modifiers_only: bool,
+) -> Vec<Emote> {
     let channel_arc: Option<Arc<str>> = channel.map(Arc::from);
     emotes
         .iter()
         .filter_map(|e| {
+            let raw_flags = e
+                .modifier_flags
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(0);
+            let is_supported_modifier =
+                e.modifier && (raw_flags & echo_emote_core::emote_modifiers::EFFECTS) != 0;
+            if modifiers_only && !is_supported_modifier {
+                return None;
+            }
+            let (modifier_flags, modifier_placement, modifier_source) = if is_supported_modifier {
+                (
+                    raw_flags,
+                    if e.modifier_prefix {
+                        echo_emote_core::EmoteModifierPlacement::Prefix
+                    } else {
+                        echo_emote_core::EmoteModifierPlacement::Suffix
+                    },
+                    echo_emote_core::EmoteModifierSource::FrankerFaceZ,
+                )
+            } else {
+                (
+                    0,
+                    echo_emote_core::EmoteModifierPlacement::None,
+                    echo_emote_core::EmoteModifierSource::None,
+                )
+            };
+
             let has_animated_map = !e.animated.is_empty();
             let animated_variant = |key: &str| {
                 normalize_ffz_url(&e.animated, key)
@@ -348,6 +408,9 @@ fn convert_ffz_emotes(emotes: &[FFZEmote], channel: Option<&str>) -> Vec<Emote> 
                 is_animated,
                 width,
                 height,
+                modifier_flags,
+                modifier_placement,
+                modifier_source,
             })
         })
         .collect()

@@ -138,6 +138,9 @@ pub async fn fetch_twitch_channel_emotes(
                 is_animated,
                 width: Some(echo_emote_core::twitch_base_dimensions(&e.id).0),
                 height: Some(echo_emote_core::twitch_base_dimensions(&e.id).1),
+                modifier_flags: 0,
+                modifier_placement: echo_emote_core::EmoteModifierPlacement::None,
+                modifier_source: echo_emote_core::EmoteModifierSource::None,
             }
         })
         .collect();
@@ -527,6 +530,9 @@ pub async fn fetch_twitch_user_emotes(
             is_animated,
             width: Some(echo_emote_core::twitch_base_dimensions(&e.id).0),
             height: Some(echo_emote_core::twitch_base_dimensions(&e.id).1),
+            modifier_flags: 0,
+            modifier_placement: echo_emote_core::EmoteModifierPlacement::None,
+            modifier_source: echo_emote_core::EmoteModifierSource::None,
         });
     }
 
@@ -676,6 +682,9 @@ pub async fn fetch_twitch_global_emotes(token: Option<&str>) -> Result<Vec<Emote
                 is_animated,
                 width: Some(echo_emote_core::twitch_base_dimensions(&e.id).0),
                 height: Some(echo_emote_core::twitch_base_dimensions(&e.id).1),
+                modifier_flags: 0,
+                modifier_placement: echo_emote_core::EmoteModifierPlacement::None,
+                modifier_source: echo_emote_core::EmoteModifierSource::None,
             }
         })
         .collect();

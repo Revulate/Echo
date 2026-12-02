@@ -162,7 +162,9 @@ pub(super) fn add_emote_render_unit(
     still: &[bool],
     remove_emote_spacing: bool,
     scale_multiplier: f32,
+    modifier_flags: u32,
 ) {
+    use echo_emote_core::emote_modifiers;
     let render_url = chat_display_url_shared_for_scale(
         base,
         crate::components::chat::canvas_renderer::layout_scale::current(),
@@ -197,6 +199,19 @@ pub(super) fn add_emote_render_unit(
     if base_dimensions_pending && !echo_chat_render::ports::image_failed(&render_url) {
         builder.track_pending_native_dimension_url(&render_url);
     }
+    if (modifier_flags & emote_modifiers::BTTV_WIDE) != 0 {
+        base_width = base_height * 2.0;
+    } else if (modifier_flags & emote_modifiers::WIDE) != 0 {
+        base_width *= 2.0;
+    }
+    if (modifier_flags
+        & (emote_modifiers::ROTATE_90
+            | emote_modifiers::ROTATE_LEFT
+            | emote_modifiers::ROTATE_RIGHT))
+        != 0
+    {
+        std::mem::swap(&mut base_width, &mut base_height);
+    }
     let scale_multiplier = scale_multiplier.max(1.0);
     if scale_multiplier > 1.0 {
         let max_width = (builder.right_boundary - MESSAGE_PADDING_LEFT).max(base_width);
@@ -209,7 +224,9 @@ pub(super) fn add_emote_render_unit(
         base_width = scaled_w * clamped_ratio;
         base_height = base_height * scale_multiplier * clamped_ratio;
     }
-    advance_before_emote_like(builder, remove_emote_spacing, base_height);
+    let remove_spacing =
+        remove_emote_spacing || (modifier_flags & emote_modifiers::ZERO_SPACE) != 0;
+    advance_before_emote_like(builder, remove_spacing, base_height);
 
     let base_tooltip_meta = std::sync::Arc::new(build_emote_tooltip_meta(base, base_still));
 
@@ -221,6 +238,7 @@ pub(super) fn add_emote_render_unit(
         is_animated,
         Some(std::sync::Arc::clone(&base_tooltip_meta)),
     );
+    layered_emote.set_modifier_flags(modifier_flags);
 
     for (overlay_index, overlay) in overlays.iter().enumerate() {
         let overlay_url = chat_display_url_shared_for_scale(
@@ -351,6 +369,7 @@ pub(super) fn add_emote_render_unit_with_rules(
             &still,
             remove_emote_spacing,
             scale_multiplier,
+            unit.modifier_flags,
         );
         index = end;
     }

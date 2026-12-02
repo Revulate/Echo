@@ -645,6 +645,7 @@ impl CanvasMessageLayout {
                             ImageType::Badge { background, .. } => *background,
                             _ => None,
                         },
+                        modifier_flags: 0,
                     });
 
                     // Zero-width overlays fill the base container.
@@ -658,6 +659,7 @@ impl CanvasMessageLayout {
                             is_animated: overlay.is_animated,
                             is_emote: source_range.is_some(),
                             background: None,
+                            modifier_flags: 0,
                         });
                     }
                 }
@@ -681,6 +683,7 @@ impl CanvasMessageLayout {
                             is_animated: layer.is_animated,
                             is_emote: true,
                             background: None,
+                            modifier_flags: layer.modifier_flags,
                         });
                     }
                 }
@@ -810,6 +813,8 @@ pub struct ImagePaintCommand {
     pub is_emote: bool,
     /// Fill painted behind the image (`ImageType::Badge::background`).
     pub background: Option<Hsla>,
+    /// Active FFZ/BTTV emote modifier bitflags (`0` for unmodified images).
+    pub modifier_flags: u32,
 }
 
 /// A single visual segment within the message
@@ -1111,6 +1116,7 @@ pub struct PositionedLayer {
     pub height: f32,
     pub is_animated: bool,
     pub tooltip_meta: Option<std::sync::Arc<EmoteTooltipMeta>>,
+    pub modifier_flags: u32,
 }
 
 /// A layered emote with base + overlays
@@ -1130,6 +1136,8 @@ pub struct LayeredEmote {
     pub base: EmoteLayer,
     /// Zero-width overlay emotes
     pub overlays: SmallVec<[EmoteLayer; 4]>,
+    /// Active FFZ/BTTV emote modifier bitflags applied to this emote unit.
+    pub modifier_flags: u32,
     /// Computed bounding box (lazy - calculated when first needed)
     bounds: Option<(f32, f32)>,
 }
@@ -1156,8 +1164,13 @@ impl LayeredEmote {
                 offset_y: 0.0,
             },
             overlays: SmallVec::new(),
+            modifier_flags: 0,
             bounds: None,
         }
+    }
+
+    pub fn set_modifier_flags(&mut self, flags: u32) {
+        self.modifier_flags = flags;
     }
 
     /// Add an overlay emote (zero-width)
@@ -1241,6 +1254,7 @@ impl LayeredEmote {
             height: self.base.height,
             is_animated: self.base.is_animated,
             tooltip_meta: self.base.tooltip_meta,
+            modifier_flags: self.modifier_flags,
         });
 
         // Add overlay layers
@@ -1254,6 +1268,7 @@ impl LayeredEmote {
                 height: overlay.height,
                 is_animated: overlay.is_animated,
                 tooltip_meta: overlay.tooltip_meta,
+                modifier_flags: self.modifier_flags,
             });
         }
 

@@ -2110,6 +2110,12 @@ pub struct AppSettings {
     /// Scale multiplier for inline Twitch GIFs (default 1.0x).
     #[serde(default = "default_twitch_gif_scale")]
     pub twitch_gif_scale: f32,
+    /// Render FFZ & BetterTTV emote modifiers (flip, wide, spin, rainbow, cursed, etc.).
+    #[serde(default = "default_true")]
+    pub enable_emote_modifiers: bool,
+    /// Stable keys of individual emote modifiers disabled by the user.
+    #[serde(default)]
+    pub disabled_emote_modifiers: Vec<String>,
     pub show_seventv_cosmetic_badges: bool,
     pub show_seventv_profile_avatars: bool,
 
@@ -2731,6 +2737,8 @@ impl Default for AppSettings {
             hidden_seventv_paints: Vec::new(),
             giant_emote_scale: default_giant_emote_scale(),
             twitch_gif_scale: default_twitch_gif_scale(),
+            enable_emote_modifiers: true,
+            disabled_emote_modifiers: Vec::new(),
             show_seventv_cosmetic_badges: true,
             show_seventv_profile_avatars: true,
             always_on_top: false,
@@ -6271,6 +6279,72 @@ pub fn unhide_seventv_paint(paint_id: &str) {
         bump_layout_settings_version();
         broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
     }
+}
+
+pub fn get_enable_emote_modifiers() -> bool {
+    SETTINGS.lock_or_recover().enable_emote_modifiers
+}
+
+pub fn set_enable_emote_modifiers(enabled: bool) {
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings.enable_emote_modifiers == enabled {
+            return;
+        }
+        settings.enable_emote_modifiers = enabled;
+    }
+    save_settings();
+    bump_layout_settings_version();
+}
+
+pub fn get_disabled_emote_modifiers() -> Vec<String> {
+    SETTINGS.lock_or_recover().disabled_emote_modifiers.clone()
+}
+
+pub fn is_emote_modifier_disabled(key: &str) -> bool {
+    SETTINGS
+        .lock_or_recover()
+        .disabled_emote_modifiers
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(key))
+}
+
+pub fn set_emote_modifier_enabled(key: &str, enabled: bool) {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let changed = {
+        let mut settings = SETTINGS.lock_or_recover();
+        if enabled {
+            let before = settings.disabled_emote_modifiers.len();
+            settings
+                .disabled_emote_modifiers
+                .retain(|item| !item.eq_ignore_ascii_case(trimmed));
+            settings.disabled_emote_modifiers.len() != before
+        } else if settings
+            .disabled_emote_modifiers
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(trimmed))
+        {
+            false
+        } else {
+            settings.disabled_emote_modifiers.push(trimmed.to_string());
+            true
+        }
+    };
+    if changed {
+        save_settings();
+        bump_layout_settings_version();
+    }
+}
+
+pub fn get_active_emote_modifier_mask() -> u32 {
+    let settings = SETTINGS.lock_or_recover();
+    echo_emote_core::emote_modifiers::active_mask(
+        settings.enable_emote_modifiers,
+        &settings.disabled_emote_modifiers,
+    )
 }
 
 pub fn set_show_seventv_name_paints(show: bool) {

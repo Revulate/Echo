@@ -45,6 +45,9 @@ pub(crate) fn seed_completion_emotes_for_benchmark(channel_login: &str) -> bool 
                 is_animated: false,
                 width: Some(28),
                 height: Some(28),
+                modifier_flags: 0,
+                modifier_placement: echo_emote_core::EmoteModifierPlacement::None,
+                modifier_source: echo_emote_core::EmoteModifierSource::None,
             },
         );
     }
@@ -125,6 +128,9 @@ pub fn benchmark_provider_index_refresh(iterations: usize) -> ProviderIndexBench
             is_animated: false,
             width: Some(28),
             height: Some(28),
+            modifier_flags: 0,
+            modifier_placement: echo_emote_core::EmoteModifierPlacement::None,
+            modifier_source: echo_emote_core::EmoteModifierSource::None,
         })
     }
 

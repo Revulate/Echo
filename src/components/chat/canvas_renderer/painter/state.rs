@@ -502,6 +502,12 @@ pub(super) const UNSLOTTED_NAME_PAINT: u8 = 1 << 4;
 pub(super) enum AnimationSlotSource {
     /// An animated image, by URL.
     Image(SharedString),
+    /// An emote with FFZ/BTTV modifier flags (static or animated source).
+    ModifiedImage {
+        url: SharedString,
+        is_animated: bool,
+        modifier_flags: u32,
+    },
     /// The frame-dependent sprite of an animated 7TV name paint.
     NamePaint {
         spec: Arc<super::super::seventv_paint::SevenTvLinePaint>,

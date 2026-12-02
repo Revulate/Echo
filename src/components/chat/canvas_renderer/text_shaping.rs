@@ -888,6 +888,7 @@ pub fn build_message_layout(
                         &[],
                         remove_emote_spacing,
                         scale_multiplier,
+                        emote_unit.modifier_flags,
                     ),
                     Some(rules) => add_emote_render_unit_with_rules(
                         &mut builder,

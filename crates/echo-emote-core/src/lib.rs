@@ -9,8 +9,9 @@ pub mod visibility;
 
 pub use categories::{EmoteCategory, group_emotes_into_categories};
 pub use model::{
-    Emote, EmoteProvider, EmoteScope, PERSONAL_SEVENTV_CHANNEL, SUBSCRIPTION_CHANNEL_PREFIX,
-    emote_scope, emote_source_scale, emote_url_shared, provider_variant_scale, twitch_emote_url,
+    Emote, EmoteModifierPlacement, EmoteModifierSource, EmoteProvider, EmoteScope,
+    PERSONAL_SEVENTV_CHANNEL, SUBSCRIPTION_CHANNEL_PREFIX, emote_modifiers, emote_scope,
+    emote_source_scale, emote_url_shared, provider_variant_scale, twitch_emote_url,
     twitch_emote_url_with_scale,
 };
 pub use twitch_dimensions::{twitch_base_dimensions, twitch_high_tier_density};
@@ -40,6 +41,9 @@ mod tests {
             is_animated: false,
             width: Some(28),
             height: Some(28),
+            modifier_flags: 0,
+            modifier_placement: EmoteModifierPlacement::None,
+            modifier_source: EmoteModifierSource::None,
         })
     }
 

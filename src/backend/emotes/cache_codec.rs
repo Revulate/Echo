@@ -202,6 +202,9 @@ impl From<LegacyEmote> for Emote {
             is_animated: legacy.is_animated,
             width,
             height,
+            modifier_flags: 0,
+            modifier_placement: echo_emote_core::EmoteModifierPlacement::None,
+            modifier_source: echo_emote_core::EmoteModifierSource::None,
         }
     }
 }
