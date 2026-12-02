@@ -24,6 +24,7 @@ enum SplitMenuAction {
     ChangeChannel,
     LiveFollowedChannels,
     OpenFollowedChannelsWindow,
+    ResetWatching,
     OpenChatters,
     OpenChannelPopup,
     ModLog,
@@ -245,6 +246,13 @@ impl EchoApp {
                 shortcut: None,
             },
         ];
+        if backend::browser_watching::current_channel().is_some() {
+            rows.push(SplitMenuRow {
+                action: SplitMenuAction::ResetWatching,
+                label: "Reset /watching".into(),
+                shortcut: None,
+            });
+        }
         if !is_whispers {
             rows.extend([
                 SplitMenuRow {
@@ -433,6 +441,13 @@ impl EchoApp {
                                             cx,
                                         );
                                     }
+                                    SplitMenuAction::ResetWatching => {
+                                        backend::browser_watching::reset_watching_channel();
+                                        backend::push_ui_action(backend::UiAction::ShowSuccessToast {
+                                            message: "Reset /watching channel".to_string(),
+                                            detail: None,
+                                        });
+                                    }
                                     SplitMenuAction::OpenChatters => {
                                         backend::open_chatter_list_async(ch.clone());
                                     }
@@ -510,10 +525,19 @@ impl EchoApp {
                                         }
                                     }
                                     SplitMenuAction::OpenStreamlink => {
-                                        backend::commands::launch_stream_player(
-                                            &ch,
-                                            backend::commands::StreamPlayer::Streamlink,
-                                        );
+                                        if let Some(quality) =
+                                            backend::commands::launch_stream_player(
+                                                &ch,
+                                                backend::commands::StreamPlayer::Streamlink,
+                                            )
+                                        {
+                                            backend::push_ui_action(backend::UiAction::ShowSuccessToast {
+                                                message: format!(
+                                                    "Launching Streamlink for #{ch} ({quality})"
+                                                ),
+                                                detail: None,
+                                            });
+                                        }
                                     }
                                     SplitMenuAction::CloseSplit => {
                                         this.overlay_manager

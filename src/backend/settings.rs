@@ -2296,6 +2296,15 @@ pub struct AppSettings {
 
     pub live_notifications_enabled: bool,
     pub live_notification_startup_delay_secs: u32,
+    /// Play live notifications sound for channels already open in a `/watching` split.
+    #[serde(default)]
+    pub watching_tab_live_sound: bool,
+    /// Seconds of inactivity before `/watching` auto-detaches (0 = disabled).
+    #[serde(default)]
+    pub watching_detach_timeout_secs: u32,
+    /// Use Twitch verified-bot IRC JOIN burst limits (2000/10s) instead of standard (15/10s).
+    #[serde(default)]
+    pub use_bot_limits_join: bool,
 
     pub custom_player_path: Option<String>,
     pub use_custom_player: bool,
@@ -2987,6 +2996,9 @@ impl Default for AppSettings {
             browser_path: None,
             live_notifications_enabled: true,
             live_notification_startup_delay_secs: 30,
+            watching_tab_live_sound: false,
+            watching_detach_timeout_secs: 0,
+            use_bot_limits_join: false,
             custom_player_path: None,
             use_custom_player: false,
             streamlink_path: None,
@@ -8718,6 +8730,33 @@ fn looks_like_executable_file_path(value: &str) -> bool {
 /// Check if live notifications are enabled
 pub fn get_live_notifications_enabled() -> bool {
     SETTINGS.lock_or_recover().live_notifications_enabled
+}
+
+pub fn get_watching_tab_live_sound() -> bool {
+    SETTINGS.lock_or_recover().watching_tab_live_sound
+}
+
+pub fn set_watching_tab_live_sound(enabled: bool) {
+    SETTINGS.lock_or_recover().watching_tab_live_sound = enabled;
+    save_settings();
+}
+
+pub fn get_watching_detach_timeout_secs() -> u32 {
+    SETTINGS.lock_or_recover().watching_detach_timeout_secs
+}
+
+pub fn set_watching_detach_timeout_secs(secs: u32) {
+    SETTINGS.lock_or_recover().watching_detach_timeout_secs = secs.min(86_400);
+    save_settings();
+}
+
+pub fn get_use_bot_limits_join() -> bool {
+    SETTINGS.lock_or_recover().use_bot_limits_join
+}
+
+pub fn set_use_bot_limits_join(enabled: bool) {
+    SETTINGS.lock_or_recover().use_bot_limits_join = enabled;
+    save_settings();
 }
 
 /// Set live notifications enabled

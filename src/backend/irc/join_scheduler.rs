@@ -27,8 +27,17 @@ type BaseTransport = super::proxy_transport::ProxySecureTCPTransport;
 
 const JOIN_WINDOW: Duration = Duration::from_secs(10);
 const JOIN_WINDOW_LIMIT: usize = 15;
+const BOT_JOIN_WINDOW_LIMIT: usize = 2_000;
 const MAX_PENDING_JOINS: usize = 1_024;
 const JOIN_REQUEST_CHANNEL_CAPACITY: usize = MAX_PENDING_JOINS / 2;
+
+fn current_join_window_limit() -> usize {
+    if crate::backend::settings::get_use_bot_limits_join() {
+        BOT_JOIN_WINDOW_LIMIT
+    } else {
+        JOIN_WINDOW_LIMIT
+    }
+}
 
 static NEXT_ENDPOINT_OWNER: AtomicU64 = AtomicU64::new(1);
 static NEXT_INTENT_EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -668,7 +677,7 @@ async fn run_join_scheduler(mut receiver: mpsc::Receiver<JoinRequest>) {
         {
             recent_joins.pop_front();
         }
-        if recent_joins.len() >= JOIN_WINDOW_LIMIT {
+        if recent_joins.len() >= current_join_window_limit() {
             next_join_at = recent_joins.front().map(|sent| *sent + JOIN_WINDOW);
             continue;
         }

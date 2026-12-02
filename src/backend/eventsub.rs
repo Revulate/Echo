@@ -784,35 +784,80 @@ impl EventSubClient {
 
         let client = Arc::clone(self);
         tokio::spawn(async move {
+            const CLIENT_PING_INTERVAL: Duration = Duration::from_secs(30);
+            const CLIENT_PONG_TIMEOUT: Duration = Duration::from_secs(15);
+
             let mut end_reason = "stream ended without a close frame".to_string();
             let mut unexpected = true;
-            while let Some(msg) = read.next().await {
-                match msg {
-                    Ok(Message::Text(text)) => {
-                        if let Err(e) = client
-                            .handle_message(&text, auth_generation, connection_epoch)
-                            .await
-                        {
-                            crate::log_net!(error, "Error handling EventSub message: {}", e);
+            let mut next_ping_at = tokio::time::Instant::now() + CLIENT_PING_INTERVAL;
+            let mut pong_deadline: Option<tokio::time::Instant> = None;
+
+            loop {
+                let deadline = pong_deadline.unwrap_or(next_ping_at);
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => {
+                        if pong_deadline.is_some() {
+                            end_reason = "WebSocket pong timeout after client ping".to_string();
+                            break;
+                        }
+                        let sender_tx = client.sender.lock().await.clone();
+                        if let Some(tx) = sender_tx {
+                            if tx.send(Message::Ping(Vec::new().into())).await.is_err() {
+                                end_reason = "WebSocket ping send failed".to_string();
+                                break;
+                            }
+                            pong_deadline = Some(tokio::time::Instant::now() + CLIENT_PONG_TIMEOUT);
+                        } else {
+                            end_reason = "WebSocket sender closed".to_string();
+                            break;
                         }
                     }
-                    Ok(Message::Close(frame)) => {
-                        unexpected = frame.as_ref().is_some_and(|frame| {
-                            frame.code != tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal
-                        });
-                        end_reason = match frame {
-                            Some(frame) => {
-                                format!("closed by server ({} {})", frame.code, frame.reason)
-                            }
-                            None => "closed by server".to_string(),
+                    maybe_msg = read.next() => {
+                        let Some(msg) = maybe_msg else {
+                            break;
                         };
-                        break;
+                        match msg {
+                            Ok(Message::Text(text)) => {
+                                pong_deadline = None;
+                                next_ping_at = tokio::time::Instant::now() + CLIENT_PING_INTERVAL;
+                                if let Err(e) = client
+                                    .handle_message(&text, auth_generation, connection_epoch)
+                                    .await
+                                {
+                                    crate::log_net!(error, "Error handling EventSub message: {}", e);
+                                }
+                            }
+                            Ok(Message::Ping(payload)) => {
+                                pong_deadline = None;
+                                next_ping_at = tokio::time::Instant::now() + CLIENT_PING_INTERVAL;
+                                let sender_tx = client.sender.lock().await.clone();
+                                if let Some(tx) = sender_tx {
+                                    let _ = tx.send(Message::Pong(payload)).await;
+                                }
+                            }
+                            Ok(Message::Pong(_)) => {
+                                pong_deadline = None;
+                                next_ping_at = tokio::time::Instant::now() + CLIENT_PING_INTERVAL;
+                            }
+                            Ok(Message::Close(frame)) => {
+                                unexpected = frame.as_ref().is_some_and(|frame| {
+                                    frame.code != tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal
+                                });
+                                end_reason = match frame {
+                                    Some(frame) => {
+                                        format!("closed by server ({} {})", frame.code, frame.reason)
+                                    }
+                                    None => "closed by server".to_string(),
+                                };
+                                break;
+                            }
+                            Err(e) => {
+                                end_reason = format!("read error: {e}");
+                                break;
+                            }
+                            _ => {}
+                        }
                     }
-                    Err(e) => {
-                        end_reason = format!("read error: {e}");
-                        break;
-                    }
-                    _ => {}
                 }
             }
 

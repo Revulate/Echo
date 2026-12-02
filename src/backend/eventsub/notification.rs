@@ -152,12 +152,16 @@ struct RewardInfo {
 #[derive(Debug, Deserialize)]
 struct StreamOnlineEvent {
     broadcaster_user_login: String,
+    #[serde(default)]
+    broadcaster_user_name: Option<String>,
 }
 
 /// Stream offline event
 #[derive(Debug, Deserialize)]
 struct StreamOfflineEvent {
     broadcaster_user_login: String,
+    #[serde(default)]
+    broadcaster_user_name: Option<String>,
 }
 
 /// Ban event
@@ -604,6 +608,7 @@ fn parse_stream_online_event(event: &serde_json::Value) -> Result<TwitchEvent, S
     Ok(TwitchEvent {
         event_type: TwitchEventType::StreamOnline,
         channel: e.broadcaster_user_login,
+        user_name: e.broadcaster_user_name,
         ..Default::default()
     })
 }
@@ -615,6 +620,7 @@ fn parse_stream_offline_event(event: &serde_json::Value) -> Result<TwitchEvent, 
     Ok(TwitchEvent {
         event_type: TwitchEventType::StreamOffline,
         channel: e.broadcaster_user_login,
+        user_name: e.broadcaster_user_name,
         ..Default::default()
     })
 }
@@ -860,6 +866,14 @@ pub(super) fn play_event_sound(event: &TwitchEvent) {
             | TwitchEventType::Resubscribe
             | TwitchEventType::GiftSub
     ) {
+        return;
+    }
+
+    if event.event_type == TwitchEventType::StreamOnline
+        && !crate::backend::settings::get_watching_tab_live_sound()
+        && crate::backend::browser_watching::current_channel()
+            .is_some_and(|ch| ch.eq_ignore_ascii_case(&event.channel))
+    {
         return;
     }
 

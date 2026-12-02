@@ -400,20 +400,11 @@ pub async fn cmd_unstable_set_user_color(args: &str) -> CommandResult {
 
 pub async fn cmd_streamlink(channel: &str, args: &str) -> CommandResult {
     let target_channel = current_or_arg_channel(channel, args);
-    let url = streamlink_target_url(&target_channel);
-    let (executable, quality, extra_args) = match streamlink_launch_parts() {
-        Ok(parts) => parts,
-        Err(error) => return CommandResult::Error(error),
-    };
-
-    let mut command = Command::new(&executable);
-    command.arg(&url).arg(&quality).args(extra_args);
-
-    match command.spawn() {
-        Ok(_) => CommandResult::Success(Some(format!(
+    match launch_stream_player(&target_channel, StreamPlayer::Streamlink) {
+        Some(quality) => CommandResult::Success(Some(format!(
             "Opening #{target_channel} with Streamlink ({quality})"
         ))),
-        Err(error) => CommandResult::Error(format!("Failed to launch Streamlink: {error}")),
+        None => CommandResult::Error("Failed to launch Streamlink".to_string()),
     }
 }
 
@@ -433,11 +424,12 @@ pub enum StreamPlayer {
     Custom(String),
 }
 
-/// Launch `channel` in `player` on a background thread. Every failure is
-/// logged and shown as a warning toast. Returns `None` when the launch could
-/// not be prepared, otherwise the Streamlink quality (empty for a custom player).
+/// Launch `channel` in `player` on a background thread. Both spawn errors and
+/// non-zero process exits (with stderr output) are logged and shown as a
+/// warning toast. Returns `None` when the launch could not be prepared,
+/// otherwise the Streamlink quality (empty for a custom player).
 pub fn launch_stream_player(channel: &str, player: StreamPlayer) -> Option<String> {
-    let url = format!("https://twitch.tv/{channel}");
+    let url = streamlink_target_url(channel);
     let (label, executable, args, quality) = match player {
         StreamPlayer::Streamlink => match streamlink_launch_parts() {
             Ok((executable, quality, extra_args)) => {
@@ -454,12 +446,46 @@ pub fn launch_stream_player(channel: &str, player: StreamPlayer) -> Option<Strin
     };
     let channel = channel.to_string();
     std::thread::spawn(move || {
-        if let Err(error) = Command::new(&executable).args(&args).spawn() {
-            report_player_failure(
-                &format!("Failed to launch {label}"),
-                &channel,
-                error.to_string(),
-            );
+        use std::process::Stdio;
+        let child = Command::new(&executable)
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn();
+        match child {
+            Ok(child) => match child.wait_with_output() {
+                Ok(output) if !output.status.success() => {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let detail = stderr
+                        .lines()
+                        .rev()
+                        .find(|line| !line.trim().is_empty())
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("Exited with status {}", output.status));
+                    report_player_failure(
+                        &format!("{label} exited with an error"),
+                        &channel,
+                        detail,
+                    );
+                }
+                Err(error) => {
+                    report_player_failure(
+                        &format!("Failed to monitor {label}"),
+                        &channel,
+                        error.to_string(),
+                    );
+                }
+                Ok(_) => {}
+            },
+            Err(error) => {
+                report_player_failure(
+                    &format!("Failed to launch {label}"),
+                    &channel,
+                    error.to_string(),
+                );
+            }
         }
     });
     Some(quality)

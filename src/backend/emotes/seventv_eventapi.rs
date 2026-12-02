@@ -2128,6 +2128,10 @@ async fn run_connection() -> Result<&'static str, String> {
     let mut flushed_generation = None;
     // Next unconditional flush; moved only by a flush, never by traffic.
     let mut backstop_at = Instant::now() + SUBSCRIPTION_FLUSH_BACKSTOP;
+    const CLIENT_PING_INTERVAL: Duration = Duration::from_secs(30);
+    const CLIENT_PONG_TIMEOUT: Duration = Duration::from_secs(15);
+    let mut next_client_ping_at = Instant::now() + CLIENT_PING_INTERVAL;
+    let mut pong_deadline: Option<Instant> = None;
 
     loop {
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
@@ -2142,6 +2146,7 @@ async fn run_connection() -> Result<&'static str, String> {
             &subscriptions.pending,
             backstop_at,
         );
+        let ping_deadline = pong_deadline.unwrap_or(next_client_ping_at);
         tokio::select! {
             _ = SUBSCRIPTION_WAKE.notified() => {
                 if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
@@ -2176,6 +2181,17 @@ async fn run_connection() -> Result<&'static str, String> {
                 backstop_at = Instant::now() + SUBSCRIPTION_FLUSH_BACKSTOP;
             }
 
+            _ = sleep_until(ping_deadline) => {
+                if pong_deadline.is_some() {
+                    return Err("WebSocket pong timeout after client ping".to_string());
+                }
+                ws_sink
+                    .send(Message::Ping(Vec::new().into()))
+                    .await
+                    .map_err(|e| format!("WebSocket ping send failed: {e}"))?;
+                pong_deadline = Some(Instant::now() + CLIENT_PONG_TIMEOUT);
+            }
+
             _ = sleep(heartbeat_wait) => {
                 if health.is_timed_out() {
                     return Err(format!(
@@ -2193,7 +2209,21 @@ async fn run_connection() -> Result<&'static str, String> {
                     Some(Err(e)) => {
                         return Err(format!("WebSocket error: {e}"));
                     }
+                    Some(Ok(Message::Ping(payload))) => {
+                        pong_deadline = None;
+                        next_client_ping_at = Instant::now() + CLIENT_PING_INTERVAL;
+                        ws_sink
+                            .send(Message::Pong(payload))
+                            .await
+                            .map_err(|e| format!("WebSocket pong send failed: {e}"))?;
+                    }
+                    Some(Ok(Message::Pong(_))) => {
+                        pong_deadline = None;
+                        next_client_ping_at = Instant::now() + CLIENT_PING_INTERVAL;
+                    }
                     Some(Ok(Message::Text(text))) => {
+                        pong_deadline = None;
+                        next_client_ping_at = Instant::now() + CLIENT_PING_INTERVAL;
                         let state_before = subscriptions.flush_state();
                         if handle_message(&text, &mut health, &mut subscriptions).await? == MessageControl::Reconnect {
                             update_diagnostics(|diag| {

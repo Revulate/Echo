@@ -289,37 +289,73 @@ fn render_live_notification_settings<T: 'static>(
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let default = settings_defaults().live_notifications_enabled;
-    setting_target(
-        LIVE_STATUS,
-        crate::components::settings::widgets::setting_compact_row(
-            LIVE_STATUS.id,
-            LIVE_STATUS.label,
-            Some("Add stream online and offline events to Activity Events"),
-            labelled_toggle(
-                SharedString::from(LIVE_STATUS.control_id),
+    let watching_live_sound = backend::settings::get_watching_tab_live_sound();
+    let watching_live_sound_default = settings_defaults().watching_tab_live_sound;
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(setting_target(
+            LIVE_STATUS,
+            crate::components::settings::widgets::setting_compact_row(
+                LIVE_STATUS.id,
                 LIVE_STATUS.label,
-                is_enabled,
+                Some("Add stream online and offline events to Activity Events (requires Twitch sign-in)."),
+                labelled_toggle(
+                    SharedString::from(LIVE_STATUS.control_id),
+                    LIVE_STATUS.label,
+                    is_enabled,
+                    cx,
+                    |new_state, cx| {
+                        backend::settings::set_live_notifications_enabled(new_state);
+                        cx.notify();
+                    },
+                ),
+                is_enabled != default,
+                (is_enabled != default).then(|| {
+                    setting_reset(
+                        "reset-live-notifications",
+                        LIVE_STATUS.label,
+                        cx,
+                        move |cx| {
+                            backend::settings::set_live_notifications_enabled(default);
+                            cx.notify();
+                        },
+                    )
+                }),
+                stacked,
+            ),
+        ))
+        .child(crate::components::settings::widgets::setting_compact_row(
+            "notifications-watching-live-sound",
+            "Play live sound for /watching channel",
+            Some("Allow Stream Online sound alerts when the channel is already open in a /watching split."),
+            labelled_toggle(
+                "watching-live-sound",
+                "Play live sound for /watching channel",
+                watching_live_sound,
                 cx,
-                |new_state, cx| {
-                    backend::settings::set_live_notifications_enabled(new_state);
+                |enabled, cx| {
+                    backend::settings::set_watching_tab_live_sound(enabled);
                     cx.notify();
                 },
             ),
-            is_enabled != default,
-            (is_enabled != default).then(|| {
+            watching_live_sound != watching_live_sound_default,
+            (watching_live_sound != watching_live_sound_default).then(|| {
                 setting_reset(
-                    "reset-live-notifications",
-                    LIVE_STATUS.label,
+                    "reset-watching-live-sound",
+                    "Play live sound for /watching channel",
                     cx,
                     move |cx| {
-                        backend::settings::set_live_notifications_enabled(default);
+                        backend::settings::set_watching_tab_live_sound(
+                            watching_live_sound_default,
+                        );
                         cx.notify();
                     },
                 )
             }),
             stacked,
-        ),
-    )
+        ))
 }
 
 fn render_live_notification_delay_row<T: 'static>(

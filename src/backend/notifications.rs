@@ -316,14 +316,40 @@ pub fn notify_twitch_event(event: &TwitchEvent) {
         return;
     }
 
+    let channel_display = if matches!(
+        event.event_type,
+        TwitchEventType::StreamOnline | TwitchEventType::StreamOffline
+    ) {
+        format_live_channel_display(&event.channel, event.user_name.as_deref())
+    } else {
+        event.channel.clone()
+    };
     let title = format!(
-        "{} in #{}",
+        "{} in #{channel_display}",
         twitch_event_title_core(&event.event_type),
-        event.channel
     );
     let body = truncate_message(&twitch_event_notification_body(event), 100);
 
     send_channel_notification(&event.channel, &title, &body);
+}
+
+fn format_live_channel_display(login: &str, display_name: Option<&str>) -> String {
+    use crate::backend::settings::{UsernameDisplayMode, get_username_display_mode};
+    let Some(display) = display_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return login.to_string();
+    };
+    let differs = !display.eq_ignore_ascii_case(login);
+    match get_username_display_mode() {
+        UsernameDisplayMode::Username => login.to_string(),
+        UsernameDisplayMode::LocalizedName => display.to_string(),
+        UsernameDisplayMode::UsernameAndLocalizedName => {
+            if differs {
+                format!("{display} ({login})")
+            } else {
+                display.to_string()
+            }
+        }
+    }
 }
 
 fn twitch_event_notification_body(event: &TwitchEvent) -> String {

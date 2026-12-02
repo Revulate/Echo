@@ -164,6 +164,8 @@ struct WatchingState {
     source: Option<WatchingChannelSource>,
     extension_authoritative: bool,
     media_session: MediaSessionStatus,
+    #[cfg(target_os = "windows")]
+    last_activity_at: Option<Instant>,
 }
 
 impl Default for WatchingState {
@@ -177,6 +179,8 @@ impl Default for WatchingState {
             } else {
                 MediaSessionStatus::Unsupported
             },
+            #[cfg(target_os = "windows")]
+            last_activity_at: None,
         }
     }
 }
@@ -201,11 +205,13 @@ impl WatchingState {
             MediaChannelUpdate::Set(channel) => {
                 self.channel = Some(channel);
                 self.source = Some(WatchingChannelSource::MediaSession);
+                self.last_activity_at = Some(Instant::now());
             }
             MediaChannelUpdate::Clear => {
                 if self.source == Some(WatchingChannelSource::MediaSession) {
                     self.channel = None;
                     self.source = None;
+                    self.last_activity_at = None;
                 }
             }
         }
@@ -219,6 +225,7 @@ impl WatchingState {
         self.extension_authoritative = true;
         self.channel = Some(channel.to_string());
         self.source = Some(WatchingChannelSource::Extension);
+        self.last_activity_at = Some(Instant::now());
         (channel_changed || source_changed, channel_changed)
     }
 }
@@ -301,6 +308,55 @@ pub fn resolve_layout_channel(channel: &str) -> Option<String> {
 /// A concise registration failure for the empty Watching pane, if setup failed.
 pub fn integration_error() -> Option<String> {
     INTEGRATION_ERROR.read_or_recover().clone()
+}
+
+/// Clear the current `/watching` channel selection and release extension lock.
+pub fn reset_watching_channel() {
+    let changed = {
+        let mut state = WATCHING_STATE.write_or_recover();
+        let had_state =
+            state.channel.is_some() || state.source.is_some() || state.extension_authoritative;
+        state.channel = None;
+        state.source = None;
+        state.extension_authoritative = false;
+        #[cfg(target_os = "windows")]
+        {
+            state.last_activity_at = None;
+        }
+        had_state
+    };
+    if changed {
+        crate::managers::frame_rate_controller::record_activity();
+        crate::managers::frame_rate_controller::wakeup();
+    }
+}
+
+/// Force re-registration of the browser native-messaging host manifests/registry entries.
+pub fn register_native_host_now() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if crate::storage_roots::is_isolated() {
+            return Err(
+                "Browser Watching registration is disabled in isolated profiles".to_string(),
+            );
+        }
+        REGISTRATION_STOPPED.store(false, std::sync::atomic::Ordering::Release);
+        REGISTRATION_VERIFIED.store(false, std::sync::atomic::Ordering::Release);
+        match ensure_native_messaging_proxy_registration() {
+            Ok(()) => {
+                *INTEGRATION_ERROR.write_or_recover() = None;
+                Ok(())
+            }
+            Err(error) => {
+                *INTEGRATION_ERROR.write_or_recover() = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Manual browser native-host registration is only supported on Windows".to_string())
+    }
 }
 
 /// Register the browser native-host proxy and start the local GUI receiver.
@@ -585,6 +641,24 @@ fn start_native_host_registration_monitor() {
                 std::thread::sleep(NATIVE_HOST_REGISTRATION_HEARTBEAT);
                 if REGISTRATION_STOPPED.load(std::sync::atomic::Ordering::Acquire) {
                     break;
+                }
+                let detach_secs = crate::backend::settings::get_watching_detach_timeout_secs();
+                if detach_secs > 0 {
+                    let should_detach = {
+                        let state = WATCHING_STATE.read_or_recover();
+                        state.channel.is_some()
+                            && state.last_activity_at.is_some_and(|at| {
+                                at.elapsed() >= Duration::from_secs(u64::from(detach_secs))
+                            })
+                    };
+                    if should_detach {
+                        crate::log_ui!(
+                            info,
+                            "Auto-detaching /watching channel after {}s of inactivity",
+                            detach_secs
+                        );
+                        reset_watching_channel();
+                    }
                 }
                 if let Err(error) = ensure_native_messaging_proxy_registration() {
                     crate::log_ui!(warn, "Could not refresh browser Watching proxy: {error}");
@@ -1157,31 +1231,47 @@ fn ensure_native_messaging_proxy_registration() -> Result<(), String> {
     let paths = registration_paths()?;
     let registrations = [
         (
+            "Chrome",
             r"Software\Google\Chrome\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.chrome_manifest,
         ),
         (
+            "Edge",
             r"Software\Microsoft\Edge\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.chrome_manifest,
         ),
         (
+            "Brave",
             r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.chrome_manifest,
         ),
         (
+            "Vivaldi",
             r"Software\Vivaldi\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.chrome_manifest,
         ),
         (
+            "Firefox",
             r"Software\Mozilla\NativeMessagingHosts\com.chatterino.chatterino",
+            &paths.firefox_manifest,
+        ),
+        (
+            "Zen Browser",
+            r"Software\Zen Browser\NativeMessagingHosts\com.chatterino.chatterino",
+            &paths.firefox_manifest,
+        ),
+        (
+            "Zen",
+            r"Software\Zen\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.firefox_manifest,
         ),
     ];
 
     if REGISTRATION_VERIFIED.load(Ordering::Acquire) {
         let mut intact = true;
-        for (key, echo_manifest) in registrations {
-            let registered = read_registry_manifest(key)?;
+        for (browser, key, echo_manifest) in registrations {
+            let registered =
+                read_registry_manifest(key).map_err(|error| format!("{browser}: {error}"))?;
             if !registered
                 .as_deref()
                 .is_some_and(|manifest| same_windows_path(manifest, echo_manifest))
@@ -1236,8 +1326,10 @@ fn ensure_native_messaging_proxy_registration() -> Result<(), String> {
         bridge.upstream_host = None;
     }
     let mut registered_to_echo = false;
-    for (key, echo_manifest) in registrations {
-        let Some(registered_manifest) = read_registry_manifest(key)? else {
+    for (browser, key, echo_manifest) in registrations {
+        let Some(registered_manifest) =
+            read_registry_manifest(key).map_err(|error| format!("{browser}: {error}"))?
+        else {
             continue;
         };
         if same_windows_path(&registered_manifest, echo_manifest) {
@@ -1285,14 +1377,16 @@ fn ensure_native_messaging_proxy_registration() -> Result<(), String> {
     write_manifest(chrome_path, &chrome_manifest)?;
     write_manifest(firefox_path, &firefox_manifest)?;
 
-    for (key, expected_manifest) in registrations {
-        if read_registry_manifest(key)?
+    for (browser, key, expected_manifest) in registrations {
+        if read_registry_manifest(key)
+            .map_err(|error| format!("{browser}: {error}"))?
             .as_deref()
             .is_some_and(|registered| same_windows_path(registered, expected_manifest))
         {
             continue;
         }
-        set_registry_manifest(key, expected_manifest)?;
+        set_registry_manifest(key, expected_manifest)
+            .map_err(|error| format!("{browser}: {error}"))?;
     }
     REGISTRATION_VERIFIED.store(true, Ordering::Release);
     Ok(())
@@ -1326,38 +1420,55 @@ fn restore_upstream_native_messaging_registration() -> Result<(), String> {
 
     let registrations = [
         (
+            "Chrome",
             r"Software\Google\Chrome\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.chrome_manifest,
             &paths.upstream_chrome_manifest,
         ),
         (
+            "Edge",
             r"Software\Microsoft\Edge\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.chrome_manifest,
             &paths.upstream_chrome_manifest,
         ),
         (
+            "Brave",
             r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.chrome_manifest,
             &paths.upstream_chrome_manifest,
         ),
         (
+            "Vivaldi",
             r"Software\Vivaldi\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.chrome_manifest,
             &paths.upstream_chrome_manifest,
         ),
         (
+            "Firefox",
             r"Software\Mozilla\NativeMessagingHosts\com.chatterino.chatterino",
+            &paths.firefox_manifest,
+            &paths.upstream_firefox_manifest,
+        ),
+        (
+            "Zen Browser",
+            r"Software\Zen Browser\NativeMessagingHosts\com.chatterino.chatterino",
+            &paths.firefox_manifest,
+            &paths.upstream_firefox_manifest,
+        ),
+        (
+            "Zen",
+            r"Software\Zen\NativeMessagingHosts\com.chatterino.chatterino",
             &paths.firefox_manifest,
             &paths.upstream_firefox_manifest,
         ),
     ];
 
     let mut failures = Vec::new();
-    for (key, echo_manifest, upstream_manifest) in registrations {
+    for (browser, key, echo_manifest, upstream_manifest) in registrations {
         let registered = match read_registry_manifest(key) {
             Ok(registered) => registered,
             Err(error) => {
-                failures.push(error);
+                failures.push(format!("{browser}: {error}"));
                 continue;
             }
         };
@@ -1374,7 +1485,7 @@ fn restore_upstream_native_messaging_registration() -> Result<(), String> {
             delete_registry_registration(key)
         };
         if let Err(error) = result {
-            failures.push(error);
+            failures.push(format!("{browser}: {error}"));
         }
     }
     REGISTRATION_VERIFIED.store(false, Ordering::Release);

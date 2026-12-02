@@ -279,6 +279,7 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
     command_spec!("raw", "Send a raw IRC command", usage: "/raw <raw IRC command>"),
     command_spec!("reply", "Reply to a recent chat message", usage: "/reply <user> <message>", argument_completion: CommandArgumentCompletion::User),
     command_spec!("followed", "Open the live Followed Channels window", usage: "/followed"),
+    command_spec!("resetwatching", "Reset the /watching channel selection", usage: "/resetwatching"),
     command_spec!("requests", "Open channel-points requests", usage: "/requests [channel]", argument_completion: CommandArgumentCompletion::Channel),
     command_spec!("restrict", "Restrict a suspicious user", usage: "/restrict <user>", argument_completion: CommandArgumentCompletion::User),
     command_spec!("setgame", "Set the current channel's game to the best matching category", usage: "/setgame <game>"),
@@ -456,6 +457,10 @@ pub async fn execute_command(channel: &str, input: &str) -> CommandResult {
         "followed" => {
             crate::backend::push_ui_action(crate::backend::UiAction::OpenFollowedChannelsWindow);
             CommandResult::Success(Some("Opened Followed Channels window".to_string()))
+        }
+        "resetwatching" => {
+            crate::backend::browser_watching::reset_watching_channel();
+            CommandResult::Success(Some("Reset /watching channel selection".to_string()))
         }
         "automod" => local::cmd_automod().await,
         "lowtrust" => local::cmd_lowtrust(channel, args).await,

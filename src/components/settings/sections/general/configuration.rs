@@ -188,6 +188,7 @@ pub(super) fn render_configuration_actions<T: 'static>(
                 )),
         ))
         .child(render_backups_group(ui.stacked, cx))
+        .child(render_watching_and_connection_group(ui.stacked, cx))
         .child(render_recent_messages_url_group(ui.stacked, window, cx))
         .child(settings_group(
             "advanced-import-settings",
@@ -546,6 +547,148 @@ fn render_backups_group<T: 'static>(
                 )
             })
             .child(rows),
+    )
+}
+
+fn render_watching_and_connection_group<T: 'static>(
+    stacked: bool,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    let defaults = settings_defaults();
+    let detach_secs = crate::backend::settings::get_watching_detach_timeout_secs();
+    let bot_limits = crate::backend::settings::get_use_bot_limits_join();
+    let watching_error = crate::backend::browser_watching::integration_error();
+    let watching_active = crate::backend::browser_watching::current_channel();
+
+    let detach_presets: &[(u32, &str)] = &[
+        (0, "Off"),
+        (300, "5m"),
+        (900, "15m"),
+        (1800, "30m"),
+        (3600, "60m"),
+    ];
+    let mut detach_chips = div().flex().flex_wrap().items_center().gap_1();
+    for &(secs, label) in detach_presets {
+        let selected = detach_secs == secs;
+        detach_chips = detach_chips.child(quiet_action_button(
+            format!("watching-detach-{secs}"),
+            label,
+            selected,
+            cx,
+            move |cx| {
+                crate::backend::settings::set_watching_detach_timeout_secs(secs);
+                cx.notify();
+            },
+        ));
+    }
+
+    settings_group(
+        "advanced-watching-connection",
+        "Browser watching & IRC connection",
+        false,
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(crate::components::settings::widgets::setting_compact_row(
+                "advanced-watching-register",
+                "Browser extension native host",
+                Some(
+                    "Register Echo's native-messaging proxy for Chrome, Edge, Brave, Vivaldi, Firefox, and Zen Browser.",
+                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(quiet_action_button(
+                        "watching-reregister-host",
+                        "Register now",
+                        false,
+                        cx,
+                        |cx| {
+                            match crate::backend::browser_watching::register_native_host_now() {
+                                Ok(()) => {
+                                    backend::push_ui_action(backend::UiAction::ShowSuccessToast {
+                                        message: "Registered browser extension host".to_string(),
+                                        detail: None,
+                                    });
+                                }
+                                Err(err) => {
+                                    backend::push_ui_action(backend::UiAction::ShowWarningToast {
+                                        message: "Browser host registration failed".to_string(),
+                                        detail: Some(err),
+                                    });
+                                }
+                            }
+                            cx.notify();
+                        },
+                    ))
+                    .when(watching_active.is_some(), |row| {
+                        row.child(quiet_action_button(
+                            "watching-reset-channel",
+                            "Reset /watching",
+                            false,
+                            cx,
+                            |cx| {
+                                crate::backend::browser_watching::reset_watching_channel();
+                                cx.notify();
+                            },
+                        ))
+                    }),
+                false,
+                None,
+                stacked,
+            ))
+            .when_some(watching_error, |col, err| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(colors::signal_red())
+                        .child(format!("Registration error: {err}")),
+                )
+            })
+            .child(crate::components::settings::widgets::setting_compact_row(
+                "advanced-watching-detach-timeout",
+                "Auto-detach /watching after inactivity",
+                Some("Automatically clear the /watching split if no browser update arrives."),
+                detach_chips,
+                detach_secs != defaults.watching_detach_timeout_secs,
+                None,
+                stacked,
+            ))
+            .child(crate::components::settings::widgets::setting_compact_row(
+                "advanced-bot-join-limits",
+                "Use verified-bot IRC JOIN limits",
+                Some(
+                    "Raise the IRC JOIN pacing window from 15/10s to 2000/10s for Twitch verified bot accounts.",
+                ),
+                labelled_toggle(
+                    "use-bot-limits-join",
+                    "Use verified-bot IRC JOIN limits",
+                    bot_limits,
+                    cx,
+                    |enabled, cx| {
+                        crate::backend::settings::set_use_bot_limits_join(enabled);
+                        cx.notify();
+                    },
+                ),
+                bot_limits != defaults.use_bot_limits_join,
+                (bot_limits != defaults.use_bot_limits_join).then(|| {
+                    let value = defaults.use_bot_limits_join;
+                    setting_reset(
+                        "reset-bot-join-limits",
+                        "Use verified-bot IRC JOIN limits",
+                        cx,
+                        move |cx| {
+                            crate::backend::settings::set_use_bot_limits_join(value);
+                            cx.notify();
+                        },
+                    )
+                }),
+                stacked,
+            )),
     )
 }
 
