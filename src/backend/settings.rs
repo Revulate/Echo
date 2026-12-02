@@ -2244,6 +2244,12 @@ pub struct AppSettings {
     /// Visual style used to highlight AutoMod-flagged spans inside held messages.
     #[serde(default)]
     pub automod_match_highlight_style: AutomodMatchHighlightStyle,
+    /// Show an "Edit" shortcut button in split headers to open Edit Stream Info.
+    #[serde(default)]
+    pub show_edit_stream_info_button_in_split_header: bool,
+    /// Default commercial length (seconds) used when `/commercial` is run without an argument.
+    #[serde(default = "default_commercial_duration")]
+    pub default_commercial_duration: u32,
 
     pub watchstreak_highlight_color: String,
     pub automod_highlight_color: String,
@@ -2881,6 +2887,8 @@ impl Default for AppSettings {
             automod_show_context: true,
             automod_show_shortcut_hints: true,
             automod_match_highlight_style: AutomodMatchHighlightStyle::Fill,
+            show_edit_stream_info_button_in_split_header: false,
+            default_commercial_duration: default_commercial_duration(),
             watchstreak_highlight_color: DEFAULT_WATCHSTREAK_HIGHLIGHT_COLOR.to_string(),
             automod_highlight_color: DEFAULT_AUTOMOD_HIGHLIGHT_COLOR.to_string(),
             announcement_highlight_color: DEFAULT_ANNOUNCEMENT_HIGHLIGHT_COLOR.to_string(),
@@ -7919,6 +7927,36 @@ pub fn get_automod_match_highlight_style() -> AutomodMatchHighlightStyle {
 
 pub fn set_automod_match_highlight_style(style: AutomodMatchHighlightStyle) {
     SETTINGS.lock_or_recover().automod_match_highlight_style = style;
+    save_settings();
+}
+
+fn default_commercial_duration() -> u32 {
+    60
+}
+
+pub fn get_show_edit_stream_info_button_in_split_header() -> bool {
+    SETTINGS
+        .lock_or_recover()
+        .show_edit_stream_info_button_in_split_header
+}
+
+pub fn set_show_edit_stream_info_button_in_split_header(enabled: bool) {
+    SETTINGS
+        .lock_or_recover()
+        .show_edit_stream_info_button_in_split_header = enabled;
+    save_settings();
+}
+
+pub fn get_default_commercial_duration() -> u32 {
+    SETTINGS.lock_or_recover().default_commercial_duration
+}
+
+pub fn set_default_commercial_duration(seconds: u32) {
+    let clamped = match seconds {
+        30 | 60 | 90 | 120 | 150 | 180 => seconds,
+        _ => 60,
+    };
+    SETTINGS.lock_or_recover().default_commercial_duration = clamped;
     save_settings();
 }
 

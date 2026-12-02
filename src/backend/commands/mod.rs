@@ -396,7 +396,44 @@ pub async fn execute_command(channel: &str, input: &str) -> CommandResult {
         "endpoll" => helix::cmd_endpoll(channel).await,
         "lockprediction" => helix::cmd_lockprediction(channel).await,
         "poll" => helix::cmd_poll(channel, args).await,
-        "prediction" => helix::cmd_prediction(channel, args).await,
+        "prediction" => {
+            if args.trim().is_empty() {
+                crate::backend::push_ui_action(crate::backend::UiAction::OpenChannelTools(
+                    crate::backend::ui_actions::ChannelToolsRequest::CreatePrediction {
+                        channel: channel.to_string(),
+                    },
+                ));
+                CommandResult::Success(None)
+            } else {
+                helix::cmd_prediction(channel, args).await
+            }
+        }
+        "streaminfo" => {
+            crate::backend::push_ui_action(crate::backend::UiAction::OpenChannelTools(
+                crate::backend::ui_actions::ChannelToolsRequest::EditStreamInfo {
+                    channel: channel.to_string(),
+                },
+            ));
+            CommandResult::Success(None)
+        }
+        "crossban" => {
+            crate::backend::push_ui_action(crate::backend::UiAction::OpenChannelTools(
+                crate::backend::ui_actions::ChannelToolsRequest::CrossBan {
+                    target_user: args.split_whitespace().next().unwrap_or("").to_string(),
+                    unban: false,
+                },
+            ));
+            CommandResult::Success(None)
+        }
+        "crossunban" => {
+            crate::backend::push_ui_action(crate::backend::UiAction::OpenChannelTools(
+                crate::backend::ui_actions::ChannelToolsRequest::CrossBan {
+                    target_user: args.split_whitespace().next().unwrap_or("").to_string(),
+                    unban: true,
+                },
+            ));
+            CommandResult::Success(None)
+        }
         "profile" => local::cmd_user(channel, args).await,
         "marker" => helix::cmd_marker(channel, args).await,
         "raid" => helix::cmd_raid(channel, args).await,

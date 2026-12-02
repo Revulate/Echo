@@ -4175,6 +4175,7 @@ impl EchoApp {
         let login_open = overlay_mgr.login_modal.read(cx).is_open;
         let search_open = overlay_mgr.search_modal.read(cx).is_expanded();
         let mod_log_open = overlay_mgr.mod_log_viewer.read(cx).state.is_open;
+        let channel_tools_open = overlay_mgr.channel_tools_modal.read(cx).is_open;
         let emote_picker_open = overlay_mgr.emote_picker.read(cx).state.is_open;
         let user_card_open = overlay_mgr.user_card.read(cx).is_open();
         let chatter_list_open = overlay_mgr.chatter_list.read(cx).state.is_open;
@@ -4212,6 +4213,11 @@ impl EchoApp {
         }
         if mod_log_open {
             overlays.push(self.render_mod_log_modal(cx).into_any_element());
+        }
+        if channel_tools_open {
+            let modal = self.overlay_manager.read(cx).channel_tools_modal.clone();
+            crate::components::overlays::clear_global_tooltip();
+            overlays.push(AnyView::from(modal).into_any_element());
         }
         if emote_picker_open {
             overlays.push(self.render_emote_picker(window, cx).into_any_element());

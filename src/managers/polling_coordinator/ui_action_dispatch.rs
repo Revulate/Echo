@@ -106,6 +106,11 @@ fn dispatch_ui_action(
                 crate::components::overlays::open_user_card_popout(state, cx);
             });
         }
+        backend::UiAction::OpenChannelTools(req) => {
+            overlay_manager.update(cx, |manager, cx| {
+                manager.open_channel_tools(req, cx);
+            });
+        }
         backend::UiAction::OpenChannelPopup { channel } => {
             let popup_app_state = app_state.clone();
             cx.update(|cx| {

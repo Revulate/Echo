@@ -83,6 +83,14 @@ const AUTOMOD_SHOW_SHORTCUT_HINTS: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
+const EDIT_STREAM_INFO_HEADER_BTN: SettingDescriptor = SettingDescriptor {
+    id: "moderation.edit-stream-info-header-btn",
+    label: "Show Edit Stream Info button in split header",
+    aliases: &["stream info", "title", "category", "header", "commercial"],
+    control_id: "mod-edit-stream-info-header-btn",
+    disclosures: &[],
+};
+
 /// Moderation › User card.
 pub const MODERATION_USER_CARD_SETTINGS: &[SettingDescriptor] = &[
     SHOW_PRONOUNS,
@@ -93,6 +101,7 @@ pub const MODERATION_USER_CARD_SETTINGS: &[SettingDescriptor] = &[
     AUTOMOD_SHOW_REASON,
     AUTOMOD_SHOW_CONTEXT,
     AUTOMOD_SHOW_SHORTCUT_HINTS,
+    EDIT_STREAM_INFO_HEADER_BTN,
 ];
 
 const MOD_BUTTON_LABEL: SettingDescriptor = SettingDescriptor {
@@ -263,6 +272,66 @@ pub fn render_moderation_section<T: 'static>(
                             cx,
                             backend::settings::set_automod_show_shortcut_hints,
                         ))
+                        .child(render_user_card_toggle(
+                            EDIT_STREAM_INFO_HEADER_BTN,
+                            "Show a quick Edit button in split headers to open Edit Stream Info and commercials.",
+                            backend::settings::get_show_edit_stream_info_button_in_split_header(),
+                            defaults.show_edit_stream_info_button_in_split_header,
+                            ui.stacked,
+                            cx,
+                            backend::settings::set_show_edit_stream_info_button_in_split_header,
+                        ))
+                        .child({
+                            let active_dur = backend::settings::get_default_commercial_duration();
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1p5()
+                                .pt_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(colors::text_secondary())
+                                        .child("Default /commercial length:"),
+                                )
+                                .children([30u32, 60, 90, 120, 150, 180].into_iter().map(|secs| {
+                                    let is_active = active_dur == secs;
+                                    div()
+                                        .id(SharedString::from(format!("default-comm-{secs}")))
+                                        .cursor_pointer()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(crate::theme::tokens::Radii::sm())
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            colors::accent()
+                                        } else {
+                                            colors::border_subtle()
+                                        })
+                                        .bg(if is_active {
+                                            colors::accent().opacity(0.16)
+                                        } else {
+                                            colors::bg_surface()
+                                        })
+                                        .text_xs()
+                                        .text_color(if is_active {
+                                            colors::text_primary()
+                                        } else {
+                                            colors::text_muted()
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |_this, _ev, _window, cx| {
+                                                backend::settings::set_default_commercial_duration(
+                                                    secs,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(format!("{secs}s"))
+                                }))
+                        })
                         .child({
                             use backend::settings::AutomodMatchHighlightStyle;
                             let active_style = backend::settings::get_automod_match_highlight_style();

@@ -2534,14 +2534,14 @@ pub async fn cmd_color(args: &str) -> CommandResult {
     }
 }
 
-/// /commercial <length>
+/// /commercial [length]
 pub async fn cmd_commercial(channel: &str, args: &str) -> CommandResult {
     let length = match args.split_whitespace().next() {
         Some(raw) => match raw.parse::<u64>() {
             Ok(length) if matches!(length, 30 | 60 | 90 | 120 | 150 | 180) => length,
             _ => return CommandResult::Error(COMMERCIAL_USAGE.to_string()),
         },
-        None => return CommandResult::Error(COMMERCIAL_USAGE.to_string()),
+        None => u64::from(crate::backend::settings::get_default_commercial_duration()),
     };
 
     let broadcaster_id = match get_channel_id_for_command(channel).await {

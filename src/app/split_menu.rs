@@ -27,6 +27,10 @@ enum SplitMenuAction {
     OpenChannelPopup,
     ModLog,
     OpenUnbanRequests,
+    EditStreamInfo,
+    RewardsQueue,
+    CreatePrediction,
+    CrossBanUser,
     CycleDeletedMode,
     OpenCustomPlayer,
     OpenStreamlink,
@@ -258,6 +262,26 @@ impl EchoApp {
                     shortcut: None,
                 },
                 SplitMenuRow {
+                    action: SplitMenuAction::EditStreamInfo,
+                    label: "Edit stream info...".into(),
+                    shortcut: None,
+                },
+                SplitMenuRow {
+                    action: SplitMenuAction::RewardsQueue,
+                    label: "Rewards queue...".into(),
+                    shortcut: None,
+                },
+                SplitMenuRow {
+                    action: SplitMenuAction::CreatePrediction,
+                    label: "Create prediction...".into(),
+                    shortcut: None,
+                },
+                SplitMenuRow {
+                    action: SplitMenuAction::CrossBanUser,
+                    label: "Cross-ban user...".into(),
+                    shortcut: None,
+                },
+                SplitMenuRow {
                     action: SplitMenuAction::CycleDeletedMode,
                     label: match deleted_mode_override {
                         Some(mode) => format!("Deleted: {}", deleted_mode_label(mode)).into(),
@@ -417,6 +441,43 @@ impl EchoApp {
                                             );
                                             let _ = crate::utils::open_url(&url);
                                         }
+                                    }
+                                    SplitMenuAction::EditStreamInfo => {
+                                        backend::push_ui_action(
+                                            backend::UiAction::OpenChannelTools(
+                                                backend::ui_actions::ChannelToolsRequest::EditStreamInfo {
+                                                    channel: ch.clone(),
+                                                },
+                                            ),
+                                        );
+                                    }
+                                    SplitMenuAction::RewardsQueue => {
+                                        backend::push_ui_action(
+                                            backend::UiAction::OpenChannelTools(
+                                                backend::ui_actions::ChannelToolsRequest::RewardsQueue {
+                                                    channel: ch.clone(),
+                                                },
+                                            ),
+                                        );
+                                    }
+                                    SplitMenuAction::CreatePrediction => {
+                                        backend::push_ui_action(
+                                            backend::UiAction::OpenChannelTools(
+                                                backend::ui_actions::ChannelToolsRequest::CreatePrediction {
+                                                    channel: ch.clone(),
+                                                },
+                                            ),
+                                        );
+                                    }
+                                    SplitMenuAction::CrossBanUser => {
+                                        backend::push_ui_action(
+                                            backend::UiAction::OpenChannelTools(
+                                                backend::ui_actions::ChannelToolsRequest::CrossBan {
+                                                    target_user: String::new(),
+                                                    unban: false,
+                                                },
+                                            ),
+                                        );
                                     }
                                     SplitMenuAction::CycleDeletedMode => {
                                         this.set_split_deleted_mode(

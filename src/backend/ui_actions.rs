@@ -88,9 +88,19 @@ pub struct PendingComposerEdit {
     pub action: ComposerEditAction,
 }
 
+#[derive(Clone, Debug)]
+pub enum ChannelToolsRequest {
+    EditStreamInfo { channel: String },
+    CrossBan { target_user: String, unban: bool },
+    RewardsQueue { channel: String },
+    CreatePrediction { channel: String },
+}
+
 /// UI action types that can be triggered from various components
 #[derive(Clone, Debug)]
 pub enum UiAction {
+    /// Open one of Echo's official-Helix channel & moderation tool dialogs.
+    OpenChannelTools(ChannelToolsRequest),
     /// Set reply state for a message
     Reply {
         channel: String,

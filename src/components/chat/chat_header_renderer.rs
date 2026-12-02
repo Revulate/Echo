@@ -719,6 +719,46 @@ impl ChatHeaderRenderer {
                     .items_center()
                     .gap(px(Spacing::XS))
                     .flex_shrink_0()
+                    .when(
+                        !is_placeholder
+                            && backend::settings::get_show_edit_stream_info_button_in_split_header(),
+                        |actions| {
+                            let ch_edit = channel.to_string();
+                            actions.child(
+                                div()
+                                    .id(("edit-stream-info-btn", path_key.stable_hash()))
+                                    .cursor_pointer()
+                                    .px_1p5()
+                                    .h(px(if compact_one_line { 20.0 } else { 22.0 }))
+                                    .rounded(Radii::sm())
+                                    .border_1()
+                                    .border_color(colors::border_subtle())
+                                    .bg(colors::bg_elevated())
+                                    .hover(|s| {
+                                        s.bg(colors::bg_hover()).border_color(colors::border())
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(colors::text_secondary())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |_this, _ev, _window, cx| {
+                                            clear_global_tooltip();
+                                            backend::push_ui_action(
+                                                backend::UiAction::OpenChannelTools(
+                                                    backend::ui_actions::ChannelToolsRequest::EditStreamInfo {
+                                                        channel: ch_edit.clone(),
+                                                    },
+                                                ),
+                                            );
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child("Edit"),
+                            )
+                        },
+                    )
                     .when_some(
                         (!is_placeholder)
                             .then(|| backend::eventsub::get_shared_chat_participants(channel))

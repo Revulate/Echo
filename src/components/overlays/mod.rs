@@ -7,6 +7,7 @@
 //! inspector. `image_ready` is the overlays' shared image-loaded repaint signal.
 
 mod autocomplete;
+mod channel_tools_modal;
 mod chatter_list;
 mod confirmation_modal;
 mod context_menu;
@@ -26,6 +27,7 @@ mod user_card;
 mod user_card_popout;
 
 pub use autocomplete::*;
+pub use channel_tools_modal::*;
 pub use chatter_list::*;
 pub use confirmation_modal::*;
 pub use context_menu::*;

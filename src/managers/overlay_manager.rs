@@ -9,10 +9,10 @@
 
 use crate::components::auth::LoginModalState;
 use crate::components::overlays::{
-    Autocomplete, AutocompleteState, ChatterList, ChatterListState, ConfirmationModal, ContextMenu,
-    ContextMenuState, EmotePicker, EmotePickerState, HotkeyCheatSheet, MetricsOverlay,
-    ModLogViewer, QuickSwitcher, SearchModal, ThreadViewer, ThreadViewerState, ToastManager,
-    UserCard, UserCardState, traits::Openable,
+    Autocomplete, AutocompleteState, ChannelToolsModal, ChatterList, ChatterListState,
+    ConfirmationModal, ContextMenu, ContextMenuState, EmotePicker, EmotePickerState,
+    HotkeyCheatSheet, MetricsOverlay, ModLogViewer, QuickSwitcher, SearchModal, ThreadViewer,
+    ThreadViewerState, ToastManager, UserCard, UserCardState, traits::Openable,
 };
 use crate::components::settings::{SettingsModalState, SettingsOpenRequest, SettingsSectionId};
 use crate::components::tabs::TabBarRenderer;
@@ -49,6 +49,8 @@ pub enum EscapeLayer {
     CheatSheet,
     /// Mod log viewer
     ModLog,
+    /// Channel tools modal (Edit Stream Info, Cross-Ban, Rewards Queue, Create Prediction)
+    ChannelTools,
     /// Settings modal
     Settings,
 }
@@ -59,6 +61,7 @@ pub struct OverlayManager {
     pub login_modal: Entity<LoginModalState>,
     pub search_modal: Entity<SearchModal>,
     pub mod_log_viewer: Entity<ModLogViewer>,
+    pub channel_tools_modal: Entity<ChannelToolsModal>,
     pub emote_picker: Entity<EmotePicker>,
     pub confirmation_modal: Entity<ConfirmationModal>,
     pub hotkey_cheat_sheet: Entity<HotkeyCheatSheet>,
@@ -96,6 +99,7 @@ impl OverlayManager {
         let login_modal = cx.new(|_| LoginModalState::default());
         let search_modal = cx.new(|_| SearchModal::new(vec![]));
         let mod_log_viewer = cx.new(|_| ModLogViewer::new());
+        let channel_tools_modal = cx.new(ChannelToolsModal::new);
         let emote_picker = cx.new(|_| EmotePicker::new(EmotePickerState::default()));
         let emote_picker_subscription = cx.observe(&emote_picker, |manager, picker, cx| {
             if picker.read(cx).state.is_open {
@@ -122,6 +126,7 @@ impl OverlayManager {
             login_modal,
             search_modal,
             mod_log_viewer,
+            channel_tools_modal,
             emote_picker,
             confirmation_modal,
             hotkey_cheat_sheet,
@@ -422,6 +427,7 @@ impl OverlayManager {
             || self.login_modal.read(cx).is_open
             || self.search_modal.read(cx).state.is_open
             || self.mod_log_viewer.read(cx).state.is_open
+            || self.channel_tools_modal.read(cx).is_open
             || self.emote_picker.read(cx).state.is_open
             || self.confirmation_modal.read(cx).state.is_open
             || self.quick_switcher.read(cx).is_open
@@ -513,6 +519,11 @@ impl OverlayManager {
                     viewer.close();
                 });
             }
+            EscapeLayer::ChannelTools => {
+                self.channel_tools_modal.update(cx, |modal, cx| {
+                    modal.close(cx);
+                });
+            }
             EscapeLayer::Settings => {
                 self.settings_modal.update(cx, |state, cx| {
                     state.close();
@@ -522,6 +533,18 @@ impl OverlayManager {
         }
 
         true
+    }
+
+    pub fn open_channel_tools(
+        &mut self,
+        req: crate::backend::ui_actions::ChannelToolsRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.channel_tools_modal.update(cx, |modal, cx| {
+            modal.open(req, cx);
+        });
+        self.push_escape_layer(EscapeLayer::ChannelTools);
+        cx.notify();
     }
 
     /// Components may close themselves from their backdrop or close button.
@@ -540,6 +563,7 @@ impl OverlayManager {
             EscapeLayer::ChatterList => self.chatter_list.read(cx).state.is_open,
             EscapeLayer::CheatSheet => self.hotkey_cheat_sheet.read(cx).is_open(),
             EscapeLayer::ModLog => self.mod_log_viewer.read(cx).state.is_open,
+            EscapeLayer::ChannelTools => self.channel_tools_modal.read(cx).is_open,
             EscapeLayer::Settings => self.settings_modal.read(cx).is_open,
         }
     }

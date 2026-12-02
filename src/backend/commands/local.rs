@@ -120,18 +120,40 @@ pub async fn cmd_popout(channel: &str, args: &str) -> CommandResult {
 }
 
 pub async fn cmd_requests(channel: &str, args: &str) -> CommandResult {
-    let target_channel = current_or_arg_channel(channel, args);
+    let parts: Vec<&str> = args.split_whitespace().collect();
+    let open_browser = parts
+        .iter()
+        .any(|part| part.eq_ignore_ascii_case("web") || part.eq_ignore_ascii_case("browser"));
+    let channel_arg = parts
+        .iter()
+        .find(|part| !part.eq_ignore_ascii_case("web") && !part.eq_ignore_ascii_case("browser"))
+        .copied()
+        .unwrap_or("");
+    let target_channel = current_or_arg_channel(channel, channel_arg);
     if !crate::utils::channel_input::is_valid_twitch_login(&target_channel) {
-        return CommandResult::Error("Usage: /requests [channel]".to_string());
+        return CommandResult::Error("Usage: /requests [channel] [web]".to_string());
     }
 
-    let url = super::local_core::twitch_reward_queue_url(&target_channel);
-    match open_off_thread(url).await {
-        Ok(()) => CommandResult::Success(Some(format!(
-            "Opened #{target_channel} channel points requests"
-        ))),
-        Err(error) => CommandResult::Error(format!("Failed to open requests queue: {error}")),
+    if open_browser {
+        let url = super::local_core::twitch_reward_queue_url(&target_channel);
+        return match open_off_thread(url).await {
+            Ok(()) => CommandResult::Success(Some(format!(
+                "Opened #{target_channel} channel points reward queue in browser"
+            ))),
+            Err(error) => CommandResult::Error(format!(
+                "Failed to open channel points reward queue: {error}"
+            )),
+        };
     }
+
+    crate::backend::push_ui_action(crate::backend::UiAction::OpenChannelTools(
+        crate::backend::ui_actions::ChannelToolsRequest::RewardsQueue {
+            channel: target_channel.clone(),
+        },
+    ));
+    CommandResult::Success(Some(format!(
+        "Opened #{target_channel} channel points rewards queue"
+    )))
 }
 
 pub async fn cmd_lowtrust(channel: &str, args: &str) -> CommandResult {
