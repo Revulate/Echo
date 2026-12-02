@@ -104,21 +104,15 @@ pub(super) fn parse_badge_info(badge_key: &str, channel_login: &str) -> BadgeRen
         .map(|(name, version)| (name, Some(version.to_string())))
         .unwrap_or((badge_key, None));
     let external_provider = settings::external_badge_provider_for_key(badge_key);
-    let external_name_is_in_version = matches!(
-        external_provider,
-        Some(
-            settings::ExternalBadgeProvider::Ffz
-                | settings::ExternalBadgeProvider::FfzBot
-                | settings::ExternalBadgeProvider::Bttv
-                | settings::ExternalBadgeProvider::BttvPro
-        )
-    );
+    let external_name_is_in_version = external_provider.is_some();
     let display_type_key = if external_name_is_in_version {
         version_raw.as_deref().unwrap_or(badge_type_key)
     } else {
         badge_type_key
     };
-    let name = echo_core::badge_key::badge_display_name(display_type_key);
+    let name = external_provider
+        .and_then(|_| backend::badges::TWITCH_BADGE_CACHE.get_external_badge_title(badge_key))
+        .unwrap_or_else(|| echo_core::badge_key::badge_display_name(display_type_key));
 
     let (description, tier_label) = match (badge_type_key, version_raw.as_deref()) {
         ("subscriber", Some(version)) => {

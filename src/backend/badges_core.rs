@@ -6,6 +6,13 @@ pub enum ExternalBadgeProvider {
     Bttv,
     BttvPro,
     FfzBot,
+    DankChat,
+    FfzAp,
+    Chatsen,
+    Bluzyrino,
+    Limerino,
+    JilChat,
+    BadgeHq,
 }
 
 impl ExternalBadgeProvider {
@@ -15,6 +22,13 @@ impl ExternalBadgeProvider {
             Self::Bttv => "BTTV Badge",
             Self::BttvPro => "BTTV Pro Badge",
             Self::FfzBot => "FFZ Bot Badge",
+            Self::DankChat => "DankChat Badge",
+            Self::FfzAp => "FFZ:AP Badge",
+            Self::Chatsen => "Chatsen Badge",
+            Self::Bluzyrino => "Bluzyrino Badge",
+            Self::Limerino => "Limerino Badge",
+            Self::JilChat => "JilChat Badge",
+            Self::BadgeHq => "BadgeHQ Badge",
         }
     }
 }
@@ -49,17 +63,38 @@ pub fn external_badge_provider_for_key(badge_key: &str) -> Option<ExternalBadgeP
         "frankerfacez_bot",
         "frankerfacezbot",
     ];
+    const FFZ_AP_PREFIXES: &[&str] = &["ffzap", "ffz-ap", "ffz_ap"];
     const FFZ_PREFIXES: &[&str] = &["ffz", "frankerfacez"];
     const BTTV_PREFIXES: &[&str] = &["bttv", "betterttv"];
+    const DANKCHAT_PREFIXES: &[&str] = &["dankchat"];
+    const CHATSEN_PREFIXES: &[&str] = &["chatsen"];
+    const BLUZYRINO_PREFIXES: &[&str] = &["bluzyrino"];
+    const LIMERINO_PREFIXES: &[&str] = &["limerino"];
+    const JILCHAT_PREFIXES: &[&str] = &["jilchat"];
+    const BADGEHQ_PREFIXES: &[&str] = &["badgehq"];
 
     if has_badge_provider_prefix(badge_key, BTTV_PRO_PREFIXES) {
         Some(ExternalBadgeProvider::BttvPro)
     } else if has_badge_provider_prefix(badge_key, FFZ_BOT_PREFIXES) {
         Some(ExternalBadgeProvider::FfzBot)
+    } else if has_badge_provider_prefix(badge_key, FFZ_AP_PREFIXES) {
+        Some(ExternalBadgeProvider::FfzAp)
     } else if has_badge_provider_prefix(badge_key, FFZ_PREFIXES) {
         Some(ExternalBadgeProvider::Ffz)
     } else if has_badge_provider_prefix(badge_key, BTTV_PREFIXES) {
         Some(ExternalBadgeProvider::Bttv)
+    } else if has_badge_provider_prefix(badge_key, DANKCHAT_PREFIXES) {
+        Some(ExternalBadgeProvider::DankChat)
+    } else if has_badge_provider_prefix(badge_key, CHATSEN_PREFIXES) {
+        Some(ExternalBadgeProvider::Chatsen)
+    } else if has_badge_provider_prefix(badge_key, BLUZYRINO_PREFIXES) {
+        Some(ExternalBadgeProvider::Bluzyrino)
+    } else if has_badge_provider_prefix(badge_key, LIMERINO_PREFIXES) {
+        Some(ExternalBadgeProvider::Limerino)
+    } else if has_badge_provider_prefix(badge_key, JILCHAT_PREFIXES) {
+        Some(ExternalBadgeProvider::JilChat)
+    } else if has_badge_provider_prefix(badge_key, BADGEHQ_PREFIXES) {
+        Some(ExternalBadgeProvider::BadgeHq)
     } else {
         None
     }

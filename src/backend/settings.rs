@@ -2098,6 +2098,20 @@ pub struct AppSettings {
 
     pub show_bttv_pro_badges: bool,
     pub show_ffz_bot_badges: bool,
+    #[serde(default = "default_true")]
+    pub show_dankchat_badges: bool,
+    #[serde(default = "default_true")]
+    pub show_ffzap_badges: bool,
+    #[serde(default = "default_true")]
+    pub show_chatsen_badges: bool,
+    #[serde(default)]
+    pub show_bluzyrino_badges: bool,
+    #[serde(default)]
+    pub show_limerino_badges: bool,
+    #[serde(default)]
+    pub show_jilchat_badges: bool,
+    #[serde(default)]
+    pub show_badgehq_badges: bool,
 
     pub show_seventv_name_paints: bool,
     pub show_seventv_paint_shadows: bool,
@@ -2732,6 +2746,13 @@ impl Default for AppSettings {
             show_bttv_badges: true,
             show_bttv_pro_badges: true,
             show_ffz_bot_badges: true,
+            show_dankchat_badges: true,
+            show_ffzap_badges: true,
+            show_chatsen_badges: true,
+            show_bluzyrino_badges: false,
+            show_limerino_badges: false,
+            show_jilchat_badges: false,
+            show_badgehq_badges: false,
             show_seventv_name_paints: true,
             show_seventv_paint_shadows: true,
             hidden_seventv_paints: Vec::new(),
@@ -6133,6 +6154,13 @@ pub fn should_render_badge_key(badge_key: &str) -> bool {
         ExternalBadgeProvider::Bttv => settings.show_bttv_badges,
         ExternalBadgeProvider::BttvPro => settings.show_bttv_pro_badges,
         ExternalBadgeProvider::FfzBot => settings.show_ffz_bot_badges,
+        ExternalBadgeProvider::DankChat => settings.show_dankchat_badges,
+        ExternalBadgeProvider::FfzAp => settings.show_ffzap_badges,
+        ExternalBadgeProvider::Chatsen => settings.show_chatsen_badges,
+        ExternalBadgeProvider::Bluzyrino => settings.show_bluzyrino_badges,
+        ExternalBadgeProvider::Limerino => settings.show_limerino_badges,
+        ExternalBadgeProvider::JilChat => settings.show_jilchat_badges,
+        ExternalBadgeProvider::BadgeHq => settings.show_badgehq_badges,
     }
 }
 
@@ -6148,6 +6176,9 @@ fn set_external_badge_visibility(show: bool, select: impl FnOnce(&mut AppSetting
     save_settings();
     bump_layout_settings_version();
     broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
+    if show {
+        crate::backend::badges::request_external_badge_refresh();
+    }
 }
 
 pub fn get_show_ffz_badges() -> bool {
@@ -6184,6 +6215,62 @@ pub fn get_show_ffz_bot_badges() -> bool {
 /// Set FFZ Bot badge visibility
 pub fn set_show_ffz_bot_badges(show: bool) {
     set_external_badge_visibility(show, |settings| &mut settings.show_ffz_bot_badges);
+}
+
+pub fn get_show_dankchat_badges() -> bool {
+    SETTINGS.lock_or_recover().show_dankchat_badges
+}
+
+pub fn set_show_dankchat_badges(show: bool) {
+    set_external_badge_visibility(show, |settings| &mut settings.show_dankchat_badges);
+}
+
+pub fn get_show_ffzap_badges() -> bool {
+    SETTINGS.lock_or_recover().show_ffzap_badges
+}
+
+pub fn set_show_ffzap_badges(show: bool) {
+    set_external_badge_visibility(show, |settings| &mut settings.show_ffzap_badges);
+}
+
+pub fn get_show_chatsen_badges() -> bool {
+    SETTINGS.lock_or_recover().show_chatsen_badges
+}
+
+pub fn set_show_chatsen_badges(show: bool) {
+    set_external_badge_visibility(show, |settings| &mut settings.show_chatsen_badges);
+}
+
+pub fn get_show_bluzyrino_badges() -> bool {
+    SETTINGS.lock_or_recover().show_bluzyrino_badges
+}
+
+pub fn set_show_bluzyrino_badges(show: bool) {
+    set_external_badge_visibility(show, |settings| &mut settings.show_bluzyrino_badges);
+}
+
+pub fn get_show_limerino_badges() -> bool {
+    SETTINGS.lock_or_recover().show_limerino_badges
+}
+
+pub fn set_show_limerino_badges(show: bool) {
+    set_external_badge_visibility(show, |settings| &mut settings.show_limerino_badges);
+}
+
+pub fn get_show_jilchat_badges() -> bool {
+    SETTINGS.lock_or_recover().show_jilchat_badges
+}
+
+pub fn set_show_jilchat_badges(show: bool) {
+    set_external_badge_visibility(show, |settings| &mut settings.show_jilchat_badges);
+}
+
+pub fn get_show_badgehq_badges() -> bool {
+    SETTINGS.lock_or_recover().show_badgehq_badges
+}
+
+pub fn set_show_badgehq_badges(show: bool) {
+    set_external_badge_visibility(show, |settings| &mut settings.show_badgehq_badges);
 }
 
 pub fn get_show_seventv_name_paints() -> bool {

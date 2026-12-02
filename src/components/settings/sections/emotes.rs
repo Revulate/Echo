@@ -139,6 +139,55 @@ const FFZ_BOT_BADGES: SettingDescriptor = SettingDescriptor {
     control_id: "ffz-bot-badges",
     disclosures: &[EMOTES_DISCLOSURE],
 };
+const DANKCHAT_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.dankchat-badges",
+    label: "DankChat badges",
+    aliases: &["dankchat", "third party badge"],
+    control_id: "dankchat-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const FFZAP_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.ffzap-badges",
+    label: "FFZ:AP badges",
+    aliases: &["ffzap", "ffz:ap", "third party badge"],
+    control_id: "ffzap-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const CHATSEN_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.chatsen-badges",
+    label: "Chatsen badges",
+    aliases: &["chatsen", "third party badge"],
+    control_id: "chatsen-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const BLUZYRINO_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.bluzyrino-badges",
+    label: "Bluzyrino badges",
+    aliases: &["bluzyrino", "third party badge"],
+    control_id: "bluzyrino-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const LIMERINO_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.limerino-badges",
+    label: "Limerino badges",
+    aliases: &["limerino", "third party badge"],
+    control_id: "limerino-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const JILCHAT_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.jilchat-badges",
+    label: "JilChat badges",
+    aliases: &["jilchat", "third party badge"],
+    control_id: "jilchat-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const BADGEHQ_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.badgehq-badges",
+    label: "BadgeHQ badges",
+    aliases: &["badgehq", "third party badge"],
+    control_id: "badgehq-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
 const SEVENTV_NAME_PAINTS: SettingDescriptor = SettingDescriptor {
     id: "emotes.seventv-name-paints",
     label: "7TV name paints",
@@ -194,6 +243,13 @@ pub const CHAT_EMOTES_MORE_SETTINGS: &[SettingDescriptor] = &[
     BTTV_BADGES,
     BTTV_PRO_BADGES,
     FFZ_BOT_BADGES,
+    DANKCHAT_BADGES,
+    FFZAP_BADGES,
+    CHATSEN_BADGES,
+    BLUZYRINO_BADGES,
+    LIMERINO_BADGES,
+    JILCHAT_BADGES,
+    BADGEHQ_BADGES,
     SEVENTV_NAME_PAINTS,
     SEVENTV_COSMETIC_BADGES,
     SEVENTV_PROFILE_AVATARS,
@@ -216,6 +272,13 @@ pub const EMOTES_COSMETICS_SETTINGS: &[SettingDescriptor] = &[
     BTTV_BADGES,
     BTTV_PRO_BADGES,
     FFZ_BOT_BADGES,
+    DANKCHAT_BADGES,
+    FFZAP_BADGES,
+    CHATSEN_BADGES,
+    BLUZYRINO_BADGES,
+    LIMERINO_BADGES,
+    JILCHAT_BADGES,
+    BADGEHQ_BADGES,
     SEVENTV_NAME_PAINTS,
     SEVENTV_COSMETIC_BADGES,
     SEVENTV_PROFILE_AVATARS,
@@ -564,6 +627,13 @@ pub fn render_chat_emotes_more<T: 'static>(
                 .child(crate::components::settings::widgets::setting_toggle_row(BTTV_BADGES, current.show_bttv_badges, defaults.show_bttv_badges, "Show BetterTTV user and channel badges when available", stacked, cx, settings::set_show_bttv_badges))
                 .child(crate::components::settings::widgets::setting_toggle_row(BTTV_PRO_BADGES, current.show_bttv_pro_badges, defaults.show_bttv_pro_badges, "Show BetterTTV Pro badges separately from regular BetterTTV badges", stacked, cx, settings::set_show_bttv_pro_badges))
                 .child(crate::components::settings::widgets::setting_toggle_row(FFZ_BOT_BADGES, current.show_ffz_bot_badges, defaults.show_ffz_bot_badges, "Show FrankerFaceZ bot badges where provider metadata marks them", stacked, cx, settings::set_show_ffz_bot_badges))
+                .child(crate::components::settings::widgets::setting_toggle_row(DANKCHAT_BADGES, settings::get_show_dankchat_badges(), true, "Show DankChat user badges when available", stacked, cx, settings::set_show_dankchat_badges))
+                .child(crate::components::settings::widgets::setting_toggle_row(FFZAP_BADGES, settings::get_show_ffzap_badges(), true, "Show FFZ:AP supporter badges when available", stacked, cx, settings::set_show_ffzap_badges))
+                .child(crate::components::settings::widgets::setting_toggle_row(CHATSEN_BADGES, settings::get_show_chatsen_badges(), true, "Show Chatsen user badges when available", stacked, cx, settings::set_show_chatsen_badges))
+                .child(crate::components::settings::widgets::setting_toggle_row(BLUZYRINO_BADGES, settings::get_show_bluzyrino_badges(), false, "Show Bluzyrino user badges (fetched only when enabled)", stacked, cx, settings::set_show_bluzyrino_badges))
+                .child(crate::components::settings::widgets::setting_toggle_row(LIMERINO_BADGES, settings::get_show_limerino_badges(), false, "Show Limerino user badges (fetched only when enabled)", stacked, cx, settings::set_show_limerino_badges))
+                .child(crate::components::settings::widgets::setting_toggle_row(JILCHAT_BADGES, settings::get_show_jilchat_badges(), false, "Show JilChat user badges (fetched only when enabled)", stacked, cx, settings::set_show_jilchat_badges))
+                .child(crate::components::settings::widgets::setting_toggle_row(BADGEHQ_BADGES, settings::get_show_badgehq_badges(), false, "Show BadgeHQ user badges (fetched only when enabled)", stacked, cx, settings::set_show_badgehq_badges))
                 .child(settings_subheading("Cosmetics"))
                 .child(setting_target(SEVENTV_NAME_PAINTS, crate::components::settings::widgets::setting_compact_row(
                     SEVENTV_NAME_PAINTS.id,

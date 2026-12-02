@@ -18,6 +18,8 @@ use crate::backend::http;
 use crate::backend::twitch_api::{HelixAuthExt, send_helix_idempotent};
 use echo_core::channel_identity::normalize_channel_key;
 
+mod external_providers;
+
 pub use super::badges_core::{
     BTTV_PRO_BADGE_KEY, NO_AUDIO_BADGE_KEY, NO_VIDEO_BADGE_KEY, badge_key_matches, badge_key_name,
     badge_name_matches, bttv_badge_cache_key, bttv_pro_badge_cache_key,
@@ -164,6 +166,8 @@ pub struct TwitchBadgeCache {
     channels: DashMap<String, CacheEntry>,
     /// External badge URL lookup ("ffz:supporter" / "bttv:developer" -> url)
     external_badge_urls: DashMap<String, Arc<str>>,
+    /// Optional human-readable tooltip titles for third-party badges.
+    external_badge_titles: DashMap<String, Arc<str>>,
     /// External badge assignments keyed by lowercase Twitch login
     external_by_login: DashMap<String, smallvec::SmallVec<[Arc<str>; 2]>>,
     /// FFZ global badge assignments keyed by Twitch user ID.
@@ -193,6 +197,17 @@ fn notify_all_badge_decorations_changed() {
     crate::backend::observers::get_observer_registry()
         .notify_all(crate::backend::observers::ChannelEvent::BadgeDecorationsChanged);
 }
+
+/// Trigger an asynchronous refresh of external third-party badges (for example
+/// after the user enables a previously disabled badge provider in Settings).
+pub fn request_external_badge_refresh() {
+    crate::backend::bridge::get_runtime().spawn(async move {
+        *TWITCH_BADGE_CACHE.external_fetched_at.write().await = None;
+        if let Err(err) = TWITCH_BADGE_CACHE.load_external_global_badges().await {
+            crate::log_cache!(warn, "External badge refresh failed: {}", err);
+        }
+    });
+}
 /// Badge requests (Helix, the API proxy, FFZ and BTTV) share the Twitch
 /// client with a 20 s budget per request.
 const BADGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -204,6 +219,7 @@ impl TwitchBadgeCache {
             global_fetch_lock: tokio::sync::Mutex::new(()),
             channels: DashMap::new(),
             external_badge_urls: DashMap::new(),
+            external_badge_titles: DashMap::new(),
             external_by_login: DashMap::new(),
             external_by_user_id: DashMap::new(),
             ffz_badge_keys_by_id: DashMap::new(),
@@ -592,17 +608,41 @@ impl TwitchBadgeCache {
         Ok(())
     }
 
+    /// Human-readable custom title for a third-party badge key, if supplied by its provider.
+    pub fn get_external_badge_title(&self, badge_key: &str) -> Option<String> {
+        let normalized_key = normalize_badge_cache_key(badge_key);
+        self.external_badge_titles
+            .get(&normalized_key)
+            .map(|entry| entry.value().to_string())
+    }
+
     /// Load third-party global badge assignments.
     ///
-    /// Third-party badges display next to usernames. FFZ and BTTV both expose
-    /// unauthenticated global badge assignment responses, so this keeps
-    /// ingestion separate from Twitch Helix badge loading while preserving the
-    /// same sync render lookup.
+    /// Third-party badges display next to usernames. Providers are only fetched
+    /// when their corresponding visibility setting is enabled.
     pub async fn load_external_global_badges(&self) -> Result<(), String> {
-        if !crate::backend::settings::get_show_ffz_badges()
-            && !crate::backend::settings::get_show_ffz_bot_badges()
-            && !crate::backend::settings::get_show_bttv_badges()
-            && !crate::backend::settings::get_show_bttv_pro_badges()
+        use crate::backend::settings;
+        let want_ffz = settings::get_show_ffz_badges() || settings::get_show_ffz_bot_badges();
+        let want_bttv = settings::get_show_bttv_badges();
+        let want_bttv_pro = settings::get_show_bttv_pro_badges();
+        let want_dankchat = settings::get_show_dankchat_badges();
+        let want_ffzap = settings::get_show_ffzap_badges();
+        let want_chatsen = settings::get_show_chatsen_badges();
+        let want_bluzyrino = settings::get_show_bluzyrino_badges();
+        let want_limerino = settings::get_show_limerino_badges();
+        let want_jilchat = settings::get_show_jilchat_badges();
+        let want_badgehq = settings::get_show_badgehq_badges();
+
+        if !want_ffz
+            && !want_bttv
+            && !want_bttv_pro
+            && !want_dankchat
+            && !want_ffzap
+            && !want_chatsen
+            && !want_bluzyrino
+            && !want_limerino
+            && !want_jilchat
+            && !want_badgehq
         {
             return Ok(());
         }
@@ -622,6 +662,7 @@ impl TwitchBadgeCache {
         }
 
         let mut next_urls: HashMap<String, Arc<str>> = HashMap::new();
+        let mut next_titles: HashMap<String, Arc<str>> = HashMap::new();
         let mut next_by_login: HashMap<String, smallvec::SmallVec<[Arc<str>; 2]>> = HashMap::new();
         let mut next_by_user_id: HashMap<String, smallvec::SmallVec<[Arc<str>; 2]>> =
             HashMap::new();
@@ -629,30 +670,206 @@ impl TwitchBadgeCache {
         let mut loaded_providers = Vec::new();
         let mut errors = Vec::new();
 
-        match self.fetch_ffz_badges().await {
-            Ok(response) => {
-                ingest_ffz_badges(
-                    response,
-                    &mut next_urls,
-                    &mut next_by_user_id,
-                    &mut next_ffz_badge_keys_by_id,
-                );
-                loaded_providers.push("FFZ");
+        let (
+            ffz_res,
+            bttv_res,
+            dankchat_res,
+            ffzap_res,
+            chatsen_res,
+            bluzyrino_res,
+            limerino_res,
+            jilchat_res,
+            badgehq_res,
+        ) = tokio::join!(
+            async {
+                if want_ffz {
+                    Some(self.fetch_ffz_badges().await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if want_bttv {
+                    Some(self.fetch_bttv_badges().await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if want_dankchat {
+                    Some(external_providers::fetch_dankchat_badges(&self.client).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if want_ffzap {
+                    Some(external_providers::fetch_ffzap_badges(&self.client).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if want_chatsen {
+                    Some(external_providers::fetch_chatsen_badges(&self.client).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if want_bluzyrino {
+                    Some(external_providers::fetch_bluzyrino_badges(&self.client).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if want_limerino {
+                    Some(external_providers::fetch_limerino_badges(&self.client).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if want_jilchat {
+                    Some(external_providers::fetch_jilchat_badges(&self.client).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if want_badgehq {
+                    Some(external_providers::fetch_badgehq_badges(&self.client).await)
+                } else {
+                    None
+                }
+            },
+        );
+
+        if let Some(res) = ffz_res {
+            match res {
+                Ok(response) => {
+                    ingest_ffz_badges(
+                        response,
+                        &mut next_urls,
+                        &mut next_by_user_id,
+                        &mut next_ffz_badge_keys_by_id,
+                    );
+                    loaded_providers.push("FFZ");
+                }
+                Err(error) => errors.push(error),
             }
-            Err(error) => errors.push(error),
         }
 
-        match self.fetch_bttv_badges().await {
-            Ok(response) => {
-                ingest_bttv_badges(response, &mut next_urls, &mut next_by_login);
-                loaded_providers.push("BTTV");
+        if let Some(res) = bttv_res {
+            match res {
+                Ok(response) => {
+                    ingest_bttv_badges(response, &mut next_urls, &mut next_by_login);
+                    loaded_providers.push("BTTV");
+                }
+                Err(error) => errors.push(error),
             }
-            Err(error) => errors.push(error),
         }
+
+        let merge_provider =
+            |name: &'static str,
+             res: Option<Result<external_providers::ProviderBadgeBatch, String>>,
+             urls: &mut HashMap<String, Arc<str>>,
+             titles: &mut HashMap<String, Arc<str>>,
+             by_uid: &mut HashMap<String, smallvec::SmallVec<[Arc<str>; 2]>>,
+             loaded: &mut Vec<&'static str>,
+             errs: &mut Vec<String>| {
+                let Some(res) = res else {
+                    return;
+                };
+                match res {
+                    Ok(batch) => {
+                        urls.extend(batch.urls);
+                        titles.extend(batch.titles);
+                        for (uid, badges) in batch.by_user_id {
+                            let entry = by_uid.entry(uid).or_default();
+                            for badge in badges {
+                                if !entry
+                                    .iter()
+                                    .any(|existing| existing.as_ref() == badge.as_ref())
+                                {
+                                    entry.push(badge);
+                                }
+                            }
+                        }
+                        loaded.push(name);
+                    }
+                    Err(error) => errs.push(error),
+                }
+            };
+
+        merge_provider(
+            "DankChat",
+            dankchat_res,
+            &mut next_urls,
+            &mut next_titles,
+            &mut next_by_user_id,
+            &mut loaded_providers,
+            &mut errors,
+        );
+        merge_provider(
+            "FFZ:AP",
+            ffzap_res,
+            &mut next_urls,
+            &mut next_titles,
+            &mut next_by_user_id,
+            &mut loaded_providers,
+            &mut errors,
+        );
+        merge_provider(
+            "Chatsen",
+            chatsen_res,
+            &mut next_urls,
+            &mut next_titles,
+            &mut next_by_user_id,
+            &mut loaded_providers,
+            &mut errors,
+        );
+        merge_provider(
+            "Bluzyrino",
+            bluzyrino_res,
+            &mut next_urls,
+            &mut next_titles,
+            &mut next_by_user_id,
+            &mut loaded_providers,
+            &mut errors,
+        );
+        merge_provider(
+            "Limerino",
+            limerino_res,
+            &mut next_urls,
+            &mut next_titles,
+            &mut next_by_user_id,
+            &mut loaded_providers,
+            &mut errors,
+        );
+        merge_provider(
+            "JilChat",
+            jilchat_res,
+            &mut next_urls,
+            &mut next_titles,
+            &mut next_by_user_id,
+            &mut loaded_providers,
+            &mut errors,
+        );
+        merge_provider(
+            "BadgeHQ",
+            badgehq_res,
+            &mut next_urls,
+            &mut next_titles,
+            &mut next_by_user_id,
+            &mut loaded_providers,
+            &mut errors,
+        );
 
         self.reapply_cached_bttv_pro_badges(&mut next_urls, &mut next_by_login);
 
-        if loaded_providers.is_empty() {
+        if loaded_providers.is_empty() && !errors.is_empty() {
             return Err(errors.join("; "));
         }
 
@@ -672,6 +889,13 @@ impl TwitchBadgeCache {
         self.external_badge_urls
             .retain(|k, _| next_urls.contains_key(k.as_str()));
         changed |= self.external_badge_urls.len() != before;
+
+        for (key, title) in &next_titles {
+            self.external_badge_titles
+                .insert(key.clone(), Arc::clone(title));
+        }
+        self.external_badge_titles
+            .retain(|k, _| next_titles.contains_key(k.as_str()));
 
         for (login, badges) in &next_by_login {
             let unchanged = self
