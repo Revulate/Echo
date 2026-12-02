@@ -412,10 +412,11 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     let exclude_self_from_filters =
         crate::backend::settings::get_exclude_user_messages_from_filter()
             && sender_login.eq_ignore_ascii_case(&username);
-    let filter_results = if exclude_self_from_filters || !FILTER_STORE.has_enabled_rules() {
-        Vec::new()
-    } else {
-        let filter_ctx = TestContext {
+    let need_filter_store = !exclude_self_from_filters && FILTER_STORE.has_enabled_rules();
+    let need_filter_highlights =
+        !highlight_blacklisted_sender && crate::backend::settings::has_filter_highlight_rules();
+    let filter_ctx = if need_filter_store || need_filter_highlights {
+        Some(TestContext {
             content: content.clone(),
             author: sender_login.clone(),
             author_login: sender_login.clone(),
@@ -455,8 +456,13 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
                 &msg.channel_login,
             ),
             ..Default::default()
-        };
-        FILTER_STORE.test_message(&filter_ctx)
+        })
+    } else {
+        None
+    };
+    let filter_results = match (need_filter_store, filter_ctx.as_ref()) {
+        (true, Some(ctx)) => FILTER_STORE.test_message(ctx),
+        _ => Vec::new(),
     };
 
     let PrivmsgFilterOutcome {
@@ -478,24 +484,27 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     let matched_configured_highlight = if highlight_blacklisted_sender {
         None
     } else {
-        crate::backend::settings::match_highlight_rule_for_targets(
+        crate::backend::settings::match_highlight_rule_for_targets_with_context(
             &content,
             &sender_login,
             &badge_keys_for_highlights,
             &[
                 crate::backend::settings::HighlightRuleTarget::Phrase,
                 crate::backend::settings::HighlightRuleTarget::User,
+                crate::backend::settings::HighlightRuleTarget::Filter,
             ],
+            filter_ctx.as_ref(),
         )
     };
     let matched_configured_badge_highlight = if highlight_blacklisted_sender {
         None
     } else {
-        crate::backend::settings::match_highlight_rule_for_targets(
+        crate::backend::settings::match_highlight_rule_for_targets_with_context(
             &content,
             &sender_login,
             &badge_keys_for_highlights,
             &[crate::backend::settings::HighlightRuleTarget::Badge],
+            filter_ctx.as_ref(),
         )
     };
 
@@ -512,31 +521,27 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             first_message: is_first_msg,
             returning_chatter: is_returning_chatter,
             elevated: is_elevated_message || is_hype_chat,
+            redeem_reward_id: is_reward_message.then_some(reward_id.as_str()),
             similar_dim_candidate: is_similar && similarity_settings.color_similar,
         },
         matched_configured_highlight.as_ref(),
         matched_configured_badge_highlight.as_ref(),
         || {
-            crate::backend::settings::match_highlight_rule_effects_for_targets(
+            crate::backend::settings::match_highlight_rule_effects_for_targets_with_context(
                 &content,
                 &sender_login,
                 &badge_keys_for_highlights,
                 &[
                     crate::backend::settings::HighlightRuleTarget::Phrase,
                     crate::backend::settings::HighlightRuleTarget::User,
+                    crate::backend::settings::HighlightRuleTarget::Filter,
                     crate::backend::settings::HighlightRuleTarget::Badge,
                 ],
+                filter_ctx.as_ref(),
             )
         },
     );
-    let mut highlight_type = highlight_decision.highlight_type.take();
-    if highlight_type.is_none() && is_reward_message {
-        highlight_type = Some(HighlightType::ChannelPointRedeem {
-            reward_id: reward_id.clone(),
-            reward_title: "Channel reward".to_string(),
-            reward_cost: 0,
-        });
-    }
+    let highlight_type = highlight_decision.highlight_type.take();
     let is_similar_dim = highlight_decision.is_similar_dim;
     let pending_suspicious = take_pending_suspicious_flags(&msg.channel_login, &msg.message_id);
     let (is_suspicious_user, is_restricted, is_monitored) = match pending_suspicious {

@@ -2264,6 +2264,14 @@ pub struct AppSettings {
     pub enable_self_message_highlight: bool,
     /// Tint paid/elevated and Hype Chat messages.
     pub enable_elevated_highlight: bool,
+    /// Built-in highlight keys explicitly disabled by the user (e.g. "mention",
+    /// "first_message", "returning_chatter", "bits", "subscription", "raid",
+    /// "announcement", "watchstreak", "whisper", "redeem", "automod", "phrase").
+    #[serde(default)]
+    pub disabled_builtin_highlights: Vec<String>,
+    /// Custom priority order for PRIVMSG highlight evaluation. Empty means default order.
+    #[serde(default)]
+    pub highlight_priority_order: Vec<HighlightPriorityKind>,
 
     pub log_server_timestamps: bool,
     pub log_by_stream_id: bool,
@@ -2379,6 +2387,63 @@ pub enum HighlightRuleTarget {
     Phrase,
     User,
     Badge,
+    Filter,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightPriorityKind {
+    Mention,
+    CustomRule,
+    Filter,
+    ReplyThread,
+    CustomBadge,
+    Bits,
+    FirstMessage,
+    ReturningChatter,
+    Redeem,
+}
+
+impl HighlightPriorityKind {
+    pub const DEFAULT_ORDER: [Self; 9] = [
+        Self::Mention,
+        Self::CustomRule,
+        Self::Filter,
+        Self::ReplyThread,
+        Self::CustomBadge,
+        Self::Bits,
+        Self::FirstMessage,
+        Self::ReturningChatter,
+        Self::Redeem,
+    ];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Mention => "mention",
+            Self::CustomRule => "custom_rule",
+            Self::Filter => "filter",
+            Self::ReplyThread => "thread",
+            Self::CustomBadge => "custom_badge",
+            Self::Bits => "bits",
+            Self::FirstMessage => "first_message",
+            Self::ReturningChatter => "returning_chatter",
+            Self::Redeem => "redeem",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mention => "Mentions",
+            Self::CustomRule => "Custom rules (phrase / user / filter)",
+            Self::Filter => "Highlight filters",
+            Self::ReplyThread => "Participated reply threads",
+            Self::CustomBadge => "Custom badge rules",
+            Self::Bits => "Bits / cheers",
+            Self::FirstMessage => "First-time chatter",
+            Self::ReturningChatter => "Returning chatter",
+            Self::Redeem => "Channel point redeems",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2900,6 +2965,8 @@ impl Default for AppSettings {
             self_message_highlight_color: DEFAULT_SELF_MESSAGE_HIGHLIGHT_COLOR.to_string(),
             enable_self_message_highlight: false,
             enable_elevated_highlight: true,
+            disabled_builtin_highlights: Vec::new(),
+            highlight_priority_order: Vec::new(),
             log_server_timestamps: false,
             log_by_stream_id: false,
             log_deleted_messages: false,
@@ -5637,14 +5704,35 @@ pub fn remove_emote_display_rule(
     }
 }
 
+pub fn has_filter_highlight_rules() -> bool {
+    highlight_matcher::has_filter_rules()
+}
+
 pub fn match_highlight_rule_for_targets(
     message: &str,
     sender_login: &str,
     badges: &[String],
     targets: &[HighlightRuleTarget],
 ) -> Option<MatchedHighlightRule> {
+    match_highlight_rule_for_targets_with_context(message, sender_login, badges, targets, None)
+}
+
+pub fn match_highlight_rule_for_targets_with_context(
+    message: &str,
+    sender_login: &str,
+    badges: &[String],
+    targets: &[HighlightRuleTarget],
+    filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
+) -> Option<MatchedHighlightRule> {
     let current_user = get_username_lowercase();
-    highlight_matcher::match_rule_for_targets(message, sender_login, badges, targets, &current_user)
+    highlight_matcher::match_rule_for_targets(
+        message,
+        sender_login,
+        badges,
+        targets,
+        &current_user,
+        filter_ctx,
+    )
 }
 
 /// Sound/alert effects merged across every matching highlight rule.
@@ -5667,6 +5755,22 @@ pub fn match_highlight_rule_effects_for_targets(
     badges: &[String],
     targets: &[HighlightRuleTarget],
 ) -> Option<HighlightRuleEffects> {
+    match_highlight_rule_effects_for_targets_with_context(
+        message,
+        sender_login,
+        badges,
+        targets,
+        None,
+    )
+}
+
+pub fn match_highlight_rule_effects_for_targets_with_context(
+    message: &str,
+    sender_login: &str,
+    badges: &[String],
+    targets: &[HighlightRuleTarget],
+    filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
+) -> Option<HighlightRuleEffects> {
     let current_user = get_username_lowercase();
     highlight_matcher::match_effects_for_targets(
         message,
@@ -5674,6 +5778,7 @@ pub fn match_highlight_rule_effects_for_targets(
         badges,
         targets,
         &current_user,
+        filter_ctx,
     )
 }
 
@@ -5711,8 +5816,33 @@ impl HighlightRuleSet {
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
     ) -> Option<MatchedHighlightRule> {
-        self.compiled
-            .first_match(message, sender_login, badges, targets, is_self_sender)
+        self.match_for_targets_with_context(
+            message,
+            sender_login,
+            badges,
+            targets,
+            is_self_sender,
+            None,
+        )
+    }
+
+    pub fn match_for_targets_with_context(
+        &self,
+        message: &str,
+        sender_login: &str,
+        badges: &[String],
+        targets: &[HighlightRuleTarget],
+        is_self_sender: bool,
+        filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
+    ) -> Option<MatchedHighlightRule> {
+        self.compiled.first_match(
+            message,
+            sender_login,
+            badges,
+            targets,
+            is_self_sender,
+            filter_ctx,
+        )
     }
 
     /// Sound/alert effects merged across every matching rule.
@@ -5724,8 +5854,33 @@ impl HighlightRuleSet {
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
     ) -> Option<HighlightRuleEffects> {
-        self.compiled
-            .effects(message, sender_login, badges, targets, is_self_sender)
+        self.effects_for_targets_with_context(
+            message,
+            sender_login,
+            badges,
+            targets,
+            is_self_sender,
+            None,
+        )
+    }
+
+    pub fn effects_for_targets_with_context(
+        &self,
+        message: &str,
+        sender_login: &str,
+        badges: &[String],
+        targets: &[HighlightRuleTarget],
+        is_self_sender: bool,
+        filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
+    ) -> Option<HighlightRuleEffects> {
+        self.compiled.effects(
+            message,
+            sender_login,
+            badges,
+            targets,
+            is_self_sender,
+            filter_ctx,
+        )
     }
 }
 
@@ -8012,6 +8167,121 @@ pub fn get_enable_elevated_highlight() -> bool {
 
 pub fn set_enable_elevated_highlight(enabled: bool) {
     SETTINGS.lock_or_recover().enable_elevated_highlight = enabled;
+    save_settings();
+    broadcast_settings_event(SettingsEvent::HighlightColorChanged);
+}
+
+/// Default enabled state for a built-in highlight key.
+pub fn builtin_highlight_default_enabled(key: &str) -> bool {
+    !matches!(key, "self_message")
+}
+
+/// Check whether a built-in highlight kind (e.g. `"mention"`, `"first_message"`,
+/// `"returning_chatter"`, `"bits"`, `"subscription"`, `"raid"`, `"announcement"`,
+/// `"watchstreak"`, `"whisper"`, `"redeem"`, `"automod"`, `"phrase"`, `"thread"`,
+/// `"elevated"`, `"self_message"`, `"custom_rule"`, `"filter"`, `"custom_badge"`) is enabled.
+pub fn is_builtin_highlight_enabled(key: &str) -> bool {
+    let settings = SETTINGS.lock_or_recover();
+    match key {
+        "thread" => settings.thread_highlight_enabled,
+        "self_message" => settings.enable_self_message_highlight,
+        "elevated" => settings.enable_elevated_highlight,
+        other => !settings
+            .disabled_builtin_highlights
+            .iter()
+            .any(|k| k == other),
+    }
+}
+
+pub fn set_builtin_highlight_enabled(key: &str, enabled: bool) {
+    match key {
+        "thread" => {
+            set_thread_highlight_enabled(enabled);
+            return;
+        }
+        "self_message" => {
+            set_enable_self_message_highlight(enabled);
+            return;
+        }
+        "elevated" => {
+            set_enable_elevated_highlight(enabled);
+            return;
+        }
+        _ => {}
+    }
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if enabled {
+            settings.disabled_builtin_highlights.retain(|k| k != key);
+        } else if !settings
+            .disabled_builtin_highlights
+            .iter()
+            .any(|k| k == key)
+        {
+            settings.disabled_builtin_highlights.push(key.to_string());
+        }
+    }
+    save_settings();
+    broadcast_settings_event(SettingsEvent::HighlightColorChanged);
+}
+
+fn normalize_priority_order(raw: &[HighlightPriorityKind]) -> Vec<HighlightPriorityKind> {
+    let mut out = Vec::with_capacity(HighlightPriorityKind::DEFAULT_ORDER.len());
+    for kind in raw {
+        if !out.contains(kind) {
+            out.push(*kind);
+        }
+    }
+    for kind in HighlightPriorityKind::DEFAULT_ORDER {
+        if !out.contains(&kind) {
+            out.push(kind);
+        }
+    }
+    out
+}
+
+pub fn get_highlight_priority_order() -> Vec<HighlightPriorityKind> {
+    let settings = SETTINGS.lock_or_recover();
+    if settings.highlight_priority_order.is_empty() {
+        HighlightPriorityKind::DEFAULT_ORDER.to_vec()
+    } else {
+        normalize_priority_order(&settings.highlight_priority_order)
+    }
+}
+
+pub fn is_highlight_priority_modified() -> bool {
+    get_highlight_priority_order() != HighlightPriorityKind::DEFAULT_ORDER
+}
+
+pub fn set_highlight_priority_order(order: Vec<HighlightPriorityKind>) {
+    let normalized = normalize_priority_order(&order);
+    let mut settings = SETTINGS.lock_or_recover();
+    if normalized == HighlightPriorityKind::DEFAULT_ORDER {
+        settings.highlight_priority_order.clear();
+    } else {
+        settings.highlight_priority_order = normalized;
+    }
+    drop(settings);
+    save_settings();
+    broadcast_settings_event(SettingsEvent::HighlightColorChanged);
+}
+
+pub fn move_highlight_priority(kind: HighlightPriorityKind, delta: isize) {
+    let mut order = get_highlight_priority_order();
+    let Some(pos) = order.iter().position(|k| *k == kind) else {
+        return;
+    };
+    let target = (pos as isize + delta).clamp(0, (order.len().saturating_sub(1)) as isize) as usize;
+    if target == pos {
+        return;
+    }
+    let item = order.remove(pos);
+    order.insert(target, item);
+    set_highlight_priority_order(order);
+}
+
+pub fn reset_highlight_priority_order() {
+    SETTINGS.lock_or_recover().highlight_priority_order.clear();
     save_settings();
     broadcast_settings_event(SettingsEvent::HighlightColorChanged);
 }

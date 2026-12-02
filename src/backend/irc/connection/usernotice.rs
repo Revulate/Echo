@@ -146,7 +146,22 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         );
         return;
     }
-    if highlight_type.is_none() {
+    highlight_type = highlight_type.filter(|ht| match ht {
+        HighlightType::Subscription => {
+            crate::backend::settings::is_builtin_highlight_enabled("subscription")
+        }
+        HighlightType::Raid => crate::backend::settings::is_builtin_highlight_enabled("raid"),
+        HighlightType::Announcement { .. } => {
+            crate::backend::settings::is_builtin_highlight_enabled("announcement")
+        }
+        HighlightType::BitsBadge => crate::backend::settings::is_builtin_highlight_enabled("bits"),
+        HighlightType::WatchStreak => {
+            crate::backend::settings::is_builtin_highlight_enabled("watchstreak")
+        }
+        _ => true,
+    });
+    if highlight_type.is_none() && crate::backend::settings::is_builtin_highlight_enabled("filter")
+    {
         highlight_type = filter_highlight_match
             .map(|pattern| HighlightType::Phrase { pattern })
             .or_else(|| filter_highlighted.then_some(HighlightType::HighlightedMessage));

@@ -78,6 +78,8 @@ pub struct PrivmsgHighlightSignals<'a> {
     pub returning_chatter: bool,
     /// Elevated or Hype Chat message.
     pub elevated: bool,
+    /// Channel point custom reward redemption attached to this PRIVMSG.
+    pub redeem_reward_id: Option<&'a str>,
     /// Similar to a recent message while similar messages are dimmed.
     pub similar_dim_candidate: bool,
 }
@@ -156,6 +158,99 @@ impl PrivmsgHighlightDecision {
     }
 }
 
+/// Select the highest-priority enabled PRIVMSG highlight according to the user's
+/// configured priority order and per-item enable toggles. Falls back to the
+/// canonical `select_privmsg_highlight` when default priority and toggles apply.
+fn select_configured_privmsg_highlight(
+    input: PrivmsgHighlightInput,
+    redeem: Option<HighlightType>,
+) -> Option<HighlightType> {
+    use super::settings::{
+        HighlightPriorityKind, get_highlight_priority_order, is_builtin_highlight_enabled,
+        is_highlight_priority_modified,
+    };
+
+    let order = get_highlight_priority_order();
+    let use_custom = is_highlight_priority_modified()
+        || order
+            .iter()
+            .any(|kind| !is_builtin_highlight_enabled(kind.key()));
+
+    if !use_custom {
+        return select_privmsg_highlight(input).or(redeem);
+    }
+
+    for kind in order {
+        if !is_builtin_highlight_enabled(kind.key()) {
+            continue;
+        }
+        match kind {
+            HighlightPriorityKind::Mention => {
+                if input.account_name_mention {
+                    return Some(HighlightType::Mention);
+                }
+            }
+            HighlightPriorityKind::CustomRule => {
+                if let Some(highlight) = input.configured_highlight.clone() {
+                    return Some(highlight);
+                }
+            }
+            HighlightPriorityKind::Filter => {
+                if let Some(pattern) = input
+                    .filter_matched_text
+                    .as_deref()
+                    .filter(|pattern| !pattern.trim().is_empty())
+                {
+                    return Some(HighlightType::Phrase {
+                        pattern: pattern.to_string(),
+                    });
+                }
+                if input.filter_highlighted {
+                    return Some(HighlightType::HighlightedMessage);
+                }
+            }
+            HighlightPriorityKind::ReplyThread => {
+                if let Some(username) = input
+                    .reply_thread_username
+                    .as_deref()
+                    .filter(|username| !username.trim().is_empty())
+                {
+                    return Some(HighlightType::ParticipatedReply {
+                        username: username.to_string(),
+                    });
+                }
+            }
+            HighlightPriorityKind::CustomBadge => {
+                if let Some(highlight) = input.configured_badge_highlight.clone() {
+                    return Some(highlight);
+                }
+            }
+            HighlightPriorityKind::Bits => {
+                if input.cheer {
+                    return Some(HighlightType::BitsBadge);
+                }
+            }
+            HighlightPriorityKind::FirstMessage => {
+                if input.first_message {
+                    return Some(HighlightType::FirstMessage);
+                }
+            }
+            HighlightPriorityKind::ReturningChatter => {
+                if input.returning_chatter {
+                    return Some(HighlightType::ReturningChatter);
+                }
+            }
+            HighlightPriorityKind::Redeem => {
+                if let Some(highlight) = redeem.clone() {
+                    return Some(highlight);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 /// Pick the highlight, then the self-message and elevated overrides, then the
 /// sound. `rule_effects` runs only when a custom rule chose the highlight.
 pub fn decide_privmsg_highlight(
@@ -164,24 +259,35 @@ pub fn decide_privmsg_highlight(
     configured_badge_highlight: Option<&MatchedHighlightRule>,
     rule_effects: impl FnOnce() -> Option<HighlightRuleEffects>,
 ) -> PrivmsgHighlightDecision {
-    let highlighted =
-        is_mention_highlight(signals.blacklisted_sender, signals.account_name_mention);
+    let mention_enabled = super::settings::is_builtin_highlight_enabled("mention");
+    let highlighted = mention_enabled
+        && is_mention_highlight(signals.blacklisted_sender, signals.account_name_mention);
+    let redeem = signals
+        .redeem_reward_id
+        .map(|reward_id| HighlightType::ChannelPointRedeem {
+            reward_id: reward_id.to_string(),
+            reward_title: "Channel reward".to_string(),
+            reward_cost: 0,
+        });
     let mut highlight_type = if signals.blacklisted_sender {
         None
     } else {
-        select_privmsg_highlight(PrivmsgHighlightInput {
-            account_name_mention: signals.account_name_mention,
-            configured_highlight: configured_highlight
-                .map(|matched| matched.highlight_type.clone()),
-            configured_badge_highlight: configured_badge_highlight
-                .map(|matched| matched.highlight_type.clone()),
-            reply_thread_username: signals.participated_thread_username.map(str::to_owned),
-            filter_matched_text: signals.filter_matched_text,
-            filter_highlighted: signals.filter_highlighted,
-            cheer: signals.cheer,
-            first_message: signals.first_message,
-            returning_chatter: signals.returning_chatter,
-        })
+        select_configured_privmsg_highlight(
+            PrivmsgHighlightInput {
+                account_name_mention: signals.account_name_mention && mention_enabled,
+                configured_highlight: configured_highlight
+                    .map(|matched| matched.highlight_type.clone()),
+                configured_badge_highlight: configured_badge_highlight
+                    .map(|matched| matched.highlight_type.clone()),
+                reply_thread_username: signals.participated_thread_username.map(str::to_owned),
+                filter_matched_text: signals.filter_matched_text,
+                filter_highlighted: signals.filter_highlighted,
+                cheer: signals.cheer,
+                first_message: signals.first_message,
+                returning_chatter: signals.returning_chatter,
+            },
+            redeem,
+        )
     };
     if highlight_type.is_none()
         && signals.own_sender
@@ -380,19 +486,25 @@ pub fn test_highlight_sample(sample: &HighlightSample) -> HighlightTestOutcome {
         (None, None)
     } else {
         (
-            rules.match_for_targets(
+            rules.match_for_targets_with_context(
                 &content,
                 &sender_login,
                 &badges,
-                &[HighlightRuleTarget::Phrase, HighlightRuleTarget::User],
+                &[
+                    HighlightRuleTarget::Phrase,
+                    HighlightRuleTarget::User,
+                    HighlightRuleTarget::Filter,
+                ],
                 own_sender,
+                Some(&filter_ctx),
             ),
-            rules.match_for_targets(
+            rules.match_for_targets_with_context(
                 &content,
                 &sender_login,
                 &badges,
                 &[HighlightRuleTarget::Badge],
                 own_sender,
+                Some(&filter_ctx),
             ),
         )
     };
@@ -408,21 +520,24 @@ pub fn test_highlight_sample(sample: &HighlightSample) -> HighlightTestOutcome {
             first_message: false,
             returning_chatter: false,
             elevated: false,
+            redeem_reward_id: None,
             similar_dim_candidate: false,
         },
         configured.as_ref(),
         configured_badge.as_ref(),
         || {
-            rules.effects_for_targets(
+            rules.effects_for_targets_with_context(
                 &content,
                 &sender_login,
                 &badges,
                 &[
                     HighlightRuleTarget::Phrase,
                     HighlightRuleTarget::User,
+                    HighlightRuleTarget::Filter,
                     HighlightRuleTarget::Badge,
                 ],
                 own_sender,
+                Some(&filter_ctx),
             )
         },
     );

@@ -758,17 +758,23 @@ fn event_message_flag_overrides(
 fn twitch_event_highlight_type(event: &TwitchEvent) -> Option<HighlightType> {
     match event.event_type {
         TwitchEventType::Subscribe | TwitchEventType::Resubscribe | TwitchEventType::GiftSub => {
-            Some(HighlightType::Subscription)
+            crate::backend::settings::is_builtin_highlight_enabled("subscription")
+                .then_some(HighlightType::Subscription)
         }
-        TwitchEventType::Raid => Some(HighlightType::Raid),
-        TwitchEventType::ChannelPointRedemption => Some(HighlightType::ChannelPointRedeem {
-            reward_id: event.reward_id.clone().unwrap_or_default(),
-            reward_title: event
-                .reward_title
-                .clone()
-                .unwrap_or_else(|| "Channel reward".to_string()),
-            reward_cost: event.reward_cost.unwrap_or_default(),
-        }),
+        TwitchEventType::Raid => crate::backend::settings::is_builtin_highlight_enabled("raid")
+            .then_some(HighlightType::Raid),
+        TwitchEventType::ChannelPointRedemption => {
+            crate::backend::settings::is_builtin_highlight_enabled("redeem").then(|| {
+                HighlightType::ChannelPointRedeem {
+                    reward_id: event.reward_id.clone().unwrap_or_default(),
+                    reward_title: event
+                        .reward_title
+                        .clone()
+                        .unwrap_or_else(|| "Channel reward".to_string()),
+                    reward_cost: event.reward_cost.unwrap_or_default(),
+                }
+            })
+        }
         TwitchEventType::StreamOnline
         | TwitchEventType::StreamOffline
         | TwitchEventType::Ban

@@ -5,11 +5,13 @@ use crate::backend::highlight_decision::{
     HighlightSample, HighlightTestOutcome, HighlightTestSound, test_highlight_sample,
 };
 use crate::backend::settings::{
-    HighlightBlacklistUser, HighlightColorKind, HighlightRule, HighlightRuleTarget,
-    add_highlight_blacklist_user, add_highlight_rule, get_highlight_blacklist_users,
-    get_highlight_colors, get_highlight_rules, remove_highlight_blacklist_user,
-    remove_highlight_rule, set_highlight_color, update_highlight_blacklist_user,
-    update_highlight_rule,
+    HighlightBlacklistUser, HighlightColorKind, HighlightPriorityKind, HighlightRule,
+    HighlightRuleTarget, add_highlight_blacklist_user, add_highlight_rule,
+    builtin_highlight_default_enabled, get_highlight_blacklist_users, get_highlight_colors,
+    get_highlight_priority_order, get_highlight_rules, is_builtin_highlight_enabled,
+    is_highlight_priority_modified, move_highlight_priority, remove_highlight_blacklist_user,
+    remove_highlight_rule, reset_highlight_priority_order, set_builtin_highlight_enabled,
+    set_highlight_color, update_highlight_blacklist_user, update_highlight_rule,
 };
 use crate::components::settings::draft_input::{self, DraftField, DraftInput};
 use crate::components::settings::editor_state::{EditorEditResult, EditorSnapshot, EditorState};
@@ -290,6 +292,7 @@ const HIGHLIGHT_RULE_TARGET: SettingDescriptor = SettingDescriptor {
         "highlight target phrase",
         "highlight target user",
         "highlight target badge",
+        "highlight target filter",
     ],
     control_id: "highlight-rule-target-phrase",
     disclosures: &[HIGHLIGHTS_RULES_DISCLOSURE],
@@ -646,7 +649,14 @@ pub fn render_highlights_section<T: 'static>(
     SettingsPage::new(SettingsSectionId::Highlights)
         .subsection(
             SettingsSubsectionId::HighlightsBehavior,
-            render_highlights_attention(&settings, ui, cx),
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(SettingsMetrics::GROUP_GAP))
+                .child(render_highlights_attention(&settings, ui, cx))
+                .child(render_highlights_priority_group(&settings, cx)),
         )
         .subsection(
             SettingsSubsectionId::HighlightsCustomRules,
@@ -814,6 +824,179 @@ fn render_highlights_attention<T: 'static>(
                             ))
                     },
                 )),
+        ),
+    )
+}
+
+fn priority_kind_color_kind(kind: HighlightPriorityKind) -> Option<HighlightColorKind> {
+    match kind {
+        HighlightPriorityKind::Mention => Some(HighlightColorKind::Mention),
+        HighlightPriorityKind::CustomRule | HighlightPriorityKind::Filter => {
+            Some(HighlightColorKind::Phrase)
+        }
+        HighlightPriorityKind::ReplyThread => Some(HighlightColorKind::Thread),
+        HighlightPriorityKind::CustomBadge => None,
+        HighlightPriorityKind::Bits => Some(HighlightColorKind::Bits),
+        HighlightPriorityKind::FirstMessage | HighlightPriorityKind::ReturningChatter => {
+            Some(HighlightColorKind::FirstMessage)
+        }
+        HighlightPriorityKind::Redeem => Some(HighlightColorKind::Redeem),
+    }
+}
+
+fn render_highlights_priority_group<T: 'static>(
+    settings: &HighlightSettings,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    let order = get_highlight_priority_order();
+    let total = order.len();
+    let order_modified = is_highlight_priority_modified();
+
+    let mut rows = div().w_full().min_w_0().flex().flex_col().gap_1();
+    for (idx, kind) in order.into_iter().enumerate() {
+        let key = kind.key();
+        let enabled = is_builtin_highlight_enabled(key);
+        let default_enabled = builtin_highlight_default_enabled(key);
+        let default_idx = HighlightPriorityKind::DEFAULT_ORDER
+            .iter()
+            .position(|k| *k == kind)
+            .unwrap_or(idx);
+        let color_modified = priority_kind_color_kind(kind).is_some_and(|ck| {
+            !setting_colors_match(
+                settings.color(ck),
+                ck.default_color(),
+                ColorAlphaMode::Highlight {
+                    default_alpha: highlight_default_alpha(ck),
+                },
+            )
+        });
+        let item_modified = enabled != default_enabled || idx != default_idx || color_modified;
+
+        rows = rows.child(
+            div()
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(Radii::sm())
+                .bg(colors::bg_surface())
+                .border_1()
+                .border_color(colors::border())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(22.0))
+                                .text_xs()
+                                .font_family("monospace")
+                                .text_color(colors::text_muted())
+                                .child(format!("#{}", idx + 1)),
+                        )
+                        .child(labelled_toggle(
+                            SharedString::from(format!("highlight-priority-toggle-{key}")),
+                            kind.label(),
+                            enabled,
+                            cx,
+                            move |next, cx| {
+                                set_builtin_highlight_enabled(key, next);
+                                cx.notify();
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .when(item_modified, |el| el.italic())
+                                .text_color(if enabled {
+                                    colors::text_primary()
+                                } else {
+                                    colors::text_muted()
+                                })
+                                .child(kind.label()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when(idx > 0, |btns| {
+                            btns.child(button_keyed(
+                                format!("highlight-priority-up-{key}"),
+                                "↑",
+                                false,
+                                cx,
+                                move |cx| {
+                                    move_highlight_priority(kind, -1);
+                                    cx.notify();
+                                },
+                            ))
+                        })
+                        .when(idx + 1 < total, |btns| {
+                            btns.child(button_keyed(
+                                format!("highlight-priority-down-{key}"),
+                                "↓",
+                                false,
+                                cx,
+                                move |cx| {
+                                    move_highlight_priority(kind, 1);
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                ),
+        );
+    }
+
+    settings_group(
+        "highlights-priority",
+        "Priority & toggles",
+        false,
+        settings_group_contents(
+            "highlights-priority-rows",
+            "Priority & toggles",
+            true,
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(Spacing::SM))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(colors::text_secondary())
+                                .child(
+                                    "Top items win when multiple highlights match. Modified items appear in italics.",
+                                ),
+                        )
+                        .when(order_modified, |header| {
+                            header.child(button_keyed(
+                                "highlight-priority-reset",
+                                "Reset order",
+                                false,
+                                cx,
+                                |cx| {
+                                    reset_highlight_priority_order();
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                )
+                .child(rows),
         ),
     )
 }
@@ -1154,7 +1337,7 @@ fn render_highlights_rules_body<T: 'static>(
                         .text_sm()
                         .text_color(colors::text_secondary())
                         .child(
-                            "Manage phrase, user, and badge highlight rules with optional sound files, alerts, mentions, and custom color overrides.",
+                            "Manage phrase, user, badge, and filter-expression highlight rules with optional sound files, alerts, mentions, and custom color overrides.",
                         ),
                 )
                 .child(render_highlight_rule_editor(
@@ -1250,7 +1433,13 @@ fn highlight_rules_with_editor_draft() -> (Option<Vec<HighlightRule>>, Vec<&'sta
     if pattern.is_empty() {
         return skipped("The rule editor is empty, so only saved rules were tested.");
     }
-    if editor.regex && compile_highlight_regex(pattern, editor.case_sensitive).is_err() {
+    if editor.target == HighlightRuleTarget::Filter {
+        if echo_core::filter_expression::FilterExpression::parse(pattern).is_err() {
+            return skipped(
+                "The filter rule you're editing has an invalid expression, so only saved rules were tested.",
+            );
+        }
+    } else if editor.regex && compile_highlight_regex(pattern, editor.case_sensitive).is_err() {
         return skipped(
             "The rule you're editing has an invalid regex, so only saved rules were tested.",
         );
@@ -1662,6 +1851,7 @@ fn render_highlight_rule_editor<T: 'static>(
                     SelectOption::new("phrase", "Phrase"),
                     SelectOption::new("user", "User"),
                     SelectOption::new("badge", "Badge"),
+                    SelectOption::new("filter", "Filter"),
                 ],
                 highlight_rule_target_value(editor.target),
                 cx,
@@ -1670,6 +1860,7 @@ fn render_highlight_rule_editor<T: 'static>(
                         editor.target = match value.as_str() {
                             "user" => HighlightRuleTarget::User,
                             "badge" => HighlightRuleTarget::Badge,
+                            "filter" => HighlightRuleTarget::Filter,
                             _ => HighlightRuleTarget::Phrase,
                         };
                         editor.status = None;
@@ -1679,6 +1870,14 @@ fn render_highlight_rule_editor<T: 'static>(
                 },
             ),
         ))
+        .when(editor.target == HighlightRuleTarget::Filter, |col| {
+            col.child(
+                div()
+                    .text_xs()
+                    .text_color(colors::text_muted())
+                    .child("Enter a filter expression (e.g. author.sub && message.length > 80)."),
+            )
+        })
         .child(setting_target(
             CUSTOM_HIGHLIGHT_RULES,
             pattern_input.render(cx),
@@ -2055,6 +2254,7 @@ fn highlight_rule_target_value(target: HighlightRuleTarget) -> &'static str {
         HighlightRuleTarget::Phrase => "phrase",
         HighlightRuleTarget::User => "user",
         HighlightRuleTarget::Badge => "badge",
+        HighlightRuleTarget::Filter => "filter",
     }
 }
 
@@ -2104,6 +2304,7 @@ fn highlight_rule_target_label(target: &HighlightRuleTarget) -> &'static str {
         HighlightRuleTarget::Phrase => "Phrase",
         HighlightRuleTarget::User => "User",
         HighlightRuleTarget::Badge => "Badge",
+        HighlightRuleTarget::Filter => "Filter",
     }
 }
 
@@ -2175,13 +2376,16 @@ fn highlight_color_modified_count(settings: &HighlightSettings) -> usize {
     HighlightColorKind::ALL
         .into_iter()
         .filter(|kind| {
-            !setting_colors_match(
+            let color_modified = !setting_colors_match(
                 settings.color(*kind),
                 kind.default_color(),
                 ColorAlphaMode::Highlight {
                     default_alpha: highlight_default_alpha(*kind),
                 },
-            )
+            );
+            let enabled_modified = is_builtin_highlight_enabled(kind.key())
+                != builtin_highlight_default_enabled(kind.key());
+            color_modified || enabled_modified
         })
         .count()
 }
@@ -2197,54 +2401,81 @@ fn render_highlight_row<T: 'static>(
     let default_alpha = highlight_default_alpha(kind);
     let alpha_mode = ColorAlphaMode::Highlight { default_alpha };
     let default_value = kind.default_color();
-    let modified = !setting_colors_match(color_hex, default_value, alpha_mode);
-    let picker_id = format!("highlight-{}", kind.key());
+    let color_modified = !setting_colors_match(color_hex, default_value, alpha_mode);
+    let key = kind.key();
+    let enabled = is_builtin_highlight_enabled(key);
+    let default_enabled = builtin_highlight_default_enabled(key);
+    let enabled_modified = enabled != default_enabled;
+    let modified = color_modified || enabled_modified;
+    let picker_id = format!("highlight-{key}");
     let reset_picker_id = picker_id.clone();
 
-    setting_target(
-        descriptor,
-        color_setting_row(
-            descriptor.id,
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap_2()
+        .child(div().pt(px(10.0)).child(labelled_toggle(
+            SharedString::from(format!("highlight-enable-{key}")),
             descriptor.label,
-            None,
-            &picker_id,
-            Some(color_hex),
-            ColorEditorOptions {
-                alpha_mode,
-                presets: &HIGHLIGHT_COLOR_PRESETS,
-                allow_clear: false,
-                default_value: Some(default_value),
-            },
-            modified,
-            modified.then(|| {
-                setting_reset_with_window(
-                    format!("reset-{}", descriptor.control_id),
-                    descriptor.label,
-                    cx,
-                    move |window, cx| {
-                        set_highlight_color(kind, default_value.to_string());
-                        reset_color_editor_draft(
-                            &reset_picker_id,
-                            Some(default_value),
-                            Some(default_value),
-                            alpha_mode,
-                            window,
-                            cx,
-                        );
-                        cx.notify();
-                    },
-                )
-            }),
-            stacked,
+            enabled,
             cx,
-            move |value, cx| {
-                if let Some(value) = value {
-                    set_highlight_color(kind, value);
-                }
+            move |next, cx| {
+                set_builtin_highlight_enabled(key, next);
                 cx.notify();
             },
-        ),
-    )
+        )))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(modified, |el| el.italic())
+                .child(setting_target(
+                    descriptor,
+                    color_setting_row(
+                        descriptor.id,
+                        descriptor.label,
+                        (!enabled).then_some("Disabled"),
+                        &picker_id,
+                        Some(color_hex),
+                        ColorEditorOptions {
+                            alpha_mode,
+                            presets: &HIGHLIGHT_COLOR_PRESETS,
+                            allow_clear: false,
+                            default_value: Some(default_value),
+                        },
+                        modified,
+                        modified.then(|| {
+                            setting_reset_with_window(
+                                format!("reset-{}", descriptor.control_id),
+                                descriptor.label,
+                                cx,
+                                move |window, cx| {
+                                    set_highlight_color(kind, default_value.to_string());
+                                    set_builtin_highlight_enabled(key, default_enabled);
+                                    reset_color_editor_draft(
+                                        &reset_picker_id,
+                                        Some(default_value),
+                                        Some(default_value),
+                                        alpha_mode,
+                                        window,
+                                        cx,
+                                    );
+                                    cx.notify();
+                                },
+                            )
+                        }),
+                        stacked,
+                        cx,
+                        move |value, cx| {
+                            if let Some(value) = value {
+                                set_highlight_color(kind, value);
+                            }
+                            cx.notify();
+                        },
+                    ),
+                )),
+        )
 }
 
 fn apply_highlight_color_preset(name: &str) {
@@ -2762,7 +2993,15 @@ fn save_highlight_rule_editor(expected_generation: u64) {
         });
         return;
     }
-    if editor.regex
+    if editor.target == HighlightRuleTarget::Filter {
+        if let Err(error) = echo_core::filter_expression::FilterExpression::parse(&pattern) {
+            update_highlight_rule_editor(|editor| {
+                editor.status = Some(format!("Invalid filter expression: {error}"));
+                editor.status_is_error = true;
+            });
+            return;
+        }
+    } else if editor.regex
         && let Err(error) = compile_highlight_regex(&pattern, editor.case_sensitive)
     {
         update_highlight_rule_editor(|editor| {

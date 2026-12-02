@@ -112,7 +112,8 @@ pub(super) async fn process_whisper_message(msg: twitch_irc::message::WhisperMes
         reply: None,
         flags: crate::backend::models::MessageFlags {
             is_action,
-            highlight_type: Some(HighlightType::Whisper),
+            highlight_type: crate::backend::settings::is_builtin_highlight_enabled("whisper")
+                .then_some(HighlightType::Whisper),
             ..Default::default()
         },
         twitch_gifs_tag: None,

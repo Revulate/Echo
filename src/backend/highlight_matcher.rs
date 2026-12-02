@@ -9,6 +9,7 @@ use super::{HighlightRule, HighlightRuleEffects, HighlightRuleTarget, MatchedHig
 #[derive(Default)]
 pub(super) struct CompiledHighlightRules {
     rules: Vec<CompiledHighlightRule>,
+    has_filter_rules: bool,
 }
 
 struct CompiledHighlightRule {
@@ -34,6 +35,7 @@ enum HighlightMatcher {
         case_sensitive: bool,
     },
     BadgeRegex(regex::Regex),
+    Filter(echo_core::filter_expression::FilterExpression),
 }
 
 struct BadgeCandidate {
@@ -61,12 +63,18 @@ fn current() -> arc_swap::Guard<Arc<CompiledHighlightRules>> {
 
 impl CompiledHighlightRules {
     fn from_rules(rules: &[HighlightRule]) -> Self {
-        let rules = rules
+        let rules: Vec<CompiledHighlightRule> = rules
             .iter()
             .filter(|rule| rule.enabled)
             .filter_map(CompiledHighlightRule::from_rule)
             .collect();
-        Self { rules }
+        let has_filter_rules = rules
+            .iter()
+            .any(|rule| rule.target == HighlightRuleTarget::Filter);
+        Self {
+            rules,
+            has_filter_rules,
+        }
     }
 
     pub(super) fn first_match(
@@ -76,10 +84,13 @@ impl CompiledHighlightRules {
         badges: &[String],
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
+        filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
     ) -> Option<MatchedHighlightRule> {
         for target in targets {
             for rule in self.rules.iter().filter(|rule| rule.target == *target) {
-                if let Some(badge) = rule.matches(message, sender_login, badges, is_self_sender) {
+                if let Some(badge) =
+                    rule.matches(message, sender_login, badges, is_self_sender, filter_ctx)
+                {
                     return Some(rule.matched_rule(sender_login, badge));
                 }
             }
@@ -94,12 +105,13 @@ impl CompiledHighlightRules {
         badges: &[String],
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
+        filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
     ) -> Option<HighlightRuleEffects> {
         let mut effects = None;
         for target in targets {
             for rule in self.rules.iter().filter(|rule| rule.target == *target) {
                 if rule
-                    .matches(message, sender_login, badges, is_self_sender)
+                    .matches(message, sender_login, badges, is_self_sender, filter_ctx)
                     .is_none()
                 {
                     continue;
@@ -123,6 +135,11 @@ impl CompiledHighlightRule {
             HighlightRuleTarget::Phrase => compile_phrase(pattern, rule)?,
             HighlightRuleTarget::User => compile_user(pattern, rule)?,
             HighlightRuleTarget::Badge => compile_badge(pattern, rule)?,
+            HighlightRuleTarget::Filter => {
+                echo_core::filter_expression::FilterExpression::parse(pattern)
+                    .ok()
+                    .map(HighlightMatcher::Filter)?
+            }
         };
         Some(Self {
             target: rule.target,
@@ -142,6 +159,7 @@ impl CompiledHighlightRule {
         sender_login: &str,
         badges: &[String],
         is_self_sender: bool,
+        filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
     ) -> Option<Option<String>> {
         match &self.matcher {
             HighlightMatcher::Phrase(regex) => {
@@ -174,6 +192,13 @@ impl CompiledHighlightRule {
                 .find(|badge| regex.is_match(badge))
                 .cloned()
                 .map(Some),
+            HighlightMatcher::Filter(expr) => {
+                let ctx = filter_ctx?;
+                expr.evaluate(ctx)
+                    .ok()
+                    .is_some_and(|eval| eval.matched)
+                    .then_some(None)
+            }
         }
     }
 
@@ -189,6 +214,10 @@ impl CompiledHighlightRule {
             },
             HighlightRuleTarget::Badge => crate::backend::models::HighlightType::CustomBadge {
                 badge: badge.expect("badge matcher always returns a badge"),
+                color: self.color.clone(),
+            },
+            HighlightRuleTarget::Filter => crate::backend::models::HighlightType::CustomPhrase {
+                pattern: format!("filter:{}", self.pattern),
                 color: self.color.clone(),
             },
         };
@@ -302,24 +331,37 @@ pub(super) fn rule_produces_origin(
 ) -> bool {
     use echo_core::highlight_explanation::HighlightRuleKind;
 
-    let target = match origin.kind {
-        HighlightRuleKind::Phrase => HighlightRuleTarget::Phrase,
-        HighlightRuleKind::User => HighlightRuleTarget::User,
-        HighlightRuleKind::Badge => HighlightRuleTarget::Badge,
-    };
-    if rule.target != target {
-        return false;
-    }
     match origin.kind {
-        HighlightRuleKind::Phrase => rule.pattern == origin.value,
-        HighlightRuleKind::User => CompiledHighlightRule::from_rule(rule)
-            .is_some_and(|compiled| compiled.matches("", origin.value, &[], false).is_some()),
+        HighlightRuleKind::Phrase => {
+            if rule.target == HighlightRuleTarget::Filter {
+                origin
+                    .value
+                    .strip_prefix("filter:")
+                    .is_some_and(|expr| expr == rule.pattern)
+            } else {
+                rule.target == HighlightRuleTarget::Phrase && rule.pattern == origin.value
+            }
+        }
+        HighlightRuleKind::User => {
+            rule.target == HighlightRuleTarget::User
+                && CompiledHighlightRule::from_rule(rule).is_some_and(|compiled| {
+                    compiled
+                        .matches("", origin.value, &[], false, None)
+                        .is_some()
+                })
+        }
         HighlightRuleKind::Badge => {
             let badges = [origin.value.to_owned()];
-            CompiledHighlightRule::from_rule(rule)
-                .is_some_and(|compiled| compiled.matches("", "", &badges, false).is_some())
+            rule.target == HighlightRuleTarget::Badge
+                && CompiledHighlightRule::from_rule(rule).is_some_and(|compiled| {
+                    compiled.matches("", "", &badges, false, None).is_some()
+                })
         }
     }
+}
+
+pub(super) fn has_filter_rules() -> bool {
+    current().has_filter_rules
 }
 
 pub(super) fn match_rule_for_targets(
@@ -328,10 +370,18 @@ pub(super) fn match_rule_for_targets(
     badges: &[String],
     targets: &[HighlightRuleTarget],
     current_user: &str,
+    filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
 ) -> Option<MatchedHighlightRule> {
     let is_self_sender =
         !current_user.is_empty() && sender_login.eq_ignore_ascii_case(current_user);
-    current().first_match(message, sender_login, badges, targets, is_self_sender)
+    current().first_match(
+        message,
+        sender_login,
+        badges,
+        targets,
+        is_self_sender,
+        filter_ctx,
+    )
 }
 
 pub(super) fn match_effects_for_targets(
@@ -340,10 +390,18 @@ pub(super) fn match_effects_for_targets(
     badges: &[String],
     targets: &[HighlightRuleTarget],
     current_user: &str,
+    filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
 ) -> Option<HighlightRuleEffects> {
     let is_self_sender =
         !current_user.is_empty() && sender_login.eq_ignore_ascii_case(current_user);
-    current().effects(message, sender_login, badges, targets, is_self_sender)
+    current().effects(
+        message,
+        sender_login,
+        badges,
+        targets,
+        is_self_sender,
+        filter_ctx,
+    )
 }
 
 #[cfg(test)]
@@ -382,6 +440,7 @@ mod tests {
                 &[],
                 &[HighlightRuleTarget::User, HighlightRuleTarget::Phrase],
                 false,
+                None,
             )
             .expect("user rule matches first target");
         assert!(matches!(
@@ -396,6 +455,7 @@ mod tests {
                     &[],
                     &[HighlightRuleTarget::Phrase],
                     false,
+                    None,
                 )
                 .is_none()
         );
@@ -407,6 +467,7 @@ mod tests {
                     &[],
                     &[HighlightRuleTarget::Phrase],
                     false,
+                    None,
                 )
                 .is_some()
         );
@@ -429,6 +490,7 @@ mod tests {
                 &["subscriber/12".to_owned()],
                 &[HighlightRuleTarget::Badge],
                 false,
+                None,
             )
             .expect("badge rule matches");
         assert!(matches!(
@@ -444,6 +506,7 @@ mod tests {
                 &[],
                 &[HighlightRuleTarget::Phrase],
                 false,
+                None,
             )
             .expect("phrase rules match");
         assert!(effects.alert);

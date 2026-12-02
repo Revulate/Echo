@@ -466,7 +466,8 @@ pub fn record_sent(username: &str, user_id: &str, message: &str, timestamp: i64)
         structure_hash,
         reply: None,
         flags: MessageFlags {
-            highlight_type: Some(HighlightType::Whisper),
+            highlight_type: crate::backend::settings::is_builtin_highlight_enabled("whisper")
+                .then_some(HighlightType::Whisper),
             ..MessageFlags::default()
         },
         twitch_gifs_tag: None,
