@@ -9,6 +9,7 @@ pub mod auth;
 pub mod badges;
 pub mod badges_core;
 pub mod blocked_users;
+pub mod bot_commands;
 pub mod bridge;
 pub mod browser_watching;
 pub mod channel_lifecycle;

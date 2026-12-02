@@ -1984,6 +1984,14 @@ pub struct AppSettings {
     pub slash_commands_enabled: bool,
     pub command_autocomplete_enabled: bool,
     pub show_command_descriptions: bool,
+    #[serde(default = "default_true")]
+    pub include_potat_commands: bool,
+    #[serde(default)]
+    pub show_potat_command_aliases: bool,
+    #[serde(default = "default_true")]
+    pub include_supibot_commands: bool,
+    #[serde(default)]
+    pub show_supibot_command_aliases: bool,
 
     pub emote_picker_animation_mode: EmotePickerAnimationMode,
     /// Revision 0 represents settings saved before Always became the default,
@@ -2687,6 +2695,10 @@ impl Default for AppSettings {
             slash_commands_enabled: true,
             command_autocomplete_enabled: true,
             show_command_descriptions: true,
+            include_potat_commands: true,
+            show_potat_command_aliases: false,
+            include_supibot_commands: true,
+            show_supibot_command_aliases: false,
             emote_picker_animation_mode: EmotePickerAnimationMode::Always,
             emote_picker_animation_policy_revision: CURRENT_EMOTE_PICKER_ANIMATION_POLICY_REVISION,
             hide_emote_picker_load_more_warning: false,
@@ -5888,6 +5900,42 @@ pub fn get_show_command_descriptions() -> bool {
 
 pub fn set_show_command_descriptions(enabled: bool) {
     SETTINGS.lock_or_recover().show_command_descriptions = enabled;
+    save_settings();
+}
+
+pub fn get_include_potat_commands() -> bool {
+    SETTINGS.lock_or_recover().include_potat_commands
+}
+
+pub fn set_include_potat_commands(enabled: bool) {
+    SETTINGS.lock_or_recover().include_potat_commands = enabled;
+    save_settings();
+}
+
+pub fn get_show_potat_command_aliases() -> bool {
+    SETTINGS.lock_or_recover().show_potat_command_aliases
+}
+
+pub fn set_show_potat_command_aliases(enabled: bool) {
+    SETTINGS.lock_or_recover().show_potat_command_aliases = enabled;
+    save_settings();
+}
+
+pub fn get_include_supibot_commands() -> bool {
+    SETTINGS.lock_or_recover().include_supibot_commands
+}
+
+pub fn set_include_supibot_commands(enabled: bool) {
+    SETTINGS.lock_or_recover().include_supibot_commands = enabled;
+    save_settings();
+}
+
+pub fn get_show_supibot_command_aliases() -> bool {
+    SETTINGS.lock_or_recover().show_supibot_command_aliases
+}
+
+pub fn set_show_supibot_command_aliases(enabled: bool) {
+    SETTINGS.lock_or_recover().show_supibot_command_aliases = enabled;
     save_settings();
 }
 pub fn get_custom_commands() -> Vec<CustomCommand> {

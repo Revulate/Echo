@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 static COMMAND_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^/([A-Za-z0-9_-]*)$").unwrap());
+    LazyLock::new(|| Regex::new(r"^(?:/|#|\$\$?)([A-Za-z0-9_-]*)$").unwrap());
 static EMOTE_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":(\w*)$").unwrap());
 static MENTION_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@(\w*)$").unwrap());
 static TAB_REPLACE_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\w+)$").unwrap());
@@ -241,7 +241,7 @@ pub fn detect_tab_context(text: &str, cursor_position: usize) -> Option<Completi
             .fragment
             .chars()
             .next()
-            .is_some_and(|ch| matches!(ch, ':' | '/' | '@'))
+            .is_some_and(|ch| matches!(ch, ':' | '/' | '@' | '#' | '$'))
     {
         return None;
     }

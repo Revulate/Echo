@@ -49,11 +49,47 @@ const COMMAND_DESCRIPTIONS: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
+const POTAT_COMMANDS: SettingDescriptor = SettingDescriptor {
+    id: "commands.potat",
+    label: "Potat bot suggestions (#)",
+    aliases: &["potat", "potatbotat", "bot command", "#"],
+    control_id: "commands-potat",
+    disclosures: &[],
+};
+
+const POTAT_COMMAND_ALIASES: SettingDescriptor = SettingDescriptor {
+    id: "commands.potat-aliases",
+    label: "Show Potat command aliases",
+    aliases: &["potat alias"],
+    control_id: "commands-potat-aliases",
+    disclosures: &[],
+};
+
+const SUPIBOT_COMMANDS: SettingDescriptor = SettingDescriptor {
+    id: "commands.supibot",
+    label: "Supibot suggestions ($ / $$)",
+    aliases: &["supibot", "supinic", "bot command", "$"],
+    control_id: "commands-supibot",
+    disclosures: &[],
+};
+
+const SUPIBOT_COMMAND_ALIASES: SettingDescriptor = SettingDescriptor {
+    id: "commands.supibot-aliases",
+    label: "Show Supibot command aliases",
+    aliases: &["supibot alias"],
+    control_id: "commands-supibot-aliases",
+    disclosures: &[],
+};
+
 /// Commands › Slash commands.
 pub const COMMANDS_SLASH_SETTINGS: &[SettingDescriptor] = &[
     ENABLE_SLASH_COMMANDS,
     COMMAND_AUTOCOMPLETE,
     COMMAND_DESCRIPTIONS,
+    POTAT_COMMANDS,
+    POTAT_COMMAND_ALIASES,
+    SUPIBOT_COMMANDS,
+    SUPIBOT_COMMAND_ALIASES,
 ];
 
 const CUSTOM_COMMAND_TRIGGER: SettingDescriptor = SettingDescriptor {
@@ -334,6 +370,42 @@ fn render_slash_commands_settings<T: 'static>(
                     }),
                     stacked,
                 ),
+            ))
+            .child(crate::components::settings::widgets::setting_toggle_row(
+                POTAT_COMMANDS,
+                settings::get_include_potat_commands(),
+                true,
+                "Suggest PotatBotat commands when typing # at the start of a message.",
+                stacked,
+                cx,
+                settings::set_include_potat_commands,
+            ))
+            .child(crate::components::settings::widgets::setting_toggle_row(
+                POTAT_COMMAND_ALIASES,
+                settings::get_show_potat_command_aliases(),
+                false,
+                "Include PotatBotat command aliases in # autocomplete.",
+                stacked,
+                cx,
+                settings::set_show_potat_command_aliases,
+            ))
+            .child(crate::components::settings::widgets::setting_toggle_row(
+                SUPIBOT_COMMANDS,
+                settings::get_include_supibot_commands(),
+                true,
+                "Suggest Supibot commands ($) and user aliases ($$) in active Supibot channels.",
+                stacked,
+                cx,
+                settings::set_include_supibot_commands,
+            ))
+            .child(crate::components::settings::widgets::setting_toggle_row(
+                SUPIBOT_COMMAND_ALIASES,
+                settings::get_show_supibot_command_aliases(),
+                false,
+                "Include built-in Supibot aliases in $ autocomplete.",
+                stacked,
+                cx,
+                settings::set_show_supibot_command_aliases,
             )),
     )
 }

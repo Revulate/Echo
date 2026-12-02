@@ -753,6 +753,91 @@ impl Autocomplete {
 
         let show_descriptions = crate::backend::settings::get_show_command_descriptions();
         let query = &self.state.query;
+        if let Some(potat_query) = query.strip_prefix("potat:") {
+            if !crate::backend::settings::get_include_potat_commands() {
+                return vec![];
+            }
+            crate::backend::bot_commands::ensure_potat_loaded(&self.state.channel);
+            let include_aliases = crate::backend::settings::get_show_potat_command_aliases();
+            let scored: Vec<_> = crate::backend::bot_commands::potat_commands_for_channel(
+                &self.state.channel,
+                include_aliases,
+            )
+            .into_iter()
+            .filter_map(|cmd| {
+                fuzzy_score(potat_query, &cmd.name).map(|score| AutocompleteSuggestion {
+                    text: format!("{}{}", cmd.prefix, cmd.name),
+                    image_url: None,
+                    subtitle: (show_descriptions && !cmd.description.is_empty())
+                        .then_some(cmd.description),
+                    color: None,
+                    provider: None,
+                    emote_type: None,
+                    is_animated: false,
+                    media_identity: None,
+                    score,
+                })
+            })
+            .collect();
+            return rank_command_suggestions(scored, potat_query);
+        }
+        if let Some(alias_query) = query.strip_prefix("supibot-alias:") {
+            if !crate::backend::settings::get_include_supibot_commands() {
+                return vec![];
+            }
+            crate::backend::bot_commands::ensure_supibot_loaded();
+            let scored: Vec<_> = crate::backend::bot_commands::supibot_commands_for_channel(
+                &self.state.channel,
+                true,
+                true,
+            )
+            .into_iter()
+            .filter_map(|cmd| {
+                fuzzy_score(alias_query, &cmd.name).map(|score| AutocompleteSuggestion {
+                    text: format!("$${}", cmd.name),
+                    image_url: None,
+                    subtitle: (show_descriptions && !cmd.description.is_empty())
+                        .then_some(cmd.description),
+                    color: None,
+                    provider: None,
+                    emote_type: None,
+                    is_animated: false,
+                    media_identity: None,
+                    score,
+                })
+            })
+            .collect();
+            return rank_command_suggestions(scored, alias_query);
+        }
+        if let Some(supibot_query) = query.strip_prefix("supibot:") {
+            if !crate::backend::settings::get_include_supibot_commands() {
+                return vec![];
+            }
+            crate::backend::bot_commands::ensure_supibot_loaded();
+            let include_aliases = crate::backend::settings::get_show_supibot_command_aliases();
+            let scored: Vec<_> = crate::backend::bot_commands::supibot_commands_for_channel(
+                &self.state.channel,
+                false,
+                include_aliases,
+            )
+            .into_iter()
+            .filter_map(|cmd| {
+                fuzzy_score(supibot_query, &cmd.name).map(|score| AutocompleteSuggestion {
+                    text: format!("${}", cmd.name),
+                    image_url: None,
+                    subtitle: (show_descriptions && !cmd.description.is_empty())
+                        .then_some(cmd.description),
+                    color: None,
+                    provider: None,
+                    emote_type: None,
+                    is_animated: false,
+                    media_identity: None,
+                    score,
+                })
+            })
+            .collect();
+            return rank_command_suggestions(scored, supibot_query);
+        }
         if let Some((command, option_prefix)) = command_option_query_parts(query) {
             return get_command_option_suggestions(command, option_prefix, show_descriptions);
         }
@@ -1269,6 +1354,45 @@ impl AutocompleteHelper {
                     text,
                     AutocompleteType::Command,
                     query.to_string(),
+                    token.start..token.end,
+                );
+            }
+
+            if token.start == 0
+                && crate::backend::settings::get_include_potat_commands()
+                && let Some(query) = token.fragment.strip_prefix('#')
+                && echo_autocomplete_core::is_command_root_query(query)
+            {
+                return echo_autocomplete_core::completion_context(
+                    text,
+                    AutocompleteType::Command,
+                    format!("potat:{query}"),
+                    token.start..token.end,
+                );
+            }
+
+            if token.start == 0
+                && crate::backend::settings::get_include_supibot_commands()
+                && let Some(query) = token.fragment.strip_prefix("$$")
+                && echo_autocomplete_core::is_command_root_query(query)
+            {
+                return echo_autocomplete_core::completion_context(
+                    text,
+                    AutocompleteType::Command,
+                    format!("supibot-alias:{query}"),
+                    token.start..token.end,
+                );
+            }
+
+            if token.start == 0
+                && crate::backend::settings::get_include_supibot_commands()
+                && let Some(query) = token.fragment.strip_prefix('$')
+                && echo_autocomplete_core::is_command_root_query(query)
+            {
+                return echo_autocomplete_core::completion_context(
+                    text,
+                    AutocompleteType::Command,
+                    format!("supibot:{query}"),
                     token.start..token.end,
                 );
             }
