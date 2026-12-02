@@ -402,7 +402,10 @@ pub fn send_message_from_draft_async(
         if let Err(e) = result {
             crate::log_irc!(error, "Failed to send message to {}: {}", channel, e);
             completion.failed(&e);
-        } else { completion.accepted(unconfirmed_action(&message)); }
+        } else {
+            completion.accepted(unconfirmed_action(&message));
+            crate::backend::chat_color_cycler::on_chat_message_sent();
+        }
     });
 }
 
@@ -474,7 +477,10 @@ pub fn send_message_or_command_from_draft_async(
                 if let Err(e) = result {
                     crate::log_irc!(error, "Failed to send message to {}: {}", channel, e);
                     completion.failed(&e);
-                } else { completion.accepted(unconfirmed_action(&message)); }
+                } else {
+                    completion.accepted(unconfirmed_action(&message));
+                    crate::backend::chat_color_cycler::on_chat_message_sent();
+                }
             }
             crate::backend::commands::CommandResult::Success(status) => {
                 if matches!(slash_command_token(&message).as_deref(), Some("unban" | "untimeout"))

@@ -66,17 +66,35 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
     let color = msg
         .name_color
         .map(|color| format_color_rgb(color.r, color.g, color.b).to_string());
+    let source_badge_names: smallvec::SmallVec<[&str; 4]> = msg
+        .source
+        .tags
+        .0
+        .get("source-badges")
+        .map(|raw| {
+            raw.split(',')
+                .filter_map(|entry| entry.split_once('/').map(|(name, _)| name.trim()))
+                .filter(|name| !name.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let filter_ctx = TestContext {
         content: filter_text.clone(),
         author: msg.sender.login.clone(),
         author_login: msg.sender.login.clone(),
         author_user_id: msg.sender.id.clone(),
         author_color: color.clone(),
-        badges: badge_names_for_filter(msg.badges.iter().map(|badge| badge.name.as_str())),
+        badges: badge_names_for_filter(
+            msg.badges
+                .iter()
+                .map(|badge| badge.name.as_str())
+                .chain(source_badge_names.iter().copied()),
+        ),
         channel_name: msg.channel_login.clone(),
         bits_amount,
         sub_length,
-        is_sub: msg.badges.iter().any(|badge| badge.name == "subscriber"),
+        is_sub: msg.badges.iter().any(|badge| badge.name == "subscriber")
+            || source_badge_names.contains(&"subscriber"),
         is_announcement: matches!(
             highlight_type.as_ref(),
             Some(HighlightType::Announcement { .. })

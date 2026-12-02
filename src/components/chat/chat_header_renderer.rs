@@ -719,6 +719,95 @@ impl ChatHeaderRenderer {
                     .items_center()
                     .gap(px(Spacing::XS))
                     .flex_shrink_0()
+                    .when_some(
+                        (!is_placeholder)
+                            .then(|| backend::eventsub::get_shared_chat_participants(channel))
+                            .filter(|participants| participants.len() > 1),
+                        |actions, participants| {
+                            let current_lower = channel.trim().trim_start_matches('#').to_ascii_lowercase();
+                            let others: Vec<_> = participants
+                                .iter()
+                                .filter(|p| !p.broadcaster_login.eq_ignore_ascii_case(&current_lower))
+                                .collect();
+                            let next_target = others
+                                .first()
+                                .map(|p| p.broadcaster_login.clone())
+                                .unwrap_or_else(|| participants[0].broadcaster_login.clone());
+                            let names_list = participants
+                                .iter()
+                                .map(|p| {
+                                    if p.broadcaster_name.is_empty() {
+                                        p.broadcaster_login.as_str()
+                                    } else {
+                                        p.broadcaster_name.as_str()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let tooltip = format!(
+                                "Shared Chat ({}): {names_list} — click to switch to #{next_target}",
+                                participants.len()
+                            );
+                            let shared_tooltip_source = format!(
+                                "header-shared-chat-{}",
+                                path_key.stable_hash()
+                            );
+                            let app = app.clone();
+                            let path_for_shared = path_key.as_slice().to_vec();
+                            actions.child(
+                                div()
+                                    .id(("shared-chat-btn", path_key.stable_hash()))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1p5()
+                                    .h(px(if compact_one_line { 20.0 } else { 22.0 }))
+                                    .rounded(Radii::sm())
+                                    .border_1()
+                                    .border_color(colors::accent_transparent(0.45))
+                                    .bg(colors::accent_transparent(0.14))
+                                    .hover(|style| {
+                                        style
+                                            .bg(colors::accent_transparent(0.24))
+                                            .border_color(colors::accent())
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors::accent())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |_this, _ev, _window, cx| {
+                                            clear_global_tooltip();
+                                            app.update(cx, |app, app_cx| {
+                                                app.set_channel_for_path(
+                                                    path_for_shared.clone(),
+                                                    next_target.clone(),
+                                                    app_cx,
+                                                );
+                                            });
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .on_hover(move |hovered, window, _app| {
+                                        if *hovered {
+                                            show_text_tooltip(
+                                                window.window_handle(),
+                                                shared_tooltip_source.clone(),
+                                                tooltip.clone(),
+                                                window.mouse_position(),
+                                            );
+                                        } else {
+                                            clear_global_tooltip_if_source_in_window(
+                                                window.window_handle(),
+                                                &shared_tooltip_source,
+                                            );
+                                        }
+                                    })
+                                    .child(format!("Shared {}", participants.len())),
+                            )
+                        },
+                    )
                     .when_some(pinned, |actions, pinned| {
                         let tooltip = pinned.tooltip();
                         let bubble_open = !pinned.dismissed;

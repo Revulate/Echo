@@ -13,6 +13,7 @@ pub mod bot_commands;
 pub mod bridge;
 pub mod browser_watching;
 pub mod channel_lifecycle;
+pub mod chat_color_cycler;
 pub mod chat_replay;
 pub mod chatterino_import;
 pub mod chatters_core;

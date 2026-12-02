@@ -2060,6 +2060,16 @@ pub struct AppSettings {
     /// Show inferred Twitch client-origin badges (`client-nonce`) beside messages
     #[serde(default)]
     pub show_client_detection_icons: bool,
+    /// Show stream online/offline, title/category update, and shared chat notices in chat.
+    #[serde(default = "default_true")]
+    pub show_channel_update_messages: bool,
+    /// Cycle Twitch username color via official Helix API after sending a message.
+    #[serde(default)]
+    pub chat_color_cycle_enabled: bool,
+    #[serde(default)]
+    pub chat_color_cycle_mode: crate::backend::chat_color_cycler::ChatColorCycleMode,
+    #[serde(default)]
+    pub chat_color_cycle_palette: Vec<String>,
 
     /// Alternate the background of every other chat message (zebra striping)
     pub alternate_message_backgrounds: bool,
@@ -2741,6 +2751,11 @@ impl Default for AppSettings {
             similarity: super::similarity::SimilaritySettings::default(),
             show_join_part_messages: false,
             show_client_detection_icons: false,
+            show_channel_update_messages: true,
+            chat_color_cycle_enabled: false,
+            chat_color_cycle_mode:
+                crate::backend::chat_color_cycler::ChatColorCycleMode::Sequential,
+            chat_color_cycle_palette: Vec::new(),
             alternate_message_backgrounds: false,
             show_message_timestamps: true,
             message_timestamp_pattern: Some(TimestampPattern::default()),
@@ -6092,6 +6107,42 @@ pub fn get_show_client_detection_icons() -> bool {
 pub fn set_show_client_detection_icons(enabled: bool) {
     SETTINGS.lock_or_recover().show_client_detection_icons = enabled;
     bump_layout_settings_version();
+    save_settings();
+}
+
+pub fn get_show_channel_update_messages() -> bool {
+    SETTINGS.lock_or_recover().show_channel_update_messages
+}
+
+pub fn set_show_channel_update_messages(enabled: bool) {
+    SETTINGS.lock_or_recover().show_channel_update_messages = enabled;
+    save_settings();
+}
+
+pub fn get_chat_color_cycle_enabled() -> bool {
+    SETTINGS.lock_or_recover().chat_color_cycle_enabled
+}
+
+pub fn set_chat_color_cycle_enabled(enabled: bool) {
+    SETTINGS.lock_or_recover().chat_color_cycle_enabled = enabled;
+    save_settings();
+}
+
+pub fn get_chat_color_cycle_mode() -> crate::backend::chat_color_cycler::ChatColorCycleMode {
+    SETTINGS.lock_or_recover().chat_color_cycle_mode
+}
+
+pub fn set_chat_color_cycle_mode(mode: crate::backend::chat_color_cycler::ChatColorCycleMode) {
+    SETTINGS.lock_or_recover().chat_color_cycle_mode = mode;
+    save_settings();
+}
+
+pub fn get_chat_color_cycle_palette() -> Vec<String> {
+    SETTINGS.lock_or_recover().chat_color_cycle_palette.clone()
+}
+
+pub fn set_chat_color_cycle_palette(palette: Vec<String>) {
+    SETTINGS.lock_or_recover().chat_color_cycle_palette = palette;
     save_settings();
 }
 

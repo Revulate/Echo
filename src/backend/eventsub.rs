@@ -122,7 +122,69 @@ const PUBLIC_EVENTSUB_SPECS: &[SubscriptionSpec] = &[
         scopes: &[],
         relation: SubscriptionRelation::Any,
     },
+    SubscriptionSpec {
+        sub_type: "channel.update",
+        version: "2",
+        condition: SubscriptionCondition::Broadcaster,
+        scopes: &[],
+        relation: SubscriptionRelation::Any,
+    },
+    SubscriptionSpec {
+        sub_type: "channel.shared_chat.begin",
+        version: "1",
+        condition: SubscriptionCondition::Broadcaster,
+        scopes: &[],
+        relation: SubscriptionRelation::Any,
+    },
+    SubscriptionSpec {
+        sub_type: "channel.shared_chat.update",
+        version: "1",
+        condition: SubscriptionCondition::Broadcaster,
+        scopes: &[],
+        relation: SubscriptionRelation::Any,
+    },
+    SubscriptionSpec {
+        sub_type: "channel.shared_chat.end",
+        version: "1",
+        condition: SubscriptionCondition::Broadcaster,
+        scopes: &[],
+        relation: SubscriptionRelation::Any,
+    },
 ];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedChatParticipant {
+    pub broadcaster_id: String,
+    pub broadcaster_login: String,
+    pub broadcaster_name: String,
+}
+
+static SHARED_CHAT_SESSIONS: LazyLock<dashmap::DashMap<String, Vec<SharedChatParticipant>>> =
+    LazyLock::new(dashmap::DashMap::new);
+
+pub fn get_shared_chat_participants(channel_login: &str) -> Vec<SharedChatParticipant> {
+    let key = echo_core::channel_identity::normalize_channel_key(
+        channel_login.trim().trim_start_matches('#'),
+    );
+    SHARED_CHAT_SESSIONS
+        .get(&key)
+        .map(|entry| entry.value().clone())
+        .unwrap_or_default()
+}
+
+fn update_shared_chat_participants(channel_login: &str, participants: Vec<SharedChatParticipant>) {
+    let key = echo_core::channel_identity::normalize_channel_key(
+        channel_login.trim().trim_start_matches('#'),
+    );
+    if key.is_empty() {
+        return;
+    }
+    if participants.is_empty() {
+        SHARED_CHAT_SESSIONS.remove(&key);
+    } else {
+        SHARED_CHAT_SESSIONS.insert(key, participants);
+    }
+}
 
 const BROADCASTER_EVENTSUB_SPECS: &[SubscriptionSpec] = &[
     SubscriptionSpec {
@@ -1208,8 +1270,134 @@ impl EventSubClient {
         Ok(())
     }
 
+    /// Handle channel.update and channel.shared_chat.* EventSub notifications.
+    fn handle_channel_status_notification(&self, payload: &NotificationPayload) -> bool {
+        let sub_type = payload.subscription.sub_type.as_str();
+        let channel = payload
+            .event
+            .get("broadcaster_user_login")
+            .and_then(|v| v.as_str())
+            .map(echo_core::channel_identity::normalize_channel_key)
+            .unwrap_or_default();
+        if channel.is_empty() || !subscription_is_desired(&channel, None) {
+            return matches!(
+                sub_type,
+                "channel.update"
+                    | "channel.shared_chat.begin"
+                    | "channel.shared_chat.update"
+                    | "channel.shared_chat.end"
+            );
+        }
+
+        match sub_type {
+            "channel.update" => {
+                let title = payload
+                    .event
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                let category = payload
+                    .event
+                    .get("category_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if crate::backend::settings::get_show_channel_update_messages()
+                    && (!title.is_empty() || !category.is_empty())
+                {
+                    let notice = match (!title.is_empty(), !category.is_empty()) {
+                        (true, true) => {
+                            format!("Stream updated: {title} — Category: {category}")
+                        }
+                        (true, false) => format!("Stream title updated: {title}"),
+                        (false, true) => format!("Stream category updated: {category}"),
+                        (false, false) => unreachable!(),
+                    };
+                    crate::backend::irc::add_system_message(
+                        &channel,
+                        &notice,
+                        crate::backend::models::SystemMessageType::Info,
+                    );
+                }
+                true
+            }
+            "channel.shared_chat.begin" | "channel.shared_chat.update" => {
+                let participants: Vec<SharedChatParticipant> = payload
+                    .event
+                    .get("participants")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                let login = item
+                                    .get("broadcaster_user_login")
+                                    .and_then(|v| v.as_str())?
+                                    .trim()
+                                    .to_ascii_lowercase();
+                                if login.is_empty() {
+                                    return None;
+                                }
+                                let id = item
+                                    .get("broadcaster_user_id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let name = item
+                                    .get("broadcaster_user_name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(login.as_str())
+                                    .to_string();
+                                Some(SharedChatParticipant {
+                                    broadcaster_id: id,
+                                    broadcaster_login: login,
+                                    broadcaster_name: name,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let names: Vec<&str> = participants
+                    .iter()
+                    .map(|p| p.broadcaster_name.as_str())
+                    .collect();
+                let has_names = !names.is_empty();
+                let notice = if sub_type == "channel.shared_chat.begin" {
+                    format!("Shared chat started with: {}", names.join(", "))
+                } else {
+                    format!("Shared chat updated: {}", names.join(", "))
+                };
+                update_shared_chat_participants(&channel, participants);
+                if crate::backend::settings::get_show_channel_update_messages() && has_names {
+                    crate::backend::irc::add_system_message(
+                        &channel,
+                        &notice,
+                        crate::backend::models::SystemMessageType::Info,
+                    );
+                }
+                true
+            }
+            "channel.shared_chat.end" => {
+                update_shared_chat_participants(&channel, Vec::new());
+                if crate::backend::settings::get_show_channel_update_messages() {
+                    crate::backend::irc::add_system_message(
+                        &channel,
+                        "Shared chat session has ended.",
+                        crate::backend::models::SystemMessageType::Info,
+                    );
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Handle notification event
     async fn handle_notification(&self, payload: &NotificationPayload) -> Result<(), String> {
+        if self.handle_channel_status_notification(payload) {
+            return Ok(());
+        }
+
         let Some(event) =
             notification::parse_notification(&payload.subscription.sub_type, &payload.event)
         else {
@@ -1273,6 +1461,18 @@ impl EventSubClient {
                 event.channel,
                 live
             );
+            if crate::backend::settings::get_show_channel_update_messages() {
+                let notice = if live {
+                    format!("#{} is now live!", event.channel)
+                } else {
+                    format!("#{} has gone offline.", event.channel)
+                };
+                crate::backend::irc::add_system_message(
+                    &event.channel,
+                    &notice,
+                    crate::backend::models::SystemMessageType::Info,
+                );
+            }
 
             let channel = event.channel.clone();
             crate::backend::bridge::get_runtime().spawn(async move {

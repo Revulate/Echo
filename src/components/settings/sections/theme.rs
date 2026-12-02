@@ -244,6 +244,33 @@ const CLIENT_DETECTION_ICONS: SettingDescriptor = SettingDescriptor {
     disclosures: &["chat-more-reading"],
 };
 
+const CHANNEL_UPDATE_MESSAGES: SettingDescriptor = SettingDescriptor {
+    id: "appearance.channel-update-messages",
+    label: "Show stream and shared chat notices",
+    aliases: &[
+        "channel update",
+        "title change",
+        "category change",
+        "shared chat",
+        "live notice",
+    ],
+    control_id: "channel-update-messages",
+    disclosures: &["chat-more-reading"],
+};
+
+const CHAT_COLOR_CYCLER: SettingDescriptor = SettingDescriptor {
+    id: "appearance.chat-color-cycler",
+    label: "Cycle chat username color after sending",
+    aliases: &[
+        "color cycle",
+        "rainbow color",
+        "username color",
+        "helix color",
+    ],
+    control_id: "chat-color-cycler",
+    disclosures: &["chat-more-reading"],
+};
+
 const ALTERNATE_MESSAGE_BACKGROUNDS: SettingDescriptor = SettingDescriptor {
     id: "appearance.alternate-message-backgrounds",
     label: "Alternate message backgrounds",
@@ -261,6 +288,8 @@ pub const APPEARANCE_CHAT_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     PACED_CHAT_REVEAL,
     JOIN_PART_MESSAGES,
     CLIENT_DETECTION_ICONS,
+    CHANNEL_UPDATE_MESSAGES,
+    CHAT_COLOR_CYCLER,
     ALTERNATE_MESSAGE_BACKGROUNDS,
 ];
 
@@ -273,6 +302,8 @@ pub const CHAT_MORE_MESSAGE_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     ALTERNATE_MESSAGE_BACKGROUNDS,
     JOIN_PART_MESSAGES,
     CLIENT_DETECTION_ICONS,
+    CHANNEL_UPDATE_MESSAGES,
+    CHAT_COLOR_CYCLER,
 ];
 
 /// Appearance › Motion.
@@ -1707,6 +1738,10 @@ pub fn chat_message_display_modified_count() -> usize {
             settings::get_show_client_detection_icons() != defaults.show_client_detection_icons,
         )
         + usize::from(
+            settings::get_show_channel_update_messages() != defaults.show_channel_update_messages,
+        )
+        + usize::from(settings::get_chat_color_cycle_enabled() != defaults.chat_color_cycle_enabled)
+        + usize::from(
             settings::get_alternate_message_backgrounds() != defaults.alternate_message_backgrounds,
         )
 }
@@ -1715,7 +1750,10 @@ pub fn render_chat_message_display_options<T: 'static>(
     stacked: bool,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
+    use crate::backend::chat_color_cycler::ChatColorCycleMode;
     let defaults = settings_defaults();
+    let color_cycle_enabled = settings::get_chat_color_cycle_enabled();
+    let color_cycle_mode = settings::get_chat_color_cycle_mode();
     div()
         .w_full()
         .min_w_0()
@@ -1766,6 +1804,78 @@ pub fn render_chat_message_display_options<T: 'static>(
             stacked,
             cx,
         ))
+        .child(chat_presentation_toggle(
+            CHANNEL_UPDATE_MESSAGES,
+            "Show live/offline, title/category updates, and shared chat session notices in chat.",
+            settings::get_show_channel_update_messages(),
+            defaults.show_channel_update_messages,
+            settings::set_show_channel_update_messages,
+            stacked,
+            cx,
+        ))
+        .child(chat_presentation_toggle(
+            CHAT_COLOR_CYCLER,
+            "Automatically rotate your Twitch chat username color after sending a message (official Helix API, rate-limited).",
+            color_cycle_enabled,
+            defaults.chat_color_cycle_enabled,
+            settings::set_chat_color_cycle_enabled,
+            stacked,
+            cx,
+        ))
+        .when(color_cycle_enabled, |el| {
+            let modes = [
+                (ChatColorCycleMode::Sequential, "Sequential"),
+                (ChatColorCycleMode::Random, "Random"),
+                (ChatColorCycleMode::Rainbow, "Rainbow"),
+            ];
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .pb_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(colors::text_secondary())
+                            .child("Color cycle mode:"),
+                    )
+                    .children(modes.into_iter().enumerate().map(|(idx, (mode, label))| {
+                        let active = color_cycle_mode == mode;
+                        div()
+                            .id(("chat-color-cycle-mode", idx))
+                            .cursor_pointer()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(Radii::sm())
+                            .border_1()
+                            .border_color(if active {
+                                colors::accent()
+                            } else {
+                                colors::border_subtle()
+                            })
+                            .bg(if active {
+                                colors::accent().opacity(0.16)
+                            } else {
+                                colors::bg_surface()
+                            })
+                            .text_xs()
+                            .text_color(if active {
+                                colors::text_primary()
+                            } else {
+                                colors::text_muted()
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |_this, _ev, _window, cx| {
+                                    settings::set_chat_color_cycle_mode(mode);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(label)
+                    })),
+            )
+        })
 }
 
 /// Appearance › Motion.

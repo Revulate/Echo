@@ -349,10 +349,30 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         .iter()
         .map(|badge| format_badge(&badge.name, &badge.version))
         .collect();
+    let source_badge_pairs: smallvec::SmallVec<[(&str, &str); 4]> =
+        privmsg_tag(&msg, "source-badges")
+            .map(|raw| {
+                raw.split(',')
+                    .filter_map(|entry| {
+                        let (name, version) = entry.split_once('/')?;
+                        let name = name.trim();
+                        let version = version.trim();
+                        (!name.is_empty()).then_some((name, version))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
     let badge_keys_for_highlights: Vec<String> = if highlight_blacklisted_sender {
         Vec::new()
     } else {
-        badges.iter().map(|badge| badge.to_string()).collect()
+        let mut keys: Vec<String> = badges.iter().map(|badge| badge.to_string()).collect();
+        for &(name, version) in &source_badge_pairs {
+            let formatted = format_badge(name, version).to_string();
+            if !keys.contains(&formatted) {
+                keys.push(formatted);
+            }
+        }
+        keys
     };
     let reward_id = privmsg_tag_owned(&msg, "custom-reward-id").unwrap_or_default();
     let is_reward_message = !reward_id.is_empty();
@@ -401,12 +421,20 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             author_login: sender_login.clone(),
             author_user_id: msg.sender.id.clone(),
             author_color: color.as_ref().map(|c| c.to_string()),
-            badges: badge_names_for_filter(msg.badges.iter().map(|b| b.name.as_str())),
+            badges: badge_names_for_filter(
+                msg.badges
+                    .iter()
+                    .map(|b| b.name.as_str())
+                    .chain(source_badge_pairs.iter().map(|&(name, _)| name)),
+            ),
             channel_name: msg.channel_login.clone(),
             bits_amount,
             reward_id: reward_id.clone(),
             sub_length,
-            is_sub: msg.badges.iter().any(|b| b.name == "subscriber"),
+            is_sub: msg.badges.iter().any(|b| b.name == "subscriber")
+                || source_badge_pairs
+                    .iter()
+                    .any(|&(name, _)| name == "subscriber"),
             is_first_msg,
             is_returning_chatter,
             is_action,
