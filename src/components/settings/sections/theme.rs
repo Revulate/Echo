@@ -236,6 +236,14 @@ const JOIN_PART_MESSAGES: SettingDescriptor = SettingDescriptor {
     disclosures: &["chat-more-reading"],
 };
 
+const CLIENT_DETECTION_ICONS: SettingDescriptor = SettingDescriptor {
+    id: "appearance.client-detection-icons",
+    label: "Show client-origin badges",
+    aliases: &["client", "nonce", "web", "mobile", "android", "ios"],
+    control_id: "client-detection-icons",
+    disclosures: &["chat-more-reading"],
+};
+
 const ALTERNATE_MESSAGE_BACKGROUNDS: SettingDescriptor = SettingDescriptor {
     id: "appearance.alternate-message-backgrounds",
     label: "Alternate message backgrounds",
@@ -252,6 +260,7 @@ pub const APPEARANCE_CHAT_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     SMOOTH_SCROLL,
     PACED_CHAT_REVEAL,
     JOIN_PART_MESSAGES,
+    CLIENT_DETECTION_ICONS,
     ALTERNATE_MESSAGE_BACKGROUNDS,
 ];
 
@@ -263,6 +272,7 @@ pub const CHAT_MORE_MESSAGE_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     PACED_CHAT_REVEAL,
     ALTERNATE_MESSAGE_BACKGROUNDS,
     JOIN_PART_MESSAGES,
+    CLIENT_DETECTION_ICONS,
 ];
 
 /// Appearance › Motion.
@@ -1694,6 +1704,9 @@ pub fn chat_message_display_modified_count() -> usize {
         + usize::from(settings::get_paced_chat_reveal() != defaults.paced_chat_reveal)
         + usize::from(settings::get_show_join_part_messages() != defaults.show_join_part_messages)
         + usize::from(
+            settings::get_show_client_detection_icons() != defaults.show_client_detection_icons,
+        )
+        + usize::from(
             settings::get_alternate_message_backgrounds() != defaults.alternate_message_backgrounds,
         )
 }
@@ -1741,6 +1754,15 @@ pub fn render_chat_message_display_options<T: 'static>(
             settings::get_show_join_part_messages(),
             defaults.show_join_part_messages,
             settings::set_show_join_part_messages,
+            stacked,
+            cx,
+        ))
+        .child(chat_presentation_toggle(
+            CLIENT_DETECTION_ICONS,
+            "Show inferred Web/Mobile/Android/iOS badges from Twitch client nonces.",
+            settings::get_show_client_detection_icons(),
+            defaults.show_client_detection_icons,
+            settings::set_show_client_detection_icons,
             stacked,
             cx,
         ))

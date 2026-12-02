@@ -30,6 +30,9 @@ pub trait SearchMessage {
     fn has_badge(&self, badge: &str) -> bool;
     fn has_subtier(&self, tier: &str) -> bool;
     fn has_type(&self, value: &str) -> bool;
+    fn client_origin(&self) -> Option<&str> {
+        None
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +60,7 @@ enum FilterKind {
     Regex(Regex),
     Badge,
     SubTier,
+    Client,
 }
 
 #[derive(Debug, Clone)]
@@ -216,6 +220,7 @@ fn parse_filter_token(
         }
         "badge" | "badges" => FilterKind::Badge,
         "subtier" | "tier" => FilterKind::SubTier,
+        "client" => FilterKind::Client,
         _ => return Ok(None),
     };
 
@@ -316,6 +321,15 @@ fn filter_matches<M: SearchMessage + ?Sized>(filter: &QueryFilter, msg: &M) -> b
         FilterKind::Regex(regex) => regex_matches_message(regex, msg),
         FilterKind::Badge => any_value_matches(&filter.values, |value| msg.has_badge(value)),
         FilterKind::SubTier => any_value_matches(&filter.values, |value| msg.has_subtier(value)),
+        FilterKind::Client => {
+            let origin = msg.client_origin().unwrap_or("unknown");
+            any_value_matches(&filter.values, |value| {
+                equals_ignore_ascii_case(origin, value)
+                    || (equals_ignore_ascii_case(value, "mobile")
+                        && (equals_ignore_ascii_case(origin, "android")
+                            || equals_ignore_ascii_case(origin, "ios")))
+            })
+        }
     }
 }
 
@@ -592,5 +606,55 @@ mod tests {
         let query = compile_search_query_with_case("mixedcase", true, true).unwrap();
 
         assert!(!query.matches(&msg));
+    }
+
+    #[test]
+    fn client_origin_detection_and_search_filter() {
+        use crate::message::{ChatMessage, ClientOrigin};
+
+        assert_eq!(ClientOrigin::detect_from_nonce(None), ClientOrigin::Unknown);
+        assert_eq!(
+            ClientOrigin::detect_from_nonce(Some("0123456789abcdef0123456789abcdef")),
+            ClientOrigin::Web
+        );
+        assert_eq!(
+            ClientOrigin::detect_from_nonce(Some("550e8400-e29b-41d4-a716-446655440000")),
+            ClientOrigin::Android
+        );
+        assert_eq!(
+            ClientOrigin::detect_from_nonce(Some("550E8400-E29B-41D4-A716-446655440000")),
+            ClientOrigin::Ios
+        );
+        assert_eq!(
+            ClientOrigin::detect_from_nonce(Some("abc12345")),
+            ClientOrigin::Mobile
+        );
+        assert_eq!(
+            ClientOrigin::detect_from_nonce(Some("abc1234567890")),
+            ClientOrigin::Mobile
+        );
+        assert_eq!(
+            ClientOrigin::detect_from_nonce(Some("weird_nonce!")),
+            ClientOrigin::Abnormal
+        );
+
+        let mut msg = ChatMessage::default();
+        msg.content = "hello".into();
+        msg.flags.client_origin = ClientOrigin::Android;
+        assert!(
+            compile_search_query("client:android", false)
+                .unwrap()
+                .matches(&msg)
+        );
+        assert!(
+            compile_search_query("client:mobile", false)
+                .unwrap()
+                .matches(&msg)
+        );
+        assert!(
+            !compile_search_query("client:web", false)
+                .unwrap()
+                .matches(&msg)
+        );
     }
 }

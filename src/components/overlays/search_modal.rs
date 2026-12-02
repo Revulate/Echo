@@ -87,6 +87,8 @@ pub struct SearchModal {
     /// `(results revision, page)` the cached rows were built from.
     page_rows_key: Option<(u64, usize)>,
     results_revision: u64,
+    /// Whether the quick filter chip panel is expanded in the modal.
+    filters_panel_open: bool,
 }
 
 impl SearchModal {
@@ -104,6 +106,7 @@ impl SearchModal {
             page_rows: Vec::new(),
             page_rows_key: None,
             results_revision: 0,
+            filters_panel_open: false,
         }
     }
 
@@ -312,6 +315,8 @@ impl SearchModal {
         };
 
         let mut all_results: Vec<ChatMessage> = Vec::new();
+        let mut seen_ids: std::collections::HashSet<std::sync::Arc<str>> =
+            std::collections::HashSet::new();
 
         let channels_to_search: Vec<String> = match &self.state.channel_filter {
             Some(ch) => vec![ch.clone()],
@@ -322,6 +327,9 @@ impl SearchModal {
             let messages = backend::get_messages(&channel, 2000);
 
             for msg in messages {
+                if !msg.id.is_empty() && !seen_ids.insert(msg.id.clone()) {
+                    continue;
+                }
                 let searchable = backend::search::ResolvedSearchMessage::new(&msg);
                 if compiled_query.matches(&searchable) {
                     all_results.push(msg);
@@ -352,6 +360,47 @@ impl SearchModal {
         if self.is_docked_open() {
             self.jump_to_selected_result();
         }
+    }
+
+    fn toggle_query_filter_token(
+        &mut self,
+        token: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = self.query_input.clone() else {
+            return;
+        };
+        let current = input.read(cx).value().to_string();
+        let is_prefix_only = token.ends_with(':');
+        let next_query = if !is_prefix_only {
+            let parts: Vec<&str> = current.split_whitespace().collect();
+            if parts.iter().any(|part| part.eq_ignore_ascii_case(token)) {
+                parts
+                    .into_iter()
+                    .filter(|part| !part.eq_ignore_ascii_case(token))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else if current.trim().is_empty() {
+                token.to_string()
+            } else {
+                format!("{} {}", current.trim_end(), token)
+            }
+        } else if current.trim().is_empty() {
+            token.to_string()
+        } else {
+            format!("{} {}", current.trim_end(), token)
+        };
+
+        input.update(cx, |input, cx| {
+            input.set_value(next_query.clone(), window, cx);
+        });
+        let focus = input.read(cx).focus_handle().clone();
+        window.focus(&focus, cx);
+        if !is_prefix_only {
+            self.execute_search(cx);
+        }
+        cx.notify();
     }
 
     pub fn clear_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -804,9 +853,16 @@ impl Render for SearchModal {
         let error = self.state.error.clone();
         let modal_fit =
             crate::utils::fit_overlay_to_viewport(window.viewport_size(), 700.0, 600.0, 12.0);
+        let current_query = self
+            .query_input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_else(|| self.state.query.clone());
         let filters = Self::render_filters(
             use_regex,
             case_sensitive,
+            self.filters_panel_open,
+            &current_query,
             self.state.channel_filter.as_deref(),
             &self.channels,
             cx,
@@ -1055,130 +1111,255 @@ impl SearchModal {
     fn render_filters(
         use_regex: bool,
         case_sensitive: bool,
+        filters_panel_open: bool,
+        current_query: &str,
         channel_filter: Option<&str>,
         channels: &[String],
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        const QUICK_FILTERS: &[(&str, &str)] = &[
+            ("has:link", "Links"),
+            ("has:emote", "Emotes"),
+            ("has:mention", "Mentions"),
+            ("has:reply", "Replies"),
+            ("is:highlight", "Highlights"),
+            ("is:sub", "Subs"),
+            ("is:first-msg", "First msg"),
+            ("is:deleted", "Deleted"),
+            ("badge:moderator", "Mods"),
+            ("badge:vip", "VIPs"),
+            ("client:web", "Web"),
+            ("client:mobile", "Mobile"),
+            ("client:android", "Android"),
+            ("client:ios", "iOS"),
+            ("from:", "from:"),
+            ("in:", "in:"),
+        ];
+        let active_tokens: Vec<String> = current_query
+            .split_whitespace()
+            .map(|token| token.to_ascii_lowercase())
+            .collect();
+
         div()
             .w_full()
-            .px_4()
-            .py_2()
-            .flex()
-            .items_center()
-            .gap_4()
             .border_b_1()
             .border_color(colors::border())
+            .flex()
+            .flex_col()
             .child(
                 div()
+                    .w_full()
+                    .px_4()
+                    .py_2()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_4()
                     .child(
                         div()
-                            .id("regex-toggle")
-                            .role(Role::Switch)
-                            .aria_label("Use regular expression")
-                            .aria_toggled(if use_regex {
-                                Toggled::True
-                            } else {
-                                Toggled::False
-                            })
-                            .w(px(36.0))
-                            .h(px(20.0))
-                            .rounded(Radii::xl())
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("regex-toggle")
+                                    .role(Role::Switch)
+                                    .aria_label("Use regular expression")
+                                    .aria_toggled(if use_regex {
+                                        Toggled::True
+                                    } else {
+                                        Toggled::False
+                                    })
+                                    .w(px(36.0))
+                                    .h(px(20.0))
+                                    .rounded(Radii::xl())
+                                    .cursor_pointer()
+                                    .bg(if use_regex {
+                                        colors::accent()
+                                    } else {
+                                        colors::bg_surface()
+                                    })
+                                    .border_1()
+                                    .border_color(colors::border())
+                                    .hover(|s| s.border_color(colors::accent()))
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .w(px(16.0))
+                                            .h(px(16.0))
+                                            .rounded(Radii::lg())
+                                            .bg(colors::text_primary())
+                                            .ml(if use_regex { px(18.0) } else { px(2.0) }),
+                                    )
+                                    .on_activate(cx.listener(|this, _, _window, cx| {
+                                        this.set_use_regex(!this.state.use_regex);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(colors::text_secondary())
+                                    .child("Regex"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("case-sensitive-toggle")
+                                    .role(Role::Switch)
+                                    .aria_label("Match case")
+                                    .aria_toggled(if case_sensitive {
+                                        Toggled::True
+                                    } else {
+                                        Toggled::False
+                                    })
+                                    .w(px(36.0))
+                                    .h(px(20.0))
+                                    .rounded(Radii::xl())
+                                    .cursor_pointer()
+                                    .bg(if case_sensitive {
+                                        colors::accent()
+                                    } else {
+                                        colors::bg_surface()
+                                    })
+                                    .border_1()
+                                    .border_color(colors::border())
+                                    .hover(|s| s.border_color(colors::accent()))
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .w(px(16.0))
+                                            .h(px(16.0))
+                                            .rounded(Radii::lg())
+                                            .bg(colors::text_primary())
+                                            .ml(if case_sensitive { px(18.0) } else { px(2.0) }),
+                                    )
+                                    .on_activate(cx.listener(|this, _, _window, cx| {
+                                        this.set_case_sensitive(!this.state.case_sensitive);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(colors::text_secondary())
+                                    .child("Case"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("search-filters-panel-toggle")
+                            .role(Role::Button)
+                            .aria_label("Toggle search filters panel")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(Radii::sm())
                             .cursor_pointer()
-                            .bg(if use_regex {
+                            .border_1()
+                            .border_color(if filters_panel_open {
                                 colors::accent()
+                            } else {
+                                colors::border()
+                            })
+                            .bg(if filters_panel_open {
+                                colors::accent().opacity(0.18)
                             } else {
                                 colors::bg_surface()
                             })
-                            .border_1()
-                            .border_color(colors::border())
                             .hover(|s| s.border_color(colors::accent()))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if filters_panel_open {
+                                colors::text_primary()
+                            } else {
+                                colors::text_secondary()
+                            })
+                            .on_activate(cx.listener(|this, _, _window, cx| {
+                                this.filters_panel_open = !this.filters_panel_open;
+                                cx.notify();
+                            }))
+                            .child(if filters_panel_open {
+                                "Filters ▴"
+                            } else {
+                                "Filters ▾"
+                            }),
+                    )
+                    .child(
+                        div()
                             .flex()
                             .items_center()
+                            .gap_2()
                             .child(
                                 div()
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .rounded(Radii::lg())
-                                    .bg(colors::text_primary())
-                                    .ml(if use_regex { px(18.0) } else { px(2.0) }),
+                                    .text_sm()
+                                    .text_color(colors::text_secondary())
+                                    .child("Channel:"),
                             )
-                            .on_activate(cx.listener(|this, _, _window, cx| {
-                                this.set_use_regex(!this.state.use_regex);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(colors::text_secondary())
-                            .child("Regex"),
+                            .child(Self::render_channel_dropdown(channel_filter, channels, cx)),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("case-sensitive-toggle")
-                            .role(Role::Switch)
-                            .aria_label("Match case")
-                            .aria_toggled(if case_sensitive {
-                                Toggled::True
-                            } else {
-                                Toggled::False
-                            })
-                            .w(px(36.0))
-                            .h(px(20.0))
-                            .rounded(Radii::xl())
-                            .cursor_pointer()
-                            .bg(if case_sensitive {
-                                colors::accent()
-                            } else {
-                                colors::bg_surface()
-                            })
-                            .border_1()
-                            .border_color(colors::border())
-                            .hover(|s| s.border_color(colors::accent()))
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .rounded(Radii::lg())
-                                    .bg(colors::text_primary())
-                                    .ml(if case_sensitive { px(18.0) } else { px(2.0) }),
-                            )
-                            .on_activate(cx.listener(|this, _, _window, cx| {
-                                this.set_case_sensitive(!this.state.case_sensitive);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(colors::text_secondary())
-                            .child("Case"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(colors::text_secondary())
-                            .child("Channel:"),
-                    )
-                    .child(Self::render_channel_dropdown(channel_filter, channels, cx)),
-            )
+            .when(filters_panel_open, |container| {
+                container.child(
+                    div()
+                        .id("search-filters-panel")
+                        .w_full()
+                        .px_4()
+                        .pb_2p5()
+                        .pt_1()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .children(
+                            QUICK_FILTERS
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, (token, label))| {
+                                    let is_active = !token.ends_with(':')
+                                        && active_tokens.iter().any(|part| part == token);
+                                    let token_owned = (*token).to_string();
+                                    div()
+                                        .id(("search-filter-chip", idx))
+                                        .role(Role::Button)
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(Radii::full())
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            colors::accent()
+                                        } else {
+                                            colors::border()
+                                        })
+                                        .bg(if is_active {
+                                            colors::accent().opacity(0.22)
+                                        } else {
+                                            colors::bg_surface()
+                                        })
+                                        .hover(|s| s.border_color(colors::accent()))
+                                        .text_xs()
+                                        .text_color(if is_active {
+                                            colors::text_primary()
+                                        } else {
+                                            colors::text_secondary()
+                                        })
+                                        .on_activate(cx.listener(move |this, _, window, cx| {
+                                            this.toggle_query_filter_token(
+                                                &token_owned,
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(*label)
+                                }),
+                        ),
+                )
+            })
     }
 
     fn render_channel_dropdown(

@@ -158,6 +158,100 @@ pub enum DeletedPresentation {
     Collapsed,
 }
 
+/// Client platform inferred from Twitch's `client-nonce` IRC tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientOrigin {
+    #[default]
+    Unknown,
+    Web,
+    Android,
+    Ios,
+    Mobile,
+    Abnormal,
+}
+
+impl ClientOrigin {
+    /// Detect client origin using Twitch's `client-nonce` conventions:
+    /// - 8..=13 lowercase ASCII alphanumeric chars -> `Mobile` (new mobile client)
+    /// - 32 lowercase hex chars -> `Web`
+    /// - 36-char UUIDv4 lowercase -> `Android`
+    /// - 36-char UUIDv4 uppercase -> `Ios`
+    /// - non-empty but unmatched -> `Abnormal`
+    /// - missing or empty -> `Unknown`
+    pub fn detect_from_nonce(nonce: Option<&str>) -> Self {
+        let Some(nonce) = nonce.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Self::Unknown;
+        };
+        let bytes = nonce.as_bytes();
+        if (8..=13).contains(&bytes.len()) {
+            if bytes
+                .iter()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+            {
+                return Self::Mobile;
+            }
+            return Self::Abnormal;
+        }
+        if bytes.len() == 32 {
+            if bytes
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+            {
+                return Self::Web;
+            }
+            return Self::Abnormal;
+        }
+        if bytes.len() == 36
+            && bytes[8] == b'-'
+            && bytes[13] == b'-'
+            && bytes[18] == b'-'
+            && bytes[23] == b'-'
+            && bytes[14] == b'4'
+        {
+            let variant_lower = matches!(bytes[19], b'8' | b'9' | b'a' | b'b');
+            let variant_upper = matches!(bytes[19], b'8' | b'9' | b'A' | b'B');
+            let is_lower = variant_lower
+                && bytes.iter().enumerate().all(|(i, b)| {
+                    matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_digit() || (b'a'..=b'f').contains(b)
+                });
+            if is_lower {
+                return Self::Android;
+            }
+            let is_upper = variant_upper
+                && bytes.iter().enumerate().all(|(i, b)| {
+                    matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_digit() || (b'A'..=b'F').contains(b)
+                });
+            if is_upper {
+                return Self::Ios;
+            }
+        }
+        Self::Abnormal
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Web => "web",
+            Self::Android => "android",
+            Self::Ios => "ios",
+            Self::Mobile => "mobile",
+            Self::Abnormal => "abnormal",
+        }
+    }
+
+    pub fn badge_label(self) -> Option<&'static str> {
+        match self {
+            Self::Web => Some("WEB"),
+            Self::Android => Some("AND"),
+            Self::Ios => Some("iOS"),
+            Self::Mobile => Some("MOB"),
+            Self::Abnormal => Some("!"),
+            Self::Unknown => None,
+        }
+    }
+}
+
 /// Flags for message rendering behavior
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct MessageFlags {
@@ -203,6 +297,8 @@ pub struct MessageFlags {
     /// so pruning the buffer front does not flip the parity of every visible
     /// row.
     pub is_alternate_row: bool,
+    /// Client platform inferred from the `client-nonce` IRC tag.
+    pub client_origin: ClientOrigin,
 }
 
 /// Complete chat message with all parsed data

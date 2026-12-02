@@ -86,6 +86,10 @@ impl SearchMessage for ChatMessage {
             .any(|stored| badge_key_matches(stored.as_ref(), badge))
     }
 
+    fn client_origin(&self) -> Option<&str> {
+        Some(self.flags.client_origin.as_str())
+    }
+
     fn has_subtier(&self, tier: &str) -> bool {
         self.badges.iter().any(|stored| {
             let name = badge_key_name(stored.as_ref());

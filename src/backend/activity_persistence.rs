@@ -1069,6 +1069,7 @@ impl StoredFlags {
             is_monitored: self.is_monitored,
             is_similar: self.is_similar,
             is_alternate_row: self.is_alternate_row,
+            ..Default::default()
         }
     }
 }

@@ -157,4 +157,8 @@ impl SearchMessage for ResolvedSearchMessage<'_> {
     fn has_type(&self, value: &str) -> bool {
         self.message.has_type(value)
     }
+
+    fn client_origin(&self) -> Option<&str> {
+        self.message.client_origin()
+    }
 }

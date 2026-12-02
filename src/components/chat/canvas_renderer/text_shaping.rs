@@ -579,6 +579,19 @@ pub fn build_message_layout(
         if is_returning_chatter {
             builder.add_inline_box("👋", colors::info(), px(2.0), px(1.0));
         }
+        if settings::get_show_client_detection_icons()
+            && let Some(label) = msg.flags.client_origin.badge_label()
+        {
+            let badge_color = match msg.flags.client_origin {
+                echo_core::message::ClientOrigin::Web => colors::warning(),
+                echo_core::message::ClientOrigin::Android
+                | echo_core::message::ClientOrigin::Mobile => colors::success(),
+                echo_core::message::ClientOrigin::Ios => colors::accent(),
+                echo_core::message::ClientOrigin::Abnormal => colors::error(),
+                echo_core::message::ClientOrigin::Unknown => colors::text_muted(),
+            };
+            builder.add_inline_box(label, badge_color, px(3.0), px(1.0));
+        }
 
         let mut has_visible_badges = false;
         for badge_key in msg.badges.iter() {

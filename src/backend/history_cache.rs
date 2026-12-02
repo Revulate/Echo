@@ -295,6 +295,7 @@ impl StoredMessage {
                 is_monitored: false,
                 is_similar: false,
                 is_alternate_row: false,
+                ..Default::default()
             },
             twitch_gifs_tag: self.twitch_gifs_tag.map(Arc::from),
             twitch_emotes_tag: self.twitch_emotes_tag.map(|t| Arc::from(t.as_str())),

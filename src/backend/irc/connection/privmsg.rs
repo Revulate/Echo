@@ -311,6 +311,8 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     let color: Option<Arc<str>> = msg.name_color.map(|c| format_color_rgb(c.r, c.g, c.b));
 
     let is_first_msg = privmsg_tag(&msg, "first-msg") == Some("1");
+    let client_origin =
+        echo_core::message::ClientOrigin::detect_from_nonce(privmsg_tag(&msg, "client-nonce"));
     let is_returning_chatter = privmsg_tag(&msg, "returning-chatter") == Some("1");
     let is_elevated_message = privmsg_tag(&msg, "elevated-msg")
         .or_else(|| privmsg_tag(&msg, "elevated-message"))
@@ -540,6 +542,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             is_elevated_message,
             is_hype_chat,
             is_similar: is_similar_dim,
+            client_origin,
             ..Default::default()
         },
         twitch_gifs_tag,
