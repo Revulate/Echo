@@ -69,15 +69,27 @@ async fn resolve_placeholders(template: &str, channel: &str, args: &str) -> Stri
 }
 
 async fn resolve_placeholder(key: &str, channel: &str, args: &[&str]) -> Option<String> {
+    let (key, alt_text) = split_placeholder_key(key);
+
     if let Some(index) = key.strip_suffix('+').and_then(parse_one_based_index) {
-        return Some(args.get(index..).unwrap_or_default().join(" "));
+        let joined = args.get(index..).unwrap_or_default().join(" ");
+        return Some(if joined.is_empty() {
+            alt_text.to_string()
+        } else {
+            joined
+        });
     }
 
     if let Some(index) = parse_one_based_index(key) {
-        return Some(args.get(index).copied().unwrap_or_default().to_string());
+        return Some(
+            args.get(index)
+                .copied()
+                .filter(|value| !value.is_empty())
+                .unwrap_or(alt_text)
+                .to_string(),
+        );
     }
 
-    let (key, alt_text) = split_placeholder_key(key);
     match key {
         "channel.name" => Some(channel.trim_start_matches('#').to_string()),
         "channel" => Some(channel.trim_start_matches('#').to_string()),

@@ -39,7 +39,16 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use unicode_segmentation::UnicodeSegmentation;
+
+const SEND_PULSE_DURATION: Duration = Duration::from_millis(260);
+
+#[derive(Clone, Debug)]
+struct InputHistorySearch {
+    channel: String,
+    query: String,
+    match_skip: usize,
+    original_draft: String,
+}
 
 enum ClipboardPaste {
     Text(String),
@@ -435,6 +444,13 @@ pub struct ChatInputRenderer {
     eligibility_waker_generation: u64,
     eligibility_waker_task: Option<Task<()>>,
     eligibility_visibility_subscription: Option<Subscription>,
+    /// Splits currently reading a clipboard image for upload so rapid or
+    /// repeated paste events cannot submit duplicates.
+    image_paste_in_flight: HashSet<SplitId>,
+    /// Brief full-composer send pulse deadline after a successful send.
+    send_pulse_until: HashMap<SplitId, Instant>,
+    /// Active incremental input-history search (isearch) per split.
+    isearch_states: HashMap<SplitId, InputHistorySearch>,
 }
 
 impl ChatInputRenderer {
@@ -482,6 +498,9 @@ impl ChatInputRenderer {
             eligibility_waker_generation: 0,
             eligibility_waker_task: None,
             eligibility_visibility_subscription: None,
+            image_paste_in_flight: HashSet::new(),
+            send_pulse_until: HashMap::new(),
+            isearch_states: HashMap::new(),
         }
     }
 
@@ -511,6 +530,12 @@ impl ChatInputRenderer {
         self.composer_layouts
             .retain(|split_id, _| valid_ids.contains(split_id));
         self.ime_marked_ranges
+            .retain(|split_id, _| valid_ids.contains(split_id));
+        self.image_paste_in_flight
+            .retain(|split_id| valid_ids.contains(split_id));
+        self.send_pulse_until
+            .retain(|split_id, _| valid_ids.contains(split_id));
+        self.isearch_states
             .retain(|split_id, _| valid_ids.contains(split_id));
         self.ime_targets
             .retain(|split_id, _| valid_ids.contains(split_id));
@@ -608,11 +633,133 @@ impl ChatInputRenderer {
             return false;
         }
         let current = origin.account == backend::ui_actions::composer_account();
+        let succeeded = current && notice.is_none();
         let matched = state.finish(origin.submission_id, current.then_some(notice).flatten());
         if matched {
+            if succeeded && !backend::settings::get_reduce_decorative_motion() {
+                self.trigger_send_pulse(origin.split_id, cx);
+            }
             cx.notify();
         }
         matched && current
+    }
+
+    fn trigger_send_pulse(&mut self, split_id: SplitId, cx: &mut Context<Self>) {
+        let deadline = Instant::now() + SEND_PULSE_DURATION;
+        self.send_pulse_until.insert(split_id, deadline);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEND_PULSE_DURATION).await;
+            let _ = this.update(cx, |this, cx| {
+                let expired = this
+                    .send_pulse_until
+                    .get(&split_id)
+                    .is_some_and(|until| *until <= Instant::now());
+                if expired {
+                    this.send_pulse_until.remove(&split_id);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn seed_inline_tab_completion(
+        &mut self,
+        split_id: SplitId,
+        session: Option<InlineTabCompletionSession>,
+    ) {
+        if let Some(session) = session {
+            self.inline_tab_completion.insert(split_id, session);
+        } else {
+            self.inline_tab_completion.remove(&split_id);
+        }
+    }
+
+    pub(crate) fn start_or_step_isearch(
+        &mut self,
+        split_id: SplitId,
+        channel: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self.isearch_states.get_mut(&split_id)
+            && state.channel.eq_ignore_ascii_case(channel)
+        {
+            state.match_skip = state.match_skip.saturating_add(1);
+            self.apply_isearch_match(split_id);
+            cx.notify();
+            return;
+        }
+        let original_draft = self.input_manager.text_for_split(split_id).to_string();
+        self.isearch_states.insert(
+            split_id,
+            InputHistorySearch {
+                channel: channel.to_string(),
+                query: String::new(),
+                match_skip: 0,
+                original_draft,
+            },
+        );
+        self.apply_isearch_match(split_id);
+        cx.notify();
+    }
+
+    fn find_isearch_match(&self, state: &InputHistorySearch) -> Option<(String, usize, usize)> {
+        let history = self
+            .input_manager
+            .input_history
+            .get(&state.channel)
+            .filter(|entries| !entries.is_empty())?;
+        let query_lower = state.query.to_lowercase();
+        let matches: Vec<&String> = history
+            .iter()
+            .rev()
+            .filter(|entry| query_lower.is_empty() || entry.to_lowercase().contains(&query_lower))
+            .collect();
+        if matches.is_empty() {
+            return None;
+        }
+        let index = state.match_skip % matches.len();
+        Some((matches[index].clone(), index + 1, matches.len()))
+    }
+
+    fn apply_isearch_match(&mut self, split_id: SplitId) {
+        let Some(state) = self.isearch_states.get(&split_id).cloned() else {
+            return;
+        };
+        if let Some((plain_text, _, _)) = self.find_isearch_match(&state) {
+            let len = plain_text.len();
+            self.input_manager.set_draft_text(split_id, plain_text);
+            self.input_manager.set_cursor_for_split(split_id, len);
+            self.reset_composer_affinity(split_id);
+        }
+    }
+
+    fn cancel_isearch(&mut self, split_id: SplitId, restore_original: bool) -> bool {
+        let Some(state) = self.isearch_states.remove(&split_id) else {
+            return false;
+        };
+        if restore_original {
+            let len = state.original_draft.len();
+            self.input_manager
+                .set_draft_text(split_id, state.original_draft);
+            self.input_manager.set_cursor_for_split(split_id, len);
+            self.reset_composer_affinity(split_id);
+        }
+        true
+    }
+
+    fn isearch_status_text(&self, split_id: SplitId) -> Option<String> {
+        let state = self.isearch_states.get(&split_id)?;
+        match self.find_isearch_match(state) {
+            Some((_, idx, total)) => Some(format!(
+                "History search ({idx}/{total}): '{}' — Enter accept, Esc cancel",
+                state.query
+            )),
+            None => Some(format!(
+                "History search (no match): '{}' — Esc cancel",
+                state.query
+            )),
+        }
     }
 
     pub(crate) fn offer_multiline_paste(
@@ -2028,7 +2175,13 @@ impl ChatInputRenderer {
                     |batch| format!("{text} ({}/{})", batch.submitted, batch.total),
                 )
             });
-        let show_context_row = send_feedback.is_some()
+        let isearch_text = self.isearch_status_text(split_id);
+        let send_pulse_active = self
+            .send_pulse_until
+            .get(&split_id)
+            .is_some_and(|until| *until > Instant::now());
+        let show_context_row = isearch_text.is_some()
+            || send_feedback.is_some()
             || send_blocked
             || eligibility_text.is_some()
             || is_unified_input
@@ -2036,6 +2189,8 @@ impl ChatInputRenderer {
 
         let context_text = if !show_context_row {
             String::new()
+        } else if let Some(isearch) = isearch_text {
+            isearch
         } else if let Some(eligibility) = eligibility_text.as_ref() {
             eligibility.clone()
         } else if let Some(feedback) = send_feedback {
@@ -2195,9 +2350,15 @@ impl ChatInputRenderer {
             .flex_shrink_0()
             .w_full()
             .overflow_hidden()
-            .bg(colors::bg_elevated())
+            .bg(if send_pulse_active {
+                colors::bg_elevated().blend(colors::accent().opacity(0.16))
+            } else {
+                colors::bg_elevated()
+            })
             .border_t_1()
-            .border_color(if is_focused {
+            .border_color(if send_pulse_active {
+                colors::accent()
+            } else if is_focused {
                 colors::accent()
             } else {
                 colors::border_subtle()
@@ -2832,6 +2993,54 @@ impl ChatInputRenderer {
             return;
         }
 
+        if this.isearch_states.contains_key(&split_id) {
+            let key = event.keystroke.key.as_str();
+            let has_shortcut =
+                event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+            if key == "escape" {
+                this.cancel_isearch(split_id, true);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if matches!(key, "enter" | "tab" | "right" | "left") {
+                this.cancel_isearch(split_id, false);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if key == "backspace" {
+                if let Some(state) = this.isearch_states.get_mut(&split_id) {
+                    state.query.pop();
+                    state.match_skip = 0;
+                }
+                this.apply_isearch_match(split_id);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if has_shortcut && key.eq_ignore_ascii_case("r") {
+                this.start_or_step_isearch(split_id, channel, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if !has_shortcut
+                && !event.keystroke.modifiers.alt
+                && let Some(key_char) = event.keystroke.key_char.as_deref()
+                && !key_char.is_empty()
+                && !key_char.chars().any(char::is_control)
+            {
+                if let Some(state) = this.isearch_states.get_mut(&split_id) {
+                    state.query.push_str(key_char);
+                    state.match_skip = 0;
+                }
+                this.apply_isearch_match(split_id);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+
         // A pending multiline-paste prompt owns Escape unless IME text is marked.
         if event.keystroke.key == "escape"
             && (this.ime_marked_ranges.contains_key(&split_id)
@@ -2931,6 +3140,9 @@ impl ChatInputRenderer {
         let paste_shortcut = event.keystroke.key.eq_ignore_ascii_case("v") && shortcut_modifier;
         if paste_shortcut {
             cx.stop_propagation();
+            if event.is_held {
+                return;
+            }
             let uploader_config = backend::settings::get_image_uploader_config();
             let pasted = match Self::read_clipboard_paste(cx) {
                 Some(ClipboardPaste::Text(text)) => text,
@@ -2964,6 +3176,9 @@ impl ChatInputRenderer {
             };
             let prefer_image = pasted.is_empty() || event.keystroke.modifiers.shift;
             if prefer_image && uploader_config.enabled && uploader_config.paste_upload_enabled {
+                if !this.image_paste_in_flight.insert(split_id) {
+                    return;
+                }
                 #[cfg(target_os = "linux")]
                 let read_image = {
                     let image = Self::clipboard_image(cx);
@@ -2975,33 +3190,39 @@ impl ChatInputRenderer {
                 let app = app.clone();
                 let channel = channel.clone();
                 let path = path.clone();
-                cx.spawn(async move |this, cx| match read_image.await {
-                    Ok(Some((width, height, rgba))) => {
-                        let source_bytes = rgba.len() as u64;
-                        app.update(cx, |app_instance, cx| {
-                            app_instance.confirm_or_upload_pasted_image(
-                                channel.to_string(),
-                                split_id,
-                                crate::app::PastedImage {
-                                    width,
-                                    height,
-                                    rgba,
-                                    source_bytes,
-                                },
-                                cx,
-                            );
-                        });
-                    }
-                    result => {
-                        if let Err(err) = result {
-                            tracing::debug!("Clipboard image upload paste skipped: {err}");
-                        }
-                        if !pasted.is_empty() {
-                            let _ = this.update(cx, |this, cx| {
-                                this.insert_pasted_text(
-                                    split_id, &pasted, &app, &channel, &path, cx,
+                cx.spawn(async move |this, cx| {
+                    let image_result = read_image.await;
+                    let _ = this.update(cx, |this, _| {
+                        this.image_paste_in_flight.remove(&split_id);
+                    });
+                    match image_result {
+                        Ok(Some((width, height, rgba))) => {
+                            let source_bytes = rgba.len() as u64;
+                            app.update(cx, |app_instance, cx| {
+                                app_instance.confirm_or_upload_pasted_image(
+                                    channel.to_string(),
+                                    split_id,
+                                    crate::app::PastedImage {
+                                        width,
+                                        height,
+                                        rgba,
+                                        source_bytes,
+                                    },
+                                    cx,
                                 );
                             });
+                        }
+                        result => {
+                            if let Err(err) = result {
+                                tracing::debug!("Clipboard image upload paste skipped: {err}");
+                            }
+                            if !pasted.is_empty() {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.insert_pasted_text(
+                                        split_id, &pasted, &app, &channel, &path, cx,
+                                    );
+                                });
+                            }
                         }
                     }
                 })
@@ -3307,8 +3528,19 @@ impl ChatInputRenderer {
                 && this.input_manager.history_up(&channel, split_id).is_some();
             if recalled {
                 this.reset_composer_affinity(split_id);
-            }
-            if moved == Some(true) || recalled {
+                let app = app.clone();
+                cx.defer(move |cx| {
+                    app.update(cx, |app_instance, cx| {
+                        app_instance.overlay_manager.update(cx, |om, cx| {
+                            om.autocomplete.update(cx, |ac, cx| {
+                                ac.state.close();
+                                cx.notify();
+                            });
+                        });
+                    });
+                });
+                cx.notify();
+            } else if moved == Some(true) {
                 Self::defer_autocomplete_refresh(
                     app,
                     &channel,
@@ -3347,8 +3579,19 @@ impl ChatInputRenderer {
                     .is_some();
             if recalled {
                 this.reset_composer_affinity(split_id);
-            }
-            if moved == Some(true) || recalled {
+                let app = app.clone();
+                cx.defer(move |cx| {
+                    app.update(cx, |app_instance, cx| {
+                        app_instance.overlay_manager.update(cx, |om, cx| {
+                            om.autocomplete.update(cx, |ac, cx| {
+                                ac.state.close();
+                                cx.notify();
+                            });
+                        });
+                    });
+                });
+                cx.notify();
+            } else if moved == Some(true) {
                 Self::defer_autocomplete_refresh(
                     app,
                     &channel,
@@ -3364,7 +3607,7 @@ impl ChatInputRenderer {
     /// The clipboard image a paste would upload. On Linux it must be read
     /// through GPUI on the UI thread (see `utils::clipboard`).
     #[cfg(target_os = "linux")]
-    fn clipboard_image(cx: &App) -> Option<Image> {
+    pub(crate) fn clipboard_image(cx: &App) -> Option<Image> {
         cx.read_from_clipboard()?
             .entries()
             .iter()
@@ -3376,7 +3619,7 @@ impl ChatInputRenderer {
 
     /// Decode a GPUI clipboard image into the RGBA rows arboard yields.
     #[cfg(target_os = "linux")]
-    fn decode_clipboard_image(
+    pub(crate) fn decode_clipboard_image(
         image: Option<Image>,
     ) -> Result<Option<(usize, usize, Vec<u8>)>, String> {
         let Some(image) = image else {
@@ -3390,7 +3633,8 @@ impl ChatInputRenderer {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn read_clipboard_image_for_upload() -> Result<Option<(usize, usize, Vec<u8>)>, String> {
+    pub(crate) fn read_clipboard_image_for_upload()
+    -> Result<Option<(usize, usize, Vec<u8>)>, String> {
         let mut clipboard =
             arboard::Clipboard::new().map_err(|e| format!("Failed to open clipboard: {e}"))?;
         match clipboard.get_image() {
@@ -3748,7 +3992,7 @@ impl ChatInputRenderer {
         }
 
         let line_count = Self::composer_line_count(input_text, available_width, &font, window);
-        let grapheme_count = input_text.graphemes(true).count();
+        let grapheme_count = input_text.chars().count();
         match self.composer_metrics_cache.entry(split_id) {
             std::collections::hash_map::Entry::Occupied(mut occupied) => {
                 let entry = occupied.get_mut();

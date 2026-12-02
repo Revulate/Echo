@@ -979,6 +979,15 @@ pub fn dispatch_hotkey_action(
         HotkeyAction::FocusSplitDown => {
             app.focus_adjacent_split(AddSplitDirection::Bottom, cx);
         }
+        HotkeyAction::SelectOlderReplyTarget => {
+            app.select_reply_target_in_active_split(true, cx);
+        }
+        HotkeyAction::SelectNewerReplyTarget => {
+            app.select_reply_target_in_active_split(false, cx);
+        }
+        HotkeyAction::SearchInputHistory => {
+            app.start_input_history_search(cx);
+        }
         HotkeyAction::SearchPreviousResult => {
             app.overlay_manager
                 .read(cx)

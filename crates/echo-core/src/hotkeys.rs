@@ -82,6 +82,9 @@ pub enum HotkeyAction {
     FocusSplitRight,
     FocusSplitUp,
     FocusSplitDown,
+    SelectOlderReplyTarget,
+    SelectNewerReplyTarget,
+    SearchInputHistory,
     // Search
     SearchPreviousResult,
     SearchNextResult,
@@ -284,6 +287,9 @@ pub const ALL_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::FocusSplitRight,
     HotkeyAction::FocusSplitUp,
     HotkeyAction::FocusSplitDown,
+    HotkeyAction::SelectOlderReplyTarget,
+    HotkeyAction::SelectNewerReplyTarget,
+    HotkeyAction::SearchInputHistory,
     HotkeyAction::SearchPreviousResult,
     HotkeyAction::SearchNextResult,
     HotkeyAction::SearchOpenSelectedResult,
@@ -378,6 +384,9 @@ pub const CHAT_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::FocusSplitRight,
     HotkeyAction::FocusSplitUp,
     HotkeyAction::FocusSplitDown,
+    HotkeyAction::SelectOlderReplyTarget,
+    HotkeyAction::SelectNewerReplyTarget,
+    HotkeyAction::SearchInputHistory,
 ];
 
 pub const SEARCH_ACTIONS: &[HotkeyAction] = &[
@@ -482,6 +491,9 @@ impl HotkeyAction {
             FocusSplitRight => "Focus split right",
             FocusSplitUp => "Focus split up",
             FocusSplitDown => "Focus split down",
+            SelectOlderReplyTarget => "Select older reply target",
+            SelectNewerReplyTarget => "Select newer reply target",
+            SearchInputHistory => "Search input history",
             SearchPreviousResult => "Previous search result",
             SearchNextResult => "Next search result",
             SearchOpenSelectedResult => "Open search result",
@@ -543,6 +555,9 @@ impl HotkeyAction {
             | FocusSplitRight
             | FocusSplitUp
             | FocusSplitDown
+            | SelectOlderReplyTarget
+            | SelectNewerReplyTarget
+            | SearchInputHistory
             | ReloadEmotes
             | ToggleModMode
             | OpenDebugPopup
@@ -642,6 +657,9 @@ impl HotkeyAction {
             FocusSplitRight => "Move focus to the nearest split on the right.",
             FocusSplitUp => "Move focus to the nearest split above.",
             FocusSplitDown => "Move focus to the nearest split below.",
+            SelectOlderReplyTarget => "Select the next older message in chat as the reply target.",
+            SelectNewerReplyTarget => "Select a newer message in chat as the reply target.",
+            SearchInputHistory => "Search previous sent messages in the active split.",
             SearchPreviousResult => "Move search selection to the previous result.",
             SearchNextResult => "Move search selection to the next result.",
             SearchOpenSelectedResult => "Open the selected search result or run the search.",
@@ -738,6 +756,9 @@ impl HotkeyAction {
             FocusSplitRight => "focusSplitRight",
             FocusSplitUp => "focusSplitUp",
             FocusSplitDown => "focusSplitDown",
+            SelectOlderReplyTarget => "selectOlderReplyTarget",
+            SelectNewerReplyTarget => "selectNewerReplyTarget",
+            SearchInputHistory => "searchInputHistory",
             SearchPreviousResult => "searchPreviousResult",
             SearchNextResult => "searchNextResult",
             SearchOpenSelectedResult => "searchOpenSelectedResult",
@@ -958,6 +979,9 @@ pub fn default_hotkeys() -> HashMap<String, HotkeyBinding> {
         (FocusSplitRight, "right", ALT),
         (FocusSplitUp, "up", ALT),
         (FocusSplitDown, "down", ALT),
+        (SelectOlderReplyTarget, "up", CTRL),
+        (SelectNewerReplyTarget, "down", CTRL),
+        (SearchInputHistory, "r", CTRL_SHIFT),
         // Search
         (SearchPreviousResult, "up", NONE),
         (SearchNextResult, "down", NONE),
@@ -1047,7 +1071,7 @@ mod tests {
     #[test]
     fn test_default_hotkeys_count() {
         let defaults = default_hotkeys();
-        assert_eq!(defaults.len(), 85);
+        assert_eq!(defaults.len(), 88);
     }
 
     #[test]

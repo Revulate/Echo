@@ -93,6 +93,7 @@ pub struct ThreadViewer {
     drag_start: Point<Pixels>,
     initial_pos: (f32, f32),
     refresh_waker_running: bool,
+    image_paste_in_flight: bool,
     /// Inputs the cached snapshot was built from. The deleted-message mode is
     /// part of the key because it filters/rewrites rows without touching the
     /// chat version.
@@ -121,6 +122,7 @@ impl ThreadViewer {
             drag_start: Point::default(),
             initial_pos: (0.0, 0.0),
             refresh_waker_running: false,
+            image_paste_in_flight: false,
             refresh_gate,
         }
     }
@@ -280,7 +282,10 @@ impl ThreadViewer {
                         cx.notify();
                     }
                     InputEvent::PressEnter => {
-                        if !this.reply_autocomplete.state.is_open {
+                        if !this.reply_autocomplete.state.is_open
+                            || this.reply_autocomplete.suggestions.is_empty()
+                        {
+                            this.close_reply_autocomplete();
                             this.send_reply(cx);
                         }
                     }
@@ -301,7 +306,7 @@ impl ThreadViewer {
         let context = AutocompleteHelper::detect_trigger(text, cursor).filter(|context| {
             matches!(
                 context.ac_type,
-                AutocompleteType::Emote | AutocompleteType::Mention
+                AutocompleteType::Emote | AutocompleteType::Mention | AutocompleteType::Command
             )
         });
         let Some(context) = context else {
@@ -374,6 +379,7 @@ impl ThreadViewer {
             return false;
         };
 
+        let popup_candidates = self.reply_autocomplete.popup_inline_candidates();
         self.completion_edit_in_progress = true;
         let applied = reply_input.update(cx, |input, cx| {
             input.replace_exact_range_with_token(
@@ -394,8 +400,23 @@ impl ThreadViewer {
             );
         }
 
+        let cursor = reply_input.read(cx).cursor();
         self.close_reply_autocomplete();
-        self.tab_completion = None;
+        self.tab_completion = if applied {
+            let selected_idx = popup_candidates
+                .iter()
+                .position(|candidate| candidate.text == selection.text)
+                .unwrap_or(index);
+            InlineTabCompletionSession::from_popup_acceptance(
+                selection.context.replacement_range.start,
+                selection.text.clone(),
+                popup_candidates,
+                selected_idx,
+                cursor,
+            )
+        } else {
+            None
+        };
         let focus_handle = reply_input.read(cx).focus_handle().clone();
         window.focus(&focus_handle, cx);
         cx.notify();
@@ -624,6 +645,161 @@ impl ThreadViewer {
         .detach();
     }
 
+    fn append_uploaded_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reply_input) = self.reply_input.clone() else {
+            return;
+        };
+        let current = reply_input.read(cx).value().to_string();
+        let to_insert = if current.is_empty() || current.ends_with(char::is_whitespace) {
+            format!("{url} ")
+        } else {
+            format!(" {url} ")
+        };
+        reply_input.update(cx, |input, cx| {
+            input.insert(&to_insert, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn upload_thread_image_bytes(
+        &mut self,
+        filename: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = backend::settings::get_image_uploader_config();
+        if !config.enabled {
+            push_thread_send_blocked_toast("Image uploader is disabled in Settings.");
+            return;
+        }
+        let channel = self.state.channel.clone().unwrap_or_default();
+        let history_filename = filename.clone();
+        let history_mime = mime_type.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        backend::bridge::get_runtime().spawn(async move {
+            let result =
+                backend::image_uploader::upload_image_bytes(&config, &filename, &mime_type, bytes)
+                    .await;
+            let _ = tx.send(result);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx
+                .await
+                .unwrap_or_else(|_| Err("Image upload task cancelled".to_string()));
+            match result {
+                Ok(uploaded) => {
+                    backend::upload_history::record_upload(
+                        uploaded.image_link.clone(),
+                        uploaded.deletion_link.clone(),
+                        &history_filename,
+                        &history_mime,
+                        &channel,
+                    );
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.append_uploaded_url(&uploaded.image_link, window, cx);
+                    });
+                }
+                Err(err) => {
+                    push_thread_send_blocked_toast(&err);
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn handle_thread_dropped_files(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = backend::settings::get_image_uploader_config();
+        if !backend::image_uploader::ImageFileSource::Dropped.upload_enabled(&config) {
+            return;
+        }
+        for path in paths {
+            let Some(mime_type) = backend::image_uploader::mime_type_for_image_path(&path) else {
+                continue;
+            };
+            if !mime_type.starts_with("image/") {
+                continue;
+            }
+            let filename = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "image.png".to_string());
+            let Ok(bytes) = std::fs::read(&path) else {
+                push_thread_send_blocked_toast(&format!(
+                    "Could not read dropped image {}",
+                    path.display()
+                ));
+                continue;
+            };
+            self.upload_thread_image_bytes(filename, mime_type.to_string(), bytes, window, cx);
+        }
+    }
+
+    fn try_paste_clipboard_image(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let config = backend::settings::get_image_uploader_config();
+        if !config.enabled || !config.paste_upload_enabled {
+            return false;
+        }
+        let has_text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .is_some_and(|text| !text.is_empty());
+        if has_text {
+            return false;
+        }
+        if self.image_paste_in_flight {
+            return true;
+        }
+        self.image_paste_in_flight = true;
+        #[cfg(target_os = "linux")]
+        let read_image = {
+            let image = crate::components::chat::ChatInputRenderer::clipboard_image(cx);
+            cx.background_spawn(async move {
+                crate::components::chat::ChatInputRenderer::decode_clipboard_image(image)
+            })
+        };
+        #[cfg(not(target_os = "linux"))]
+        let read_image = cx.background_spawn(async {
+            crate::components::chat::ChatInputRenderer::read_clipboard_image_for_upload()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let image_result = read_image.await;
+            let _ = this.update(cx, |this, _| {
+                this.image_paste_in_flight = false;
+            });
+            match image_result {
+                Ok(Some((width, height, rgba))) => {
+                    match backend::image_uploader::encode_rgba_png(width, height, rgba) {
+                        Ok(png_bytes) => {
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                this.upload_thread_image_bytes(
+                                    "clipboard.png".to_string(),
+                                    "image/png".to_string(),
+                                    png_bytes,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                        Err(err) => push_thread_send_blocked_toast(&err),
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!("Thread viewer clipboard image paste skipped: {err}");
+                }
+                Ok(None) => {}
+            }
+        })
+        .detach();
+        true
+    }
+
     /// Send reply in thread context
     fn send_reply(&mut self, cx: &mut Context<Self>) {
         let Some(reply_input) = self.reply_input.as_ref() else {
@@ -640,8 +816,7 @@ impl ThreadViewer {
         // The input is cleared as soon as the reply is handed off, so anything
         // known to make Twitch reject it is checked while the text is still
         // there to edit.
-        let reply_chars =
-            unicode_segmentation::UnicodeSegmentation::graphemes(reply_text.as_str(), true).count();
+        let reply_chars = reply_text.chars().count();
         if reply_chars > crate::config::TWITCH_MESSAGE_CHAR_LIMIT {
             push_thread_send_blocked_toast(&format!(
                 "Message too long: {reply_chars} / {} characters",
@@ -650,6 +825,19 @@ impl ThreadViewer {
             return;
         }
         if let (Some(channel), Some(msg_id)) = (&self.state.channel, &self.state.root_message_id) {
+            if reply_text.starts_with('/') && backend::settings::get_slash_commands_enabled() {
+                backend::bridge::send_message_or_command_from_draft_async(
+                    channel.to_string(),
+                    reply_text,
+                    None,
+                );
+                self.close_reply_autocomplete();
+                self.tab_completion = None;
+                self.pending_clear_reply_input = true;
+                self.refresh();
+                cx.notify();
+                return;
+            }
             if let Err(block) = backend::irc::ensure_channel_send_ready(channel) {
                 push_thread_send_blocked_toast(block.trim());
                 return;
@@ -736,6 +924,10 @@ impl Render for ThreadViewer {
             .flex_col()
             .overflow_hidden()
             .block_overlay_pointer_passthrough()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_thread_dropped_files(paths.paths().to_vec(), window, cx);
+                cx.stop_propagation();
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let input_focused = this
@@ -745,6 +937,18 @@ impl Render for ThreadViewer {
 
                 if input_focused {
                     let key = event.keystroke.key.as_str();
+                    let shortcut_mod =
+                        event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+                    if shortcut_mod && key.eq_ignore_ascii_case("v") {
+                        if event.is_held {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if this.try_paste_clipboard_image(window, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
                     let plain_tab = key == "tab"
                         && !event.keystroke.modifiers.control
                         && !event.keystroke.modifiers.platform
@@ -781,6 +985,7 @@ impl Render for ThreadViewer {
                                 let index = this.reply_autocomplete.state.selected_index;
                                 if this.reply_autocomplete.suggestions.is_empty() {
                                     this.close_reply_autocomplete();
+                                    this.send_reply(cx);
                                 } else {
                                     this.accept_reply_autocomplete(index, window, cx);
                                 }
@@ -1362,17 +1567,36 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
                         .text_color(user_color)
                         .cursor_pointer()
                         .hover(|style| style.underline())
-                        .on_activate(move |event, _window, cx| {
-                            backend::push_ui_action(backend::UiAction::ShowUserCard {
-                                username: card_login.clone(),
-                                display_name: card_display_name.clone(),
-                                user_id: card_user_id.clone(),
-                                channel: card_channel.clone(),
-                                color: card_color.clone(),
-                                badges: card_badges.clone(),
-                                x: event.position().x.into(),
-                                y: event.position().y.into(),
-                            });
+                        .on_activate({
+                            let card_login = card_login.clone();
+                            let card_display_name = card_display_name.clone();
+                            let card_user_id = card_user_id.clone();
+                            let card_channel = card_channel.clone();
+                            move |event, _window, cx| {
+                                backend::push_ui_action(backend::UiAction::ShowUserCard {
+                                    username: card_login.clone(),
+                                    display_name: card_display_name.clone(),
+                                    user_id: card_user_id.clone(),
+                                    channel: card_channel.clone(),
+                                    color: card_color.clone(),
+                                    badges: card_badges.clone(),
+                                    x: event.position().x.into(),
+                                    y: event.position().y.into(),
+                                });
+                                cx.stop_propagation();
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Right, move |event, _window, cx| {
+                            let menu = ContextMenuState::open_chatter(
+                                event.position.x.into(),
+                                event.position.y.into(),
+                                card_login.clone(),
+                                card_display_name.clone(),
+                                card_user_id.clone(),
+                                card_channel.clone(),
+                                true,
+                            );
+                            backend::push_ui_action(backend::UiAction::ShowContextMenu(menu));
                             cx.stop_propagation();
                         })
                         .child(msg.display_name.to_string()),
@@ -1423,6 +1647,7 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
         .child(render_slot_content(
             &content_slots,
             &msg.channel,
+            &msg.id,
             content_color,
         ))
 }
@@ -1431,6 +1656,7 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
 fn render_slot_content(
     slots: &[crate::backend::slots::MessageSlot],
     channel: &str,
+    message_id: &str,
     text_color: Hsla,
 ) -> impl IntoElement + use<> {
     use crate::backend::irc::get_user_color;
@@ -1484,35 +1710,71 @@ fn render_slot_content(
                     .as_ref()
                     .or(emote.url_1x.as_ref())
                     .unwrap_or(&emote.url);
+                let emote_name = emote.name.to_string();
+                let emote_url = url.to_string();
+                let emote_channel = channel.to_string();
 
                 content = content.child(
-                    if flags.still_image {
-                        // GPUI's `img(url)` would play the animation.
-                        img(crate::components::ui::still_frame_source(
-                            SharedString::from(url.to_string()),
-                            crate::cache::loader::PreloadSource::VisibleChat,
-                        ))
-                    } else {
-                        img(url.to_string())
-                    }
-                    .w(px(EMOTE_SIZE))
-                    .h(px(EMOTE_SIZE))
-                    .object_fit(ObjectFit::Contain),
+                    div()
+                        .id(("thread-emote", slot_idx))
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(MouseButton::Right, move |event, _window, cx| {
+                            let menu = ContextMenuState::open_emote(
+                                event.position.x.into(),
+                                event.position.y.into(),
+                                emote_name.clone(),
+                                emote_url.clone(),
+                                None,
+                                emote_channel.clone(),
+                                emote_channel.clone(),
+                            );
+                            backend::push_ui_action(backend::UiAction::ShowContextMenu(menu));
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            if flags.still_image {
+                                // GPUI's `img(url)` would play the animation.
+                                img(crate::components::ui::still_frame_source(
+                                    SharedString::from(url.to_string()),
+                                    crate::cache::loader::PreloadSource::VisibleChat,
+                                ))
+                            } else {
+                                img(url.to_string())
+                            }
+                            .w(px(EMOTE_SIZE))
+                            .h(px(EMOTE_SIZE))
+                            .object_fit(ObjectFit::Contain),
+                        ),
                 );
             }
             ResolvedSlot::Url { url, .. } => {
                 let open_url = url.to_string();
+                let menu_url = open_url.clone();
+                let menu_msg_id = message_id.to_string();
                 content = content.child(
                     div()
                         .id(("thread-link", slot_idx))
                         .text_color(colors::link())
                         .cursor_pointer()
                         .hover(|s| s.underline())
-                        .on_activate(move |_event, _window, _cx| {
+                        .on_activate(move |_event, _window, cx| {
                             backend::push_ui_action(backend::UiAction::ConfirmOpenLink {
                                 url: open_url.clone(),
                                 mode: backend::ui_actions::LinkOpenMode::Configured,
                             });
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_down(MouseButton::Right, move |event, _window, cx| {
+                            let menu = ContextMenuState::open_link(
+                                event.position.x.into(),
+                                event.position.y.into(),
+                                menu_url.clone(),
+                                menu_msg_id.clone(),
+                                0,
+                            );
+                            backend::push_ui_action(backend::UiAction::ShowContextMenu(menu));
+                            cx.stop_propagation();
                         })
                         .child(url.to_string()),
                 );
@@ -1521,11 +1783,46 @@ fn render_slot_content(
                 let mention_color = get_user_color(&username)
                     .map(|hex| get_cached_color(&hex))
                     .unwrap_or(colors::accent());
+                let mention_login = username.trim_start_matches('@').to_lowercase();
+                let mention_display = username.trim_start_matches('@').to_string();
+                let mention_channel = channel.to_string();
+                let card_login = mention_login.clone();
+                let card_display = mention_display.clone();
+                let card_channel = mention_channel.clone();
 
                 content = content.child(
                     div()
+                        .id(("thread-mention", slot_idx))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(mention_color)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .on_activate(move |event, _window, cx| {
+                            backend::push_ui_action(backend::UiAction::ShowUserCard {
+                                username: card_login.clone(),
+                                display_name: card_display.clone(),
+                                user_id: None,
+                                channel: card_channel.clone(),
+                                color: get_user_color(&card_login),
+                                badges: Vec::new(),
+                                x: event.position().x.into(),
+                                y: event.position().y.into(),
+                            });
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_down(MouseButton::Right, move |event, _window, cx| {
+                            let menu = ContextMenuState::open_chatter(
+                                event.position.x.into(),
+                                event.position.y.into(),
+                                mention_login.clone(),
+                                mention_display.clone(),
+                                None,
+                                mention_channel.clone(),
+                                true,
+                            );
+                            backend::push_ui_action(backend::UiAction::ShowContextMenu(menu));
+                            cx.stop_propagation();
+                        })
                         .child(format!("@{}", username)),
                 );
             }

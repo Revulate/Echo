@@ -4874,9 +4874,10 @@ pub fn hex_to_rgb(hex: &str) -> Option<(u8, u8, u8)> {
 
 /// Parse a hex color into RGBA, returning the alpha channel when present.
 ///
-/// Accepts `#AARRGGBB` (alpha first) in addition to `#RGB` and
-/// `#RRGGBB`. The returned alpha is `Some` only for the 8-digit form; callers
-/// substitute a per-highlight-type default alpha when it is `None`.
+/// Accepts `#RGB`, `#RGBA` (each nibble duplicated to `#RRGGBBAA`), `#RRGGBB`,
+/// and `#AARRGGBB` (alpha first). The returned alpha is `Some` for 4-digit and
+/// 8-digit forms; callers substitute a per-highlight-type default alpha when it
+/// is `None`.
 pub fn hex_to_rgba(hex: &str) -> Option<(u8, u8, u8, Option<u8>)> {
     let hex = hex.trim_start_matches('#');
     if !hex.is_ascii() {
@@ -4888,6 +4889,13 @@ pub fn hex_to_rgba(hex: &str) -> Option<(u8, u8, u8, Option<u8>)> {
             let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
             let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
             Some((r, g, b, None))
+        }
+        4 => {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+            let a = u8::from_str_radix(&hex[3..4], 16).ok()? * 17;
+            Some((r, g, b, Some(a)))
         }
         6 => {
             let r = u8::from_str_radix(&hex[0..2], 16).ok()?;

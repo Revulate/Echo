@@ -41,7 +41,6 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use unicode_segmentation::UnicodeSegmentation;
 
 const PENDING_UI_EMBED_INTERVAL: Duration = Duration::from_millis(100);
 /// Shortest gap between the end of one pending-UI pass and the start of the
@@ -1150,7 +1149,7 @@ impl EchoApp {
             return None;
         }
         if sends_chat_payload {
-            let input_char_count = input_text.graphemes(true).count();
+            let input_char_count = input_text.chars().count();
             if input_char_count > config::TWITCH_MESSAGE_CHAR_LIMIT {
                 self.chat_input_renderer.update(cx, |renderer, cx| {
                     renderer.set_send_notice(
@@ -1320,7 +1319,7 @@ impl EchoApp {
                     .lines
                     .iter()
                     .enumerate()
-                    .map(|(index, line)| (index, line.graphemes(true).count()))
+                    .map(|(index, line)| (index, line.chars().count()))
                     .find(|(_, length)| *length > config::TWITCH_MESSAGE_CHAR_LIMIT)
                 {
                     self.chat_input_renderer.update(cx, |renderer, cx| {
@@ -2115,6 +2114,7 @@ impl EchoApp {
             return false;
         };
 
+        let popup_candidates = autocomplete.read(cx).popup_inline_candidates();
         let applied = self.chat_input_renderer.update(cx, |renderer, cx| {
             let applied = renderer.input_manager.replace_range_with_token(
                 selection.split_id,
@@ -2127,6 +2127,20 @@ impl EchoApp {
                     .input_manager
                     .end_history_navigation(selection.split_id);
                 renderer.reset_composer_affinity(selection.split_id);
+                let cursor = renderer.input_manager.cursor_for_split(selection.split_id);
+                let selected_idx = popup_candidates
+                    .iter()
+                    .position(|candidate| candidate.text == selection.text)
+                    .unwrap_or(index);
+                let session =
+                    crate::components::overlays::InlineTabCompletionSession::from_popup_acceptance(
+                        selection.context.replacement_range.start,
+                        selection.text.clone(),
+                        popup_candidates,
+                        selected_idx,
+                        cursor,
+                    );
+                renderer.seed_inline_tab_completion(selection.split_id, session);
                 cx.notify();
             }
             applied
@@ -2161,6 +2175,91 @@ impl EchoApp {
     pub fn close_current_tab(&mut self, cx: &mut Context<Self>) {
         let tab_id = self.app_state.read(cx).active_tab().id.clone();
         self.close_tabs_by_id(&tab_id, TabCloseScope::Single, cx);
+    }
+
+    /// Cycle the active split's reply target to an older or newer replyable chat
+    /// message (`Ctrl+Up` / `Ctrl+Down` by default).
+    pub fn select_reply_target_in_active_split(&mut self, older: bool, cx: &mut Context<Self>) {
+        let Some((channel, _, split_id)) = self.active_split_target(cx) else {
+            return;
+        };
+        if channel.is_empty() || backend::whispers::is_whispers_channel(&channel) {
+            return;
+        }
+        let Some(pane) = self.split_panes.get(&split_id).cloned() else {
+            return;
+        };
+        let replyable: Vec<backend::ChatMessage> = backend::get_messages(&channel, 250)
+            .into_iter()
+            .filter(|msg| {
+                !msg.id.is_empty()
+                    && !msg.flags.is_system
+                    && !msg.flags.is_deleted
+                    && !msg.sender.is_empty()
+            })
+            .collect();
+        if replyable.is_empty() {
+            return;
+        }
+        let current_id = pane
+            .read(cx)
+            .reply_to
+            .as_ref()
+            .map(|reply| reply.message_id.clone());
+        let next_reply = match current_id {
+            None => {
+                if older {
+                    replyable.last().cloned()
+                } else {
+                    None
+                }
+            }
+            Some(ref id) => match replyable
+                .iter()
+                .position(|msg| msg.id.as_ref() == id.as_str())
+            {
+                Some(idx) => {
+                    if older {
+                        if idx > 0 {
+                            replyable.get(idx - 1).cloned()
+                        } else {
+                            replyable.first().cloned()
+                        }
+                    } else if idx + 1 < replyable.len() {
+                        replyable.get(idx + 1).cloned()
+                    } else {
+                        None
+                    }
+                }
+                None => older.then(|| replyable.last().cloned()).flatten(),
+            },
+        };
+        pane.update(cx, |pane, _| {
+            pane.reply_to = next_reply.map(|msg| crate::state::ReplyState {
+                message_id: msg.id.to_string(),
+                username: msg.sender.to_string(),
+                preview: msg.content.to_string(),
+            });
+        });
+        self.focus_split_input(split_id, cx);
+        self.notify_split_leaf(split_id, cx);
+        cx.notify();
+    }
+
+    /// Start or step incremental reverse search through the active split's input history.
+    pub fn start_input_history_search(&mut self, cx: &mut Context<Self>) {
+        let Some((channel, _, split_id)) = self.active_split_target(cx) else {
+            return;
+        };
+        if channel.is_empty() {
+            return;
+        }
+        self.chat_input_renderer.update(cx, |renderer, cx| {
+            renderer.start_or_step_isearch(split_id, &channel, cx);
+        });
+        self.focus_split_input(split_id, cx);
+        self.notify_split_leaf(split_id, cx);
+        cx.notify();
     }
 
     fn close_tabs_by_id(

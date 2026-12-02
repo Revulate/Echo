@@ -157,6 +157,30 @@ impl InlineTabCompletionSession {
         })
     }
 
+    /// Seed an already-applied inline cycling session right after accepting a
+    /// `:` or `@` popup suggestion so subsequent Tab / Shift+Tab presses keep
+    /// cycling through the remaining suggestions.
+    pub fn from_popup_acceptance(
+        replacement_start: usize,
+        accepted_text: String,
+        candidates: Vec<InlineTabCompletionCandidate>,
+        selected_index: usize,
+        cursor: usize,
+    ) -> Option<Self> {
+        if candidates.len() < 2 || selected_index >= candidates.len() {
+            return None;
+        }
+        let replacement_range = replacement_start..replacement_start + accepted_text.len();
+        Some(Self {
+            candidates,
+            selected_index,
+            has_applied: true,
+            replacement_range,
+            expected_fragment: accepted_text,
+            expected_cursor: cursor,
+        })
+    }
+
     pub fn matches(&self, text: &str, cursor: usize) -> bool {
         if !self.has_applied || cursor != self.expected_cursor {
             return false;
@@ -420,6 +444,27 @@ impl Autocomplete {
         )
     }
 
+    /// Snapshot the current `:` or `@` popup suggestions as inline Tab-cycling
+    /// candidates so pressing Tab after accepting a popup item continues cycling.
+    pub fn popup_inline_candidates(&self) -> Vec<InlineTabCompletionCandidate> {
+        if !matches!(
+            self.state.ac_type,
+            AutocompleteType::Emote | AutocompleteType::Mention
+        ) {
+            return Vec::new();
+        }
+        let is_emote = self.state.ac_type == AutocompleteType::Emote;
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::with_capacity(self.suggestions.len());
+        for suggestion in &self.suggestions {
+            let text = self.selection_text(suggestion);
+            if seen.insert(text.clone()) {
+                candidates.push(InlineTabCompletionCandidate { text, is_emote });
+            }
+        }
+        candidates
+    }
+
     /// Build the inline Tab completion candidates for `context` in `channel`
     /// without opening the popup: only the emote search index cache is
     /// refreshed, the popup state and suggestions are left untouched.
@@ -644,10 +689,16 @@ impl Autocomplete {
         } else {
             usize::MAX
         };
-        let mut chatters = backend::irc::get_ranked_chatters(&self.state.channel, &query, limit);
+        let mut chatters = get_ranked_chatters_with_whispers(
+            &self.state.channel,
+            &query,
+            limit,
+            backend::whispers::is_whispers_channel(&self.state.channel),
+        );
         let broadcaster_login =
             echo_core::channel_identity::normalize_channel_key(&self.state.channel);
         if !broadcaster_login.is_empty()
+            && !backend::whispers::is_whispers_channel(&self.state.channel)
             && (query.is_empty() || broadcaster_login.starts_with(&query))
             && !chatters
                 .iter()
@@ -889,8 +940,14 @@ impl Autocomplete {
         } else {
             usize::MAX
         };
-        let mut chatters =
-            backend::irc::get_ranked_chatters(&self.state.channel, normalized_prefix, limit);
+        let include_whispers = backend::whispers::is_whispers_channel(&self.state.channel)
+            || matches!(command, "w" | "whisper");
+        let mut chatters = get_ranked_chatters_with_whispers(
+            &self.state.channel,
+            normalized_prefix,
+            limit,
+            include_whispers,
+        );
         prioritize_exact_chatter_matches(&mut chatters, normalized_prefix);
         let total = chatters.len();
         chatters
@@ -1598,9 +1655,15 @@ fn collect_tab_candidates(
     }
 
     if crate::backend::settings::get_tab_complete_usernames() {
-        let mut chatters = backend::irc::get_ranked_chatters(channel, &query, usize::MAX);
+        let mut chatters = get_ranked_chatters_with_whispers(
+            channel,
+            &query,
+            usize::MAX,
+            backend::whispers::is_whispers_channel(channel),
+        );
         let broadcaster_login = echo_core::channel_identity::normalize_channel_key(channel);
         if !broadcaster_login.is_empty()
+            && !backend::whispers::is_whispers_channel(channel)
             && broadcaster_login.starts_with(&query)
             && !chatters
                 .iter()
@@ -1644,6 +1707,46 @@ fn collect_tab_candidates(
     }
 
     candidates
+}
+
+fn get_ranked_chatters_with_whispers(
+    channel: &str,
+    query: &str,
+    limit: usize,
+    include_whispers: bool,
+) -> Vec<ObservedChatter> {
+    let mut chatters = backend::irc::get_ranked_chatters(channel, query, limit);
+    if !include_whispers {
+        return chatters;
+    }
+
+    let query_lower = query.trim().to_lowercase();
+    let mut threads = backend::whispers::get_threads();
+    threads.sort_by(|a, b| b.last_timestamp.cmp(&a.last_timestamp));
+    for thread in threads {
+        let login = thread.username.trim().to_lowercase();
+        if login.is_empty() {
+            continue;
+        }
+        if !query_lower.is_empty() && !login.contains(&query_lower) {
+            continue;
+        }
+        if chatters
+            .iter()
+            .any(|chatter| chatter.login.eq_ignore_ascii_case(&login))
+        {
+            continue;
+        }
+        chatters.push(ObservedChatter {
+            display_name: thread.username,
+            color: backend::irc::get_user_color(&login),
+            login,
+        });
+        if chatters.len() >= limit {
+            break;
+        }
+    }
+    chatters
 }
 
 /// Version stamps that invalidate emote-backed suggestions for `channel`:
