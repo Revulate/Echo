@@ -362,6 +362,25 @@ impl Autocomplete {
         &self.scroll_handle
     }
 
+    /// Move the keyboard selection by `delta` (wrapping around the list) and
+    /// reveal it using minimal scroll. Returns whether the selection changed.
+    pub fn move_selection_from_keyboard(&mut self, delta: isize) -> bool {
+        let len = self.suggestions.len();
+        if !self.state.is_open || len == 0 || delta == 0 {
+            return false;
+        }
+        let current = self.state.selected_index.min(len - 1);
+        let next = if delta < 0 {
+            let steps = delta.unsigned_abs() % len;
+            (current + len - steps) % len
+        } else {
+            (current + (delta as usize % len)) % len
+        };
+        let previous = self.state.selected_index;
+        self.select_index_from_keyboard(next);
+        self.state.selected_index != previous
+    }
+
     /// Select one candidate in response to keyboard navigation and reveal it
     /// with the handle's minimal-scroll strategy. Pointer/wheel interactions
     /// intentionally do not call this, preserving the user's manual position.

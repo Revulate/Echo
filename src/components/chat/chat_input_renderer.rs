@@ -1014,29 +1014,27 @@ impl ChatInputRenderer {
 
         if autocomplete_open {
             if reverse && suggestion_count > 0 {
-                let app = app.clone();
-                cx.defer(move |cx| {
-                    app.update(cx, |app, cx| {
-                        app.overlay_manager
-                            .read(cx)
-                            .autocomplete
-                            .clone()
-                            .update(cx, |ac, cx| {
-                                if ac.state.is_open
-                                    && ac.suggestion_revision() == suggestion_revision
-                                    && ac.state.split_id == split_id
-                                {
-                                    let index = selected_index
-                                        .checked_sub(1)
-                                        .unwrap_or(suggestion_count - 1);
-                                    ac.select_index_from_keyboard(index);
-                                    cx.notify();
-                                }
-                            });
-                        cx.notify();
-                    });
+                let autocomplete = app.read(cx).overlay_manager.read(cx).autocomplete.clone();
+                let moved = autocomplete.update(cx, |ac, cx| {
+                    if ac.state.is_open
+                        && ac.suggestion_revision() == suggestion_revision
+                        && ac.state.split_id == split_id
+                    {
+                        let changed = ac.move_selection_from_keyboard(-1);
+                        if changed {
+                            cx.notify();
+                        }
+                        changed
+                    } else {
+                        false
+                    }
                 });
-                cx.notify();
+                if moved {
+                    crate::managers::frame_rate_controller::record_activity();
+                    crate::managers::frame_rate_controller::wakeup();
+                    cx.notify();
+                    Self::defer_unified_input_notify(app, cx);
+                }
                 return true;
             }
             let app = app.clone();
@@ -3504,21 +3502,24 @@ impl ChatInputRenderer {
         if event.keystroke.key == "up" && plain_or_shift {
             cx.stop_propagation();
             if autocomplete_open && ac_suggestion_count > 0 && !event.keystroke.modifiers.shift {
-                let new_idx = if ac_selected_idx == 0 {
-                    ac_suggestion_count - 1
-                } else {
-                    ac_selected_idx - 1
-                };
-                let app = app.clone();
-                cx.defer(move |cx| {
-                    app.update(cx, |app_instance, cx| {
-                        app_instance.overlay_manager.update(cx, |om, cx| {
-                            om.autocomplete.update(cx, |ac, _| {
-                                ac.select_index_from_keyboard(new_idx);
-                            });
-                        });
-                    });
+                let autocomplete = app.read(cx).overlay_manager.read(cx).autocomplete.clone();
+                let moved = autocomplete.update(cx, |ac, cx| {
+                    if ac.state.is_open && ac.state.split_id == split_id {
+                        let changed = ac.move_selection_from_keyboard(-1);
+                        if changed {
+                            cx.notify();
+                        }
+                        changed
+                    } else {
+                        false
+                    }
                 });
+                if moved {
+                    crate::managers::frame_rate_controller::record_activity();
+                    crate::managers::frame_rate_controller::wakeup();
+                    cx.notify();
+                    Self::defer_unified_input_notify(app, cx);
+                }
                 return;
             }
             let shift = event.keystroke.modifiers.shift;
@@ -3556,17 +3557,24 @@ impl ChatInputRenderer {
         if event.keystroke.key == "down" && plain_or_shift {
             cx.stop_propagation();
             if autocomplete_open && ac_suggestion_count > 0 && !event.keystroke.modifiers.shift {
-                let new_idx = (ac_selected_idx + 1) % ac_suggestion_count;
-                let app = app.clone();
-                cx.defer(move |cx| {
-                    app.update(cx, |app_instance, cx| {
-                        app_instance.overlay_manager.update(cx, |om, cx| {
-                            om.autocomplete.update(cx, |ac, _| {
-                                ac.select_index_from_keyboard(new_idx);
-                            });
-                        });
-                    });
+                let autocomplete = app.read(cx).overlay_manager.read(cx).autocomplete.clone();
+                let moved = autocomplete.update(cx, |ac, cx| {
+                    if ac.state.is_open && ac.state.split_id == split_id {
+                        let changed = ac.move_selection_from_keyboard(1);
+                        if changed {
+                            cx.notify();
+                        }
+                        changed
+                    } else {
+                        false
+                    }
                 });
+                if moved {
+                    crate::managers::frame_rate_controller::record_activity();
+                    crate::managers::frame_rate_controller::wakeup();
+                    cx.notify();
+                    Self::defer_unified_input_notify(app, cx);
+                }
                 return;
             }
             let shift = event.keystroke.modifiers.shift;
@@ -4533,6 +4541,7 @@ impl ChatInputRenderer {
             .map(|metrics| metrics.total_height)
             .unwrap_or(config::CHAT_INPUT_HEIGHT_PX);
 
+        let app_for_scroll = app.clone();
         let mut popup = div()
             .id("autocomplete-inline")
             .role(Role::ListBox)
@@ -4556,7 +4565,6 @@ impl ChatInputRenderer {
             .shadow_lg()
             .overflow_y_scroll()
             .track_scroll(autocomplete.scroll_handle())
-            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .overflow_x_hidden()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -4566,7 +4574,11 @@ impl ChatInputRenderer {
             .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation());
+            .on_scroll(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.notify();
+                Self::defer_unified_input_notify(&app_for_scroll, cx);
+            }));
 
         if suggestions.is_empty() {
             let empty_copy = match ac_type {

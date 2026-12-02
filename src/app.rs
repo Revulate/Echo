@@ -1964,10 +1964,20 @@ impl EchoApp {
                 let new_state =
                     AutocompleteState::open(0.0, 0.0, resolved_channel, split_id, context);
                 let autocomplete = self.autocomplete(cx);
-                autocomplete.update(cx, |ac, cx| {
+                let changed = autocomplete.update(cx, |ac, cx| {
+                    let was_open = ac.state.is_open;
+                    let prev_revision = ac.suggestion_revision();
                     ac.update_state(new_state);
-                    cx.notify();
+                    let changed = !was_open || ac.suggestion_revision() != prev_revision;
+                    if changed {
+                        cx.notify();
+                    }
+                    changed
                 });
+                if changed {
+                    self.chat_input_renderer.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                }
                 return;
             }
         }
@@ -1978,6 +1988,8 @@ impl EchoApp {
                 ac.state.close();
                 cx.notify();
             });
+            self.chat_input_renderer.update(cx, |_, cx| cx.notify());
+            cx.notify();
         }
     }
 
