@@ -154,7 +154,7 @@ pub fn render_moderation_section<T: 'static>(
                         ))
                         .child(render_user_card_toggle(
                             SHOW_FOLLOW_DATE,
-                            "Show the followed-at date when Twitch returns it.",
+                            "Show the followed-at date in local time when Twitch returns it (broadcaster and channel moderators only).",
                             show_follow_date,
                             defaults.show_follow_date,
                             ui.stacked,

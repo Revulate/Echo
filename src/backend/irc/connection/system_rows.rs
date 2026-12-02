@@ -37,6 +37,8 @@ pub struct SystemRow<'a> {
     /// [`automod_row_id`] so their inline Allow/Deny hitboxes and a later
     /// `automod.message.update` can target the row.
     pub id: Option<String>,
+    /// Optional target chatter login (for moderation notices shown in usercards).
+    pub target_user: Option<&'a str>,
 }
 
 impl<'a> SystemRow<'a> {
@@ -48,6 +50,7 @@ impl<'a> SystemRow<'a> {
             highlight: None,
             flags: SystemMessageFlagOverrides::default(),
             id: None,
+            target_user: None,
         }
     }
 }
@@ -61,6 +64,7 @@ pub fn add_system_row(row: SystemRow<'_>) {
         highlight: highlight_type,
         flags: flag_overrides,
         id: explicit_id,
+        target_user,
     } = row;
     use crate::backend::slots::MessageSlot;
 
@@ -110,6 +114,10 @@ pub fn add_system_row(row: SystemRow<'_>) {
             is_suspicious_user: flag_overrides.is_suspicious_user,
             is_restricted: flag_overrides.is_restricted,
             is_monitored: flag_overrides.is_monitored,
+            target_user: target_user
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(Arc::from),
             ..Default::default()
         },
         twitch_gifs_tag: None,

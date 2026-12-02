@@ -398,6 +398,14 @@ pub(super) fn build_usernotice_system_row(
             is_system: true,
             is_usernotice: true,
             system_type: Some(SystemMessageType::Info),
+            target_user: msg
+                .source
+                .tags
+                .0
+                .get("msg-param-recipient-user-name")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(Arc::from),
             ..Default::default()
         },
         twitch_gifs_tag: None,

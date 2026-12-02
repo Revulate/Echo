@@ -303,6 +303,9 @@ pub struct MessageFlags {
     pub is_gigantified_emote: bool,
     /// FrankerFaceZ Giant Emote channel-point reward (`FFZ:GE`).
     pub is_ffz_giant_emote: bool,
+    /// Optional target chatter login for moderation system notices and gift-sub
+    /// recipient notices so usercards include them in recent messages.
+    pub target_user: Option<Arc<str>>,
 }
 
 /// Complete chat message with all parsed data

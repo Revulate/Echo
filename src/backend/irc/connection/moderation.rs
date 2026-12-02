@@ -399,6 +399,7 @@ pub(super) fn add_moderation_system_message_with_id(
     add_system_row(SystemRow {
         highlight: highlight_type,
         id: row_id,
+        target_user: (!author_login.trim().is_empty()).then_some(author_login),
         ..SystemRow::new(channel, text, SystemMessageType::Info)
     });
 }

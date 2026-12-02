@@ -116,6 +116,9 @@ impl UserCard {
             }
 
             rows.push(RecentMessageRow {
+                message_id: SharedString::from(msg.id.clone()),
+                is_system: msg.flags.is_system,
+                is_deleted: msg.flags.is_deleted,
                 timestamp: show_timestamps
                     .then(|| format_message_timestamp(msg.timestamp))
                     .flatten()
@@ -130,10 +133,17 @@ impl UserCard {
 
     pub(super) fn render_recent_messages(
         &self,
+        channel: &str,
+        username: &str,
         hide_user_details: bool,
-        _cx: &mut Context<Self>,
+        hide_mod_actions: bool,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let messages_count = self.user_context.recent_messages.len();
+        let show_row_mod_actions =
+            !hide_user_details && !hide_mod_actions && self.can_moderate_current_target();
+        let channel_owned = channel.to_string();
+        let username_owned = username.to_string();
 
         div()
             .flex_1()
@@ -200,9 +210,18 @@ impl UserCard {
                         },
                     )
                     .when(!hide_user_details && !self.recent_rows.is_empty(), |el| {
-                        el.child(
-                            div().children(self.recent_rows.iter().map(render_rich_message_row)),
-                        )
+                        el.child(div().children(self.recent_rows.iter().enumerate().map(
+                            |(idx, row)| {
+                                render_rich_message_row(
+                                    idx,
+                                    row,
+                                    show_row_mod_actions,
+                                    &channel_owned,
+                                    &username_owned,
+                                    cx,
+                                )
+                            },
+                        )))
                     }),
             )
     }
@@ -214,6 +233,9 @@ const MESSAGE_ROW_EMOTE_HEIGHT: f32 = 20.0;
 /// Resolved render inputs for one recent-message row, built once per context
 /// change by `UserCard::ensure_recent_rows`.
 pub(super) struct RecentMessageRow {
+    message_id: SharedString,
+    is_system: bool,
+    is_deleted: bool,
     timestamp: Option<SharedString>,
     parts: Vec<RecentMessagePart>,
 }
@@ -242,7 +264,22 @@ enum RecentMessagePart {
 /// Render one recent message. The card header already establishes the user,
 /// so rows retain their timestamp and authored content without repeating the
 /// same sender name and badges for every buffered message.
-fn render_rich_message_row(row: &RecentMessageRow) -> AnyElement {
+fn render_rich_message_row(
+    idx: usize,
+    row: &RecentMessageRow,
+    show_mod_actions: bool,
+    channel: &str,
+    username: &str,
+    cx: &mut Context<UserCard>,
+) -> AnyElement {
+    let is_system = row.is_system;
+    let is_deleted = row.is_deleted;
+    let text_color = if is_system || is_deleted {
+        colors::text_muted()
+    } else {
+        colors::text_primary()
+    };
+
     let mut content = div()
         .flex_1()
         .min_w_0()
@@ -250,14 +287,16 @@ fn render_rich_message_row(row: &RecentMessageRow) -> AnyElement {
         .flex_wrap()
         .items_center()
         .gap_x(px(Spacing::XS))
-        .text_xs();
+        .text_xs()
+        .when(is_system, |el| el.italic());
 
     for part in &row.parts {
         content = match part {
             RecentMessagePart::Text(text) => content.child(
                 div()
                     .min_w_0()
-                    .text_color(colors::text_primary())
+                    .text_color(text_color)
+                    .when(is_deleted, |el| el.line_through())
                     .child(text.clone()),
             ),
             RecentMessagePart::Emote {
@@ -286,7 +325,17 @@ fn render_rich_message_row(row: &RecentMessageRow) -> AnyElement {
         };
     }
 
+    let can_act_on_row =
+        show_mod_actions && !is_system && !is_deleted && !row.message_id.is_empty();
+    let msg_id_for_delete = row.message_id.to_string();
+    let channel_for_delete = channel.to_string();
+    let channel_for_timeout = channel.to_string();
+    let username_for_timeout = username.to_string();
+    let channel_for_ban = channel.to_string();
+    let username_for_ban = username.to_string();
+
     div()
+        .id(("user-card-msg-row", idx))
         .px_2()
         .py_1()
         .hover(|s| s.bg(colors::bg_hover()))
@@ -304,6 +353,80 @@ fn render_rich_message_row(row: &RecentMessageRow) -> AnyElement {
             )
         })
         .child(content)
+        .when(can_act_on_row, |element| {
+            element.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id(("user-card-row-del", idx))
+                            .cursor_pointer()
+                            .px_1()
+                            .rounded(Radii::xs())
+                            .bg(colors::bg_elevated())
+                            .hover(|s| s.bg(colors::warning().opacity(0.22)))
+                            .text_xs()
+                            .text_color(colors::text_secondary())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |_this, _ev, _window, cx| {
+                                    backend::send_message_or_command_async(
+                                        channel_for_delete.clone(),
+                                        format!("/delete {}", msg_id_for_delete),
+                                    );
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child("Del"),
+                    )
+                    .child(
+                        div()
+                            .id(("user-card-row-to", idx))
+                            .cursor_pointer()
+                            .px_1()
+                            .rounded(Radii::xs())
+                            .bg(colors::bg_elevated())
+                            .hover(|s| s.bg(colors::warning().opacity(0.22)))
+                            .text_xs()
+                            .text_color(colors::warning())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |_this, _ev, _window, cx| {
+                                    backend::timeout_user(
+                                        &channel_for_timeout,
+                                        &username_for_timeout,
+                                        600,
+                                        None,
+                                    );
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child("10m"),
+                    )
+                    .child(
+                        div()
+                            .id(("user-card-row-ban", idx))
+                            .cursor_pointer()
+                            .px_1()
+                            .rounded(Radii::xs())
+                            .bg(colors::bg_elevated())
+                            .hover(|s| s.bg(colors::error().opacity(0.22)))
+                            .text_xs()
+                            .text_color(colors::error())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |_this, _ev, _window, cx| {
+                                    backend::ban_user(&channel_for_ban, &username_for_ban, None);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child("Ban"),
+                    ),
+            )
+        })
         .into_any_element()
 }
 

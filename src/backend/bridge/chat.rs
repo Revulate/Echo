@@ -1065,29 +1065,38 @@ pub fn get_user_message_context(channel: &str, username: &str, limit: u32) -> Us
         };
 
         for msg in buffer.iter() {
-            if pending_ids.contains(msg.id.as_ref())
-                || !msg.sender.as_ref().eq_ignore_ascii_case(&username_lower)
-            {
+            if pending_ids.contains(msg.id.as_ref()) {
+                continue;
+            }
+            let sender_matches = msg.sender.as_ref().eq_ignore_ascii_case(&username_lower);
+            let target_matches = msg
+                .flags
+                .target_user
+                .as_deref()
+                .is_some_and(|target| target.eq_ignore_ascii_case(&username_lower));
+            if !sender_matches && !target_matches {
                 continue;
             }
 
-            context.buffered_message_count += 1;
-            if context.first_seen_timestamp.is_none() {
-                context.first_seen_timestamp = Some(msg.timestamp);
-            }
-            context.last_seen_timestamp = Some(msg.timestamp);
+            if sender_matches && !msg.flags.is_system {
+                context.buffered_message_count += 1;
+                if context.first_seen_timestamp.is_none() {
+                    context.first_seen_timestamp = Some(msg.timestamp);
+                }
+                context.last_seen_timestamp = Some(msg.timestamp);
 
-            if !msg.display_name.is_empty() {
-                context.latest_display_name = Some(msg.display_name.to_string());
-            }
-            if let Some(color) = msg.color.as_ref() {
-                context.latest_color = Some(color.to_string());
-            }
-            if !msg.badges.is_empty() {
-                context.latest_badges = msg.badges.iter().map(ToString::to_string).collect();
-            }
-            if let Some(user_id) = msg.user_id.as_ref() {
-                context.latest_user_id = Some(user_id.to_string());
+                if !msg.display_name.is_empty() {
+                    context.latest_display_name = Some(msg.display_name.to_string());
+                }
+                if let Some(color) = msg.color.as_ref() {
+                    context.latest_color = Some(color.to_string());
+                }
+                if !msg.badges.is_empty() {
+                    context.latest_badges = msg.badges.iter().map(ToString::to_string).collect();
+                }
+                if let Some(user_id) = msg.user_id.as_ref() {
+                    context.latest_user_id = Some(user_id.to_string());
+                }
             }
 
             if limit > 0 {
@@ -1132,9 +1141,16 @@ pub fn get_user_message_context_fingerprint(channel: &str, username: &str) -> u6
     let mut hasher = rustc_hash::FxHasher::default();
     let mut matched: usize = 0;
     for msg in buffer.iter() {
-        if pending_ids.contains(msg.id.as_ref())
-            || !msg.sender.as_ref().eq_ignore_ascii_case(&username_lower)
-        {
+        if pending_ids.contains(msg.id.as_ref()) {
+            continue;
+        }
+        let sender_matches = msg.sender.as_ref().eq_ignore_ascii_case(&username_lower);
+        let target_matches = msg
+            .flags
+            .target_user
+            .as_deref()
+            .is_some_and(|target| target.eq_ignore_ascii_case(&username_lower));
+        if !sender_matches && !target_matches {
             continue;
         }
 
@@ -1142,6 +1158,8 @@ pub fn get_user_message_context_fingerprint(channel: &str, username: &str) -> u6
         msg.id.hash(&mut hasher);
         msg.timestamp.hash(&mut hasher);
         msg.structure_hash.hash(&mut hasher);
+        msg.content.hash(&mut hasher);
+        msg.flags.is_deleted.hash(&mut hasher);
         msg.display_name.hash(&mut hasher);
         msg.color.hash(&mut hasher);
         msg.badges.hash(&mut hasher);

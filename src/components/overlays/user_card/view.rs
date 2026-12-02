@@ -159,7 +159,13 @@ impl Render for UserCard {
         let card = card
             .child(self.render_header(header, &channel, cx))
             .child(self.render_user_info(window, &username, info, hide_user_details, cx))
-            .child(self.render_recent_messages(hide_user_details, cx))
+            .child(self.render_recent_messages(
+                &channel,
+                &username,
+                hide_user_details,
+                hide_mod_actions,
+                cx,
+            ))
             .when(
                 !hide_mod_actions && self.can_moderate_current_target(),
                 |el| el.child(self.render_mod_actions(&channel, &username, cx)),
@@ -429,6 +435,11 @@ impl UserCard {
                         .map(|date| format!("\u{2665} Following since {date}"))
                         .unwrap_or_default(),
                 );
+            } else if backend::settings::get_show_follow_date()
+                && !backend::irc::can_moderate_channel(&channel)
+            {
+                header_meta_lines
+                    .push("Follow date: visible to broadcasters & mods only".to_string());
             }
             let subscription =
                 subscription_summary_from_live_and_badges(subscription_info.as_ref(), &badges);
@@ -1073,6 +1084,11 @@ fn format_twitch_date(timestamp: &str) -> Option<String> {
     let timestamp = timestamp.trim();
     if timestamp.is_empty() {
         return None;
+    }
+
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(timestamp) {
+        let local = parsed.with_timezone(&chrono::Local);
+        return Some(local.format("%Y-%m-%d %H:%M").to_string());
     }
 
     timestamp
