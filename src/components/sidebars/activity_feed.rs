@@ -7,7 +7,7 @@
 use crate::backend::{self, ChatMessage, TwitchEvent, WhisperThread};
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
-use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::{format_sidebar_timestamp, parse_optional_hex_or};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -26,6 +26,7 @@ enum ActivityFeedItem {
         sender_color: Hsla,
         preview: String,
         timestamp: i64,
+        unread: bool,
     },
     Whisper {
         username: String,
@@ -80,6 +81,7 @@ fn merged_feed_signature(
     mentions: &[(String, ChatMessage)],
     whispers: &[WhisperThread],
     events: &[TwitchEvent],
+    unread_mentions: &std::collections::HashSet<(String, String)>,
     hide_mentions: bool,
     hide_whispers: bool,
 ) -> u64 {
@@ -89,11 +91,18 @@ fn merged_feed_signature(
     backend::streamer_mode::should_hide_mod_actions().hash(&mut hasher);
     backend::streamer_mode::should_hide_automod_terms().hash(&mut hasher);
     backend::settings::get_theme_settings_version().hash(&mut hasher);
+    unread_mentions.len().hash(&mut hasher);
 
     mentions.len().hash(&mut hasher);
     for (channel, message) in mentions {
         channel.hash(&mut hasher);
         message.id.hash(&mut hasher);
+        unread_mentions
+            .contains(&(
+                channel.trim_start_matches('#').to_lowercase(),
+                message.id.to_string(),
+            ))
+            .hash(&mut hasher);
         (Arc::as_ptr(&message.slots).cast::<()>() as usize).hash(&mut hasher);
     }
 
@@ -124,7 +133,15 @@ fn merged_activity_items(
 ) -> Arc<Vec<ActivityFeedItem>> {
     let hide_mentions = backend::streamer_mode::should_hide_mention_content();
     let hide_whispers = backend::streamer_mode::should_hide_whisper_content();
-    let signature = merged_feed_signature(mentions, whispers, events, hide_mentions, hide_whispers);
+    let unread_mentions = backend::unread_global_mention_keys();
+    let signature = merged_feed_signature(
+        mentions,
+        whispers,
+        events,
+        &unread_mentions,
+        hide_mentions,
+        hide_whispers,
+    );
 
     if let Some(cached) = MERGED_FEED_CACHE.with_borrow(|cache| {
         cache
@@ -137,31 +154,34 @@ fn merged_activity_items(
 
     let mut items = Vec::with_capacity(mentions.len() + whispers.len() + events.len());
 
-    items.extend(
-        mentions
-            .iter()
-            .map(|(channel, message)| ActivityFeedItem::Mention {
-                channel: channel.clone(),
-                visible_channel: if hide_mentions {
-                    "Channel hidden".to_string()
-                } else {
-                    channel.to_string()
-                },
-                message_id: message.id.to_string(),
-                sender: if hide_mentions {
-                    "Mention".to_string()
-                } else {
-                    message.display_name.to_string()
-                },
-                sender_color: if hide_mentions {
-                    colors::text_secondary()
-                } else {
-                    parse_optional_hex_or(&message.color, colors::text_primary())
-                },
-                preview: mention_preview(message, hide_mentions),
-                timestamp: message.timestamp,
-            }),
-    );
+    items.extend(mentions.iter().map(|(channel, message)| {
+        let is_unread = unread_mentions.contains(&(
+            channel.trim_start_matches('#').to_lowercase(),
+            message.id.to_string(),
+        ));
+        ActivityFeedItem::Mention {
+            channel: channel.clone(),
+            visible_channel: if hide_mentions {
+                "Channel hidden".to_string()
+            } else {
+                format!("#{}", channel.trim_start_matches('#'))
+            },
+            message_id: message.id.to_string(),
+            sender: if hide_mentions {
+                "Mention".to_string()
+            } else {
+                message.display_name.to_string()
+            },
+            sender_color: if hide_mentions {
+                colors::text_secondary()
+            } else {
+                parse_optional_hex_or(&message.color, colors::text_primary())
+            },
+            preview: mention_preview(message, hide_mentions),
+            timestamp: message.timestamp,
+            unread: is_unread,
+        }
+    }));
 
     items.extend(whispers.iter().map(|thread| ActivityFeedItem::Whisper {
         username: thread.username.clone(),
@@ -228,12 +248,12 @@ pub fn render_combined_activity_content<
         .flex_col()
         .child(
             div()
-                .h(px(38.0))
+                .h(px(34.0))
                 .w_full()
                 .px_3()
                 .flex_shrink_0()
                 .border_b_1()
-                .border_color(colors::border())
+                .border_color(colors::border_subtle())
                 .flex()
                 .items_center()
                 .justify_between()
@@ -243,7 +263,13 @@ pub fn render_combined_activity_content<
                         .truncate()
                         .text_xs()
                         .text_color(colors::text_muted())
-                        .child("Newest activity across every open channel"),
+                        .child(if unread_count > 0 {
+                            format!("{unread_count} unread")
+                        } else if item_count > 0 {
+                            "All caught up".to_string()
+                        } else {
+                            "Inbox".to_string()
+                        }),
                 )
                 .when(unread_count > 0 || item_count > 0, |toolbar| {
                     toolbar.child(
@@ -364,15 +390,15 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
             sender_color,
             preview,
             timestamp,
+            unread,
         } => {
-            let copy_text =
-                super::format_activity_copy_text("Mention", &sender, &visible_channel, &preview);
             let jump_channel = channel.clone();
             let dismiss_channel = channel.clone();
             let dismiss_message_id = message_id.clone();
+            let row_group = SharedString::from(format!("activity-row-m-{index}"));
             FeedRow {
                 id: format!("activity-all-mention-{index}"),
-                source: "Mention",
+                group: row_group.clone(),
                 source_color: colors::mention_border(),
                 title: sender,
                 title_color: sender_color,
@@ -380,17 +406,20 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
                 preview,
                 timestamp,
                 status: None,
-                copy_text,
+                unread,
             }
             .render()
-            .on_activate(move |_event, _window, _cx| {
+            .on_activate(move |_event, _window, cx| {
+                backend::mark_global_mention_read(&jump_channel, &message_id);
                 backend::push_ui_action(backend::UiAction::JumpToMessage {
                     channel: jump_channel.clone(),
                     message_id: message_id.clone(),
                 });
+                cx.refresh_windows();
             })
             .child(dismiss_button(
                 format!("activity-all-mention-{index}-dismiss"),
+                row_group,
                 "Dismiss mention",
                 move |cx| {
                     backend::push_ui_action(backend::UiAction::DismissMention {
@@ -409,26 +438,21 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
             unread,
             timestamp,
         } => {
-            let copy_text = super::format_activity_copy_text(
-                "Whisper",
-                &visible_username,
-                "Direct message",
-                &preview,
-            );
             let username_for_action = username.clone();
             let username_for_mark_read = username.clone();
-            let unread_label = (unread > 0).then(|| format!("{unread} unread"));
+            let unread_label = (unread > 0).then(|| format!("{unread} new"));
+            let row_group = SharedString::from(format!("activity-row-w-{index}"));
             FeedRow {
                 id: format!("activity-all-whisper-{index}"),
-                source: "Whisper",
+                group: row_group.clone(),
                 source_color: colors::whisper_border(),
                 title: visible_username,
                 title_color: colors::text_primary(),
-                context: "Direct message".to_string(),
+                context: "Whisper".to_string(),
                 preview,
                 timestamp,
                 status: unread_label,
-                copy_text,
+                unread: unread > 0,
             }
             .render()
             .on_activate(move |_event, _window, _cx| {
@@ -448,6 +472,7 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
             .when(unread > 0, |row| {
                 row.child(dismiss_button(
                     format!("activity-all-whisper-{index}-dismiss"),
+                    row_group,
                     "Mark whisper read",
                     move |cx| {
                         backend::push_ui_action(backend::UiAction::MarkWhisperRead {
@@ -465,11 +490,11 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
             preview,
             timestamp,
         } => {
-            let copy_text = super::format_activity_copy_text("Event", &title, &channel, &preview);
             let event_timestamp = timestamp;
+            let row_group = SharedString::from(format!("activity-row-e-{index}"));
             FeedRow {
                 id: format!("activity-all-event-{index}"),
-                source: "Event",
+                group: row_group.clone(),
                 source_color: colors::info(),
                 title,
                 title_color: colors::text_primary(),
@@ -477,7 +502,7 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
                 preview,
                 timestamp,
                 status: None,
-                copy_text,
+                unread: false,
             }
             .render()
             .on_activate(move |_event, _window, _cx| {
@@ -487,6 +512,7 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
             })
             .child(dismiss_button(
                 format!("activity-all-event-{index}-dismiss"),
+                row_group,
                 "Dismiss event",
                 move |cx| {
                     backend::remove_recent_twitch_event(event_timestamp);
@@ -499,12 +525,10 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
     }
 }
 
-/// One row of the combined activity feed: a source pill and title, a
-/// timestamp, a context line with an optional status pill, a preview and a
-/// copy action.
+/// Compact 2-line Activity inbox row with unread indicator and hover-reveal dismiss.
 struct FeedRow {
     id: String,
-    source: &'static str,
+    group: SharedString,
     source_color: Hsla,
     title: String,
     title_color: Hsla,
@@ -512,14 +536,14 @@ struct FeedRow {
     preview: String,
     timestamp: i64,
     status: Option<String>,
-    copy_text: String,
+    unread: bool,
 }
 
 impl FeedRow {
     fn render(self) -> Stateful<Div> {
         let FeedRow {
             id,
-            source,
+            group,
             source_color,
             title,
             title_color,
@@ -527,28 +551,44 @@ impl FeedRow {
             preview,
             timestamp,
             status,
-            copy_text,
+            unread,
         } = self;
         let timestamp = format_sidebar_timestamp(timestamp);
-        let copy_action_id = format!("{id}-copy");
 
         div()
             .id(SharedString::from(id))
+            .group(group)
             .relative()
             .w_full()
             .px_3()
             .py_2()
-            .pr(px(Spacing::XXXL + Spacing::XS))
+            .pr(px(28.0))
             .cursor_pointer()
+            .bg(if unread {
+                colors::bg_elevated()
+            } else {
+                colors::bg_surface()
+            })
             .border_b_1()
-            .border_color(colors::border())
+            .border_color(colors::border_subtle())
             .hover(|style| style.bg(colors::bg_hover()))
+            .when(unread, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.5))
+                        .bg(source_color),
+                )
+            })
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(3.0))
                     .child(
                         div()
                             .w_full()
@@ -560,34 +600,50 @@ impl FeedRow {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .px_1p5()
-                                            .h(px(18.0))
-                                            .rounded(Radii::sm())
-                                            .bg(source_color.opacity(0.12))
-                                            .flex()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_size(px(FontSize::XS))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(source_color)
-                                                    .child(source),
-                                            ),
-                                    )
+                                    .when(unread, |line| {
+                                        line.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .size(px(6.0))
+                                                .rounded(Radii::full())
+                                                .bg(source_color),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .text_sm()
+                                            .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(title_color)
+                                            .text_color(if unread {
+                                                title_color
+                                            } else {
+                                                title_color.opacity(0.8)
+                                            })
                                             .child(title),
-                                    ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(colors::text_muted())
+                                            .child(context),
+                                    )
+                                    .when_some(status, |line, status| {
+                                        line.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .rounded(Radii::full())
+                                                .bg(colors::accent().opacity(0.16))
+                                                .text_size(px(FontSize::XS))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(colors::accent())
+                                                .child(status),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -599,52 +655,23 @@ impl FeedRow {
                     )
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(colors::text_muted())
-                                    .child(context),
-                            )
-                            .when_some(status, |row, status| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_1p5()
-                                        .rounded(Radii::full())
-                                        .bg(colors::accent().opacity(0.14))
-                                        .child(
-                                            div()
-                                                .text_size(px(FontSize::XS))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(colors::accent_text())
-                                                .child(status),
-                                        ),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
                             .w_full()
                             .truncate()
-                            .text_sm()
-                            .text_color(colors::text_secondary())
+                            .text_xs()
+                            .text_color(if unread {
+                                colors::text_primary()
+                            } else {
+                                colors::text_secondary()
+                            })
                             .child(preview),
-                    )
-                    .child(div().pt_1().child(super::render_activity_copy_action(
-                        copy_action_id,
-                        copy_text,
-                    ))),
+                    ),
             )
     }
 }
 
 fn dismiss_button(
     id: String,
+    row_group: SharedString,
     label: &'static str,
     on_dismiss: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
@@ -653,12 +680,14 @@ fn dismiss_button(
         .absolute()
         .role(Role::Button)
         .aria_label(label)
-        .right_2()
-        .top_2()
-        .w(px(22.0))
-        .h(px(22.0))
+        .right_1p5()
+        .top_1p5()
+        .w(px(20.0))
+        .h(px(20.0))
         .rounded(Radii::sm())
         .cursor_pointer()
+        .opacity(0.0)
+        .group_hover(row_group, |style| style.opacity(1.0))
         .hover(|style| style.bg(colors::hover_surface()))
         .flex()
         .items_center()

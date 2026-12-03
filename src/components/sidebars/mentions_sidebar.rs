@@ -136,6 +136,7 @@ fn render_mentions_empty_state() -> impl IntoElement {
 fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) -> impl IntoElement {
     let item_count = mentions.len();
     let hide_mention_content = backend::streamer_mode::should_hide_mention_content();
+    let unread_keys = std::sync::Arc::new(backend::unread_global_mention_keys());
 
     uniform_list(
         ElementId::Name("mentions-list".into()),
@@ -144,6 +145,10 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
             range
                 .map(|idx| {
                     let (channel, msg) = &mentions[idx];
+                    let is_unread = unread_keys.contains(&(
+                        channel.trim_start_matches('#').to_lowercase(),
+                        msg.id.to_string(),
+                    ));
                     let sender = if hide_mention_content {
                         "Mention".to_string()
                     } else {
@@ -158,7 +163,7 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                     let visible_channel = if hide_mention_content {
                         "Channel hidden".to_string()
                     } else {
-                        channel.to_string()
+                        format!("#{}", channel.trim_start_matches('#'))
                     };
                     let sender_color = if hide_mention_content {
                         colors::text_secondary()
@@ -166,25 +171,38 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                         parse_optional_hex_or(&color, colors::text_primary())
                     };
                     let preview = mention_preview_text(msg, hide_mention_content);
-                    let copy_text = super::format_activity_copy_text(
-                        "Mention",
-                        &sender,
-                        &visible_channel,
-                        &preview,
-                    );
 
                     div()
                         .id(SharedString::from(format!("mention-{}", idx)))
+                        .relative()
                         .w_full()
                         .px_3()
                         .py_2()
                         .cursor_pointer()
+                        .bg(if is_unread {
+                            colors::bg_elevated()
+                        } else {
+                            colors::bg_surface()
+                        })
                         .hover(|s| s.bg(colors::bg_hover()))
-                        .on_activate(move |_event, _window, _cx| {
+                        .when(is_unread, |row| {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(2.5))
+                                    .bg(colors::mention_border()),
+                            )
+                        })
+                        .on_activate(move |_event, _window, cx| {
+                            backend::mark_global_mention_read(&jump_channel, &jump_message_id);
                             backend::push_ui_action(backend::UiAction::JumpToMessage {
                                 channel: jump_channel.clone(),
                                 message_id: jump_message_id.clone(),
                             });
+                            cx.refresh_windows();
                         })
                         .on_right_click(move |_event, _window, _cx| {
                             backend::push_ui_action(backend::UiAction::DismissMention {
@@ -193,12 +211,12 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                             });
                         })
                         .border_b_1()
-                        .border_color(colors::border())
+                        .border_color(colors::border_subtle())
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap_1()
+                                .gap(px(3.0))
                                 .child(
                                     div()
                                         .flex()
@@ -207,13 +225,44 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                                         .gap_2()
                                         .child(
                                             div()
-                                                .text_xs()
-                                                .text_color(colors::text_muted())
-                                                .child(visible_channel),
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .when(is_unread, |line| {
+                                                    line.child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .size(px(6.0))
+                                                            .rounded(Radii::full())
+                                                            .bg(colors::mention_border()),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(if is_unread {
+                                                            sender_color
+                                                        } else {
+                                                            sender_color.opacity(0.8)
+                                                        })
+                                                        .child(sender.to_string()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_xs()
+                                                        .text_color(colors::text_muted())
+                                                        .child(visible_channel),
+                                                ),
                                         )
                                         .when(!timestamp.is_empty(), |s| {
                                             s.child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .text_xs()
                                                     .text_color(colors::text_muted())
                                                     .child(timestamp),
@@ -222,23 +271,16 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                                 )
                                 .child(
                                     div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(sender_color)
-                                        .child(sender.to_string()),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(colors::text_secondary())
+                                        .text_xs()
+                                        .text_color(if is_unread {
+                                            colors::text_primary()
+                                        } else {
+                                            colors::text_secondary()
+                                        })
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .child(preview),
-                                )
-                                .child(div().pt_1().child(super::render_activity_copy_action(
-                                    format!("mention-{idx}-copy"),
-                                    copy_text,
-                                ))),
+                                ),
                         )
                 })
                 .collect()

@@ -1751,6 +1751,45 @@ pub fn mark_visible_global_mentions_read(visible: &[(&str, &str)]) -> bool {
     changed
 }
 
+/// Mark all unread global mentions for the given channels as read when the user
+/// is viewing those channels live on screen.
+pub fn mark_channel_global_mentions_read(channels: &[String]) -> bool {
+    if channels.is_empty() || crate::backend::irc::unread_global_mention_count() == 0 {
+        return false;
+    }
+    let channels: HashSet<_> = channels
+        .iter()
+        .map(|channel| channel.trim().trim_start_matches('#').to_lowercase())
+        .filter(|channel| !channel.is_empty())
+        .collect();
+    let changed = crate::backend::irc::mark_channel_global_mentions_read(&channels);
+    if changed {
+        crate::state::ui_invalidation::request(
+            crate::state::ui_invalidation::UiInvalidation::TopBarState,
+        );
+    }
+    changed
+}
+
+/// Mark a single global mention read (e.g. when clicked from the Activity feed).
+pub fn mark_global_mention_read(channel: &str, message_id: &str) -> bool {
+    let changed = crate::backend::irc::remove_global_mention_unread(channel, message_id);
+    if changed {
+        crate::state::ui_invalidation::request(
+            crate::state::ui_invalidation::UiInvalidation::TopBarState,
+        );
+    }
+    changed
+}
+
+/// Snapshot of unread `(normalized_channel, message_id)` keys for Activity styling.
+pub fn unread_global_mention_keys() -> HashSet<(String, String)> {
+    if crate::backend::blocked_users::resident_visibility_revoked() {
+        return HashSet::new();
+    }
+    crate::backend::irc::unread_global_mention_keys_snapshot()
+}
+
 /// Clear the retained Activity Mentions history.
 pub fn clear_global_mentions() {
     crate::backend::irc::GLOBAL_MENTIONS.write().clear();

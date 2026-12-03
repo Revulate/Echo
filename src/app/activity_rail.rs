@@ -278,7 +278,7 @@ impl EchoApp {
     /// both unread sets are empty, and an unchanged viewport cannot clear anything
     /// the pass that produced the same key did not already clear. The unread counts
     /// are part of the key so newly arrived attention always re-harvests.
-    pub(super) fn mark_observed_activity_read(&mut self, cx: &Context<Self>) -> bool {
+    pub(super) fn mark_observed_activity_read(&mut self, cx: &mut Context<Self>) -> bool {
         let unread_mentions = backend::get_unread_global_mention_count();
         let unread_events = backend::get_unread_twitch_event_count();
         if unread_mentions == 0 && unread_events == 0 {
@@ -286,21 +286,37 @@ impl EchoApp {
             return false;
         }
 
+        let (active_tab_idx, active_splits): (usize, std::collections::HashSet<SplitId>) = {
+            let state = self.app_state.read(cx);
+            (
+                state.active_tab_idx,
+                state
+                    .active_tab()
+                    .layout
+                    .collect_split_ids()
+                    .into_iter()
+                    .collect(),
+            )
+        };
+
         let mut key = {
             let mut hasher = FxHasher::default();
+            active_tab_idx.hash(&mut hasher);
             unread_mentions.hash(&mut hasher);
             unread_events.hash(&mut hasher);
             hasher.finish()
         };
         for (split_id, chat_view) in &self.chat_views {
+            if !active_splits.contains(split_id) {
+                continue;
+            }
             let mut hasher = FxHasher::default();
             split_id.hash(&mut hasher);
-            chat_view
-                .read(cx)
-                .canvas_list
-                .read(cx)
-                .visibility_generation()
-                .hash(&mut hasher);
+            let view = chat_view.read(cx);
+            let list = view.canvas_list.read(cx);
+            view.channel.hash(&mut hasher);
+            list.is_live_following().hash(&mut hasher);
+            list.visibility_generation().hash(&mut hasher);
             key ^= hasher.finish();
         }
         if self.activity_read_visibility_key == Some(key) {
@@ -311,7 +327,10 @@ impl EchoApp {
         let mut visible_mentions: Vec<(&str, &str)> = Vec::new();
         let mut live_following_channels = Vec::new();
 
-        for chat_view in self.chat_views.values() {
+        for (split_id, chat_view) in &self.chat_views {
+            if !active_splits.contains(split_id) {
+                continue;
+            }
             let view = chat_view.read(cx);
             let list = view.canvas_list.read(cx);
             if unread_mentions > 0 {
@@ -321,14 +340,22 @@ impl EchoApp {
                         .map(|message_id| (view.channel.as_str(), message_id.as_ref())),
                 );
             }
-            if unread_events > 0 && list.is_live_following() {
+            if list.is_live_following() && !view.channel.is_empty() {
                 live_following_channels.push(view.channel.clone());
             }
         }
 
-        let mentions = backend::mark_visible_global_mentions_read(&visible_mentions);
-        let events = backend::mark_recent_twitch_events_read_for_channels(&live_following_channels);
-        mentions || events
+        let visible_cleared = backend::mark_visible_global_mentions_read(&visible_mentions);
+        let channel_cleared = backend::mark_channel_global_mentions_read(&live_following_channels);
+        let events_cleared =
+            backend::mark_recent_twitch_events_read_for_channels(&live_following_channels);
+        let changed = visible_cleared || channel_cleared || events_cleared;
+        if changed {
+            self.app_state.update(cx, |state, cx| {
+                state.refresh_activity(cx);
+            });
+        }
+        changed
     }
 
     pub(super) fn render_notification_event_row(
@@ -348,15 +375,6 @@ impl EchoApp {
         } else {
             event.channel.to_string()
         };
-        let copy_text = crate::components::sidebars::format_activity_copy_text(
-            "Event", &title, &channel, &body,
-        );
-        let copy_action_id = {
-            let mut hasher = FxHasher::default();
-            event_timestamp.hash(&mut hasher);
-            copy_text.hash(&mut hasher);
-            format!("activity-event-{}-copy", hasher.finish())
-        };
 
         let row = div()
             .id(SharedString::from(format!(
@@ -365,8 +383,10 @@ impl EchoApp {
             .w_full()
             .px_3()
             .py_2()
+            .bg(colors::bg_surface())
             .border_b_1()
-            .border_color(colors::border())
+            .border_color(colors::border_subtle())
+            .hover(|s| s.bg(colors::bg_hover()))
             .on_right_click(cx.listener(move |_this, _, _window, cx| {
                 backend::remove_recent_twitch_event(event_timestamp);
                 cx.notify();
@@ -401,10 +421,6 @@ impl EchoApp {
                                         .child(timestamp),
                                 )
                             })
-                            .child(crate::components::sidebars::render_activity_copy_action(
-                                copy_action_id,
-                                copy_text,
-                            ))
                             .child(
                                 div()
                                     .id(SharedString::from(format!(

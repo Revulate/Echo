@@ -17,48 +17,6 @@ type SelectSection<T> = Rc<dyn Fn(ActivitySection, &mut Context<T>)>;
 const COMPACT_RAIL_WIDTH_PX: f32 = 240.0;
 const TAB_COUNT_PILL_HEIGHT_PX: f32 = 15.0;
 
-/// Canonical clipboard text for one Activity row.
-///
-/// Callers pass the already privacy-masked strings they render, so streamer
-/// mode cannot leak hidden channel, username, or message content through Copy.
-pub(crate) fn format_activity_copy_text(
-    source: &str,
-    title: &str,
-    context: &str,
-    body: &str,
-) -> String {
-    [source, title, context, body]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Small discoverable clipboard action shared by every Activity row type.
-pub(crate) fn render_activity_copy_action(id: String, copy_text: String) -> impl IntoElement {
-    div()
-        .id(SharedString::from(id))
-        .h(px(22.0))
-        .px_2()
-        .rounded(Radii::sm())
-        .cursor_pointer()
-        .hover(|style| style.bg(colors::hover_surface()))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_activate(move |_event, _window, cx| {
-            crate::utils::copy_text(&copy_text);
-            cx.stop_propagation();
-        })
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(colors::text_secondary())
-                .child("Copy"),
-        )
-}
-
 /// Render the one cross-channel Activity rail around its combined feed or a
 /// source-specific filter. Source tabs show unread attention independently;
 /// retained-history size remains visible through the content itself.
@@ -81,6 +39,10 @@ pub fn render_activity_sidebar<
     let on_select: SelectSection<T> = Rc::new(on_select);
     let on_close = Rc::new(on_close);
     let compact = width < COMPACT_RAIL_WIDTH_PX;
+    let total_unread = counts
+        .mentions
+        .saturating_add(counts.unread_whispers as usize)
+        .saturating_add(counts.events);
 
     div()
         .id("activity-sidebar")
@@ -95,9 +57,10 @@ pub fn render_activity_sidebar<
         .flex_col()
         .child(
             div()
-                .h(px(42.0))
+                .h(px(38.0))
                 .w_full()
                 .px_3()
+                .bg(colors::bg_plate())
                 .flex()
                 .items_center()
                 .justify_between()
@@ -105,24 +68,28 @@ pub fn render_activity_sidebar<
                     div()
                         .min_w_0()
                         .flex()
-                        .items_baseline()
+                        .items_center()
                         .gap_2()
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_base()
+                                .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .child("Activity"),
                         )
-                        .when(!compact, |header| {
+                        .when(total_unread > 0, |header| {
                             header.child(
                                 div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(colors::text_muted())
-                                    .child("Every channel"),
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .py(px(1.0))
+                                    .rounded(Radii::full())
+                                    .bg(colors::accent().opacity(0.16))
+                                    .text_size(px(FontSize::XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors::accent())
+                                    .child(capped_count_label(total_unread)),
                             )
                         }),
                 )
@@ -136,9 +103,9 @@ pub fn render_activity_sidebar<
                             "Close".to_string(),
                         ))
                         .flex_shrink_0()
-                        .w(px(26.0))
-                        .h(px(26.0))
-                        .rounded(Radii::md())
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .rounded(Radii::sm())
                         .cursor_pointer()
                         .hover(|style| style.bg(colors::bg_hover()))
                         .flex()
@@ -161,8 +128,9 @@ pub fn render_activity_sidebar<
                 .h(px(36.0))
                 .w_full()
                 .px_2()
+                .bg(colors::bg_plate())
                 .flex()
-                .items_end()
+                .items_center()
                 .gap_1()
                 .border_b_1()
                 .border_color(colors::border())
@@ -176,13 +144,13 @@ pub fn render_activity_sidebar<
                         },
                         ActivityTab {
                             id: "activity-tab-mentions",
-                            label: "Mention",
+                            label: "Mentions",
                             count: counts.mentions,
                             section: ActivitySection::Mentions,
                         },
                         ActivityTab {
                             id: "activity-tab-whispers",
-                            label: "Whisper",
+                            label: "Whispers",
                             count: counts.unread_whispers as usize,
                             section: ActivitySection::Whispers,
                         },
@@ -234,23 +202,35 @@ fn render_activity_tab<T: 'static>(
     div()
         .id(id)
         .relative()
-        .h(px(32.0))
+        .h(px(26.0))
         .flex_1()
         .min_w_0()
         .overflow_hidden()
-        .px(px(Spacing::XXS))
-        .rounded_t(Radii::md())
+        .px(px(Spacing::XS))
+        .rounded(Radii::md())
+        .border_1()
+        .border_color(if active {
+            colors::accent().opacity(0.45)
+        } else {
+            transparent_black()
+        })
         .cursor_pointer()
         .bg(if active {
-            colors::accent().opacity(0.1)
+            colors::accent().opacity(0.14)
         } else {
-            colors::bg_surface()
+            transparent_black()
         })
-        .hover(|style| style.bg(colors::bg_hover()))
+        .hover(|style| {
+            style.bg(if active {
+                colors::accent().opacity(0.2)
+            } else {
+                colors::bg_hover()
+            })
+        })
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(Spacing::XXS))
+        .gap(px(Spacing::XS))
         .on_activate(cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
             on_select(section, cx);
             cx.stop_propagation();
@@ -266,7 +246,7 @@ fn render_activity_tab<T: 'static>(
                     FontWeight::MEDIUM
                 })
                 .text_color(if active {
-                    colors::accent()
+                    colors::text_primary()
                 } else {
                     colors::text_secondary()
                 })
@@ -279,11 +259,7 @@ fn render_activity_tab<T: 'static>(
                     .w(px(5.0))
                     .h(px(5.0))
                     .rounded(Radii::full())
-                    .bg(if active {
-                        colors::accent()
-                    } else {
-                        colors::text_muted()
-                    }),
+                    .bg(colors::accent()),
             )
         })
         .when(count > 0 && !compact, |tab| {
@@ -296,7 +272,7 @@ fn render_activity_tab<T: 'static>(
                     .px(px(Spacing::XS))
                     .rounded(Radii::full())
                     .bg(if active {
-                        colors::accent().opacity(0.18)
+                        colors::accent().opacity(0.22)
                     } else {
                         colors::bg_elevated()
                     })
@@ -310,22 +286,10 @@ fn render_activity_tab<T: 'static>(
                             .text_color(if active {
                                 colors::accent()
                             } else {
-                                colors::text_muted()
+                                colors::text_secondary()
                             })
                             .child(count_label),
                     ),
-            )
-        })
-        .when(active, |tab| {
-            tab.child(
-                div()
-                    .absolute()
-                    .left_2()
-                    .right_2()
-                    .bottom_0()
-                    .h(px(2.0))
-                    .rounded_t(Radii::xs())
-                    .bg(colors::accent()),
             )
         })
 }

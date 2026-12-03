@@ -248,12 +248,6 @@ fn render_whispers_list(
                     } else {
                         thread.last_message.clone()
                     };
-                    let copy_text = super::format_activity_copy_text(
-                        "Whisper",
-                        &visible_username,
-                        "Direct message",
-                        &preview,
-                    );
 
                     div()
                         .id(SharedString::from(format!("whisper-{idx}")))
@@ -343,7 +337,6 @@ fn render_whispers_list(
                                     username,
                                     unread,
                                     can_compose,
-                                    copy_text,
                                 )),
                         )
                 })
@@ -359,7 +352,6 @@ fn render_whisper_row_actions(
     username: String,
     unread: u32,
     can_compose: bool,
-    copy_text: String,
 ) -> impl IntoElement {
     let username_for_reply = username.clone();
     let username_for_mark_read = username;
@@ -368,81 +360,59 @@ fn render_whisper_row_actions(
         .pt_1()
         .flex()
         .items_center()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .text_color(colors::text_muted())
-                .child(if can_compose {
-                    SharedString::from("Reply opens the Whispers split. Right-click marks read.")
-                } else if unread > 0 {
-                    SharedString::from("Replies are unavailable. Mark read keeps the thread tidy.")
-                } else {
-                    SharedString::from("Replies are unavailable until whisper sending is restored.")
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(super::render_activity_copy_action(
-                    format!("whisper-{index}-copy"),
-                    copy_text,
-                ))
-                .when(can_compose, |el| {
-                    el.child(
+        .justify_end()
+        .gap_1p5()
+        .when(can_compose, |el| {
+            el.child(
+                div()
+                    .id(("whisper-reply", index))
+                    .px_2()
+                    .h(px(22.0))
+                    .rounded(Radii::sm())
+                    .cursor_pointer()
+                    .bg(colors::accent().opacity(0.12))
+                    .hover(|s| s.bg(colors::accent().opacity(0.2)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_activate(move |_event, _window, _cx| {
+                        backend::push_ui_action(backend::UiAction::ComposeWhisper {
+                            username: username_for_reply.clone(),
+                            channel: None,
+                        });
+                    })
+                    .child(
                         div()
-                            .id(("whisper-reply", index))
-                            .px_2()
-                            .h(px(22.0))
-                            .rounded(Radii::sm())
-                            .cursor_pointer()
-                            .bg(colors::accent().opacity(0.12))
-                            .hover(|s| s.bg(colors::accent().opacity(0.2)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_activate(move |_event, _window, _cx| {
-                                backend::push_ui_action(backend::UiAction::ComposeWhisper {
-                                    username: username_for_reply.clone(),
-                                    channel: None,
-                                });
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors::accent_text())
-                                    .child("Reply"),
-                            ),
-                    )
-                })
-                .when(unread > 0, |el| {
-                    el.child(
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors::accent_text())
+                            .child("Reply"),
+                    ),
+            )
+        })
+        .when(unread > 0, |el| {
+            el.child(
+                div()
+                    .id(("whisper-mark-read", index))
+                    .px_2()
+                    .h(px(22.0))
+                    .rounded(Radii::sm())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(colors::bg_hover()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_activate(move |_event, _window, _cx| {
+                        backend::push_ui_action(backend::UiAction::MarkWhisperRead {
+                            username: username_for_mark_read.clone(),
+                        });
+                    })
+                    .child(
                         div()
-                            .id(("whisper-mark-read", index))
-                            .px_2()
-                            .h(px(22.0))
-                            .rounded(Radii::sm())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(colors::bg_hover()))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_activate(move |_event, _window, _cx| {
-                                backend::push_ui_action(backend::UiAction::MarkWhisperRead {
-                                    username: username_for_mark_read.clone(),
-                                });
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(colors::text_secondary())
-                                    .child("Mark read"),
-                            ),
-                    )
-                }),
-        )
+                            .text_xs()
+                            .text_color(colors::text_secondary())
+                            .child("Mark read"),
+                    ),
+            )
+        })
 }

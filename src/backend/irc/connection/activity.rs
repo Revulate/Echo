@@ -175,6 +175,29 @@ pub(crate) fn mark_visible_global_mentions_read(visible: &HashSet<(String, Strin
     changed
 }
 
+/// Mark every unread mention for the given visible, live-following channels as
+/// read so visiting a channel clears its stale/caught-up notifications just
+/// like standard chat clients.
+pub(crate) fn mark_channel_global_mentions_read(channels: &HashSet<String>) -> bool {
+    if channels.is_empty() {
+        return false;
+    }
+    let mut unread = GLOBAL_UNREAD_MENTIONS.write();
+    let before = unread.len();
+    unread.retain(|(channel, _)| !channels.contains(channel));
+    let changed = before != unread.len();
+    if changed {
+        crate::backend::activity_persistence::mark_dirty();
+    }
+    changed
+}
+
+/// Snapshot of currently unread `(normalized_channel, message_id)` keys so the
+/// Activity UI can distinguish unread items from already-read history.
+pub(crate) fn unread_global_mention_keys_snapshot() -> HashSet<(String, String)> {
+    GLOBAL_UNREAD_MENTIONS.read().clone()
+}
+
 /// Drop unread keys whose retained Activity row was filtered or evicted.
 pub(crate) fn reconcile_global_mention_unread() {
     let retained: HashSet<_> = GLOBAL_MENTIONS
