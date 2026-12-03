@@ -1029,6 +1029,7 @@ impl Render for EmotePickerPopout {
         self.grid.focus_order.begin();
         let search_header = self.render_search_header(window, cx);
         let tab_bar = grid::render_tab_bar(self, cx);
+        let provider_bar = grid::render_provider_filter_bar(self, cx);
         let content = rows::render_grid(self, cx);
         let load_more_warning = self.grid.show_load_more_warning.then(|| {
             render_load_more_warning(
@@ -1088,6 +1089,7 @@ impl Render for EmotePickerPopout {
             }))
             .child(search_header)
             .child(tab_bar)
+            .child(provider_bar)
             .child(content)
             .child(grid::render_inspector_footer(self))
             .when_some(load_more_warning, |s, warning| s.child(warning))

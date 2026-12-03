@@ -2182,8 +2182,8 @@ impl ChatInputRenderer {
             || send_feedback.is_some()
             || send_blocked
             || eligibility_text.is_some()
-            || is_unified_input
-            || show_char_counter;
+            || is_unified_input;
+        let show_inline_char_counter = show_char_counter && !show_context_row;
 
         let context_text = if !show_context_row {
             String::new()
@@ -2234,7 +2234,9 @@ impl ChatInputRenderer {
             format!("Message #{}", channel)
         };
 
-        let actions_reserved_width = if show_send_button { 108.0 } else { 44.0 };
+        let inline_counter_width = if show_inline_char_counter { 46.0 } else { 0.0 };
+        let actions_reserved_width =
+            (if show_send_button { 108.0 } else { 44.0 }) + inline_counter_width;
         let preview_width = Self::draft_preview_width(draft_preview.as_ref());
         let composer_available_width = pane_width
             - 12.0
@@ -2347,20 +2349,10 @@ impl ChatInputRenderer {
             .h(px(composer_height))
             .flex_shrink_0()
             .w_full()
+            .px(px(Spacing::SM))
+            .py(px(Spacing::XS))
             .overflow_hidden()
-            .bg(if send_pulse_active {
-                colors::bg_elevated().blend(colors::accent().opacity(0.16))
-            } else {
-                colors::bg_elevated()
-            })
-            .border_t_1()
-            .border_color(if send_pulse_active {
-                colors::accent()
-            } else if is_focused && !reply_visible {
-                colors::accent()
-            } else {
-                colors::border_subtle()
-            })
+            .bg(colors::bg_surface())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_this, _event: &MouseDownEvent, window, cx| {
@@ -2374,13 +2366,26 @@ impl ChatInputRenderer {
                 div()
                     .id("chat-input-shell")
                     .w_full()
-                    .h(px((composer_height - 1.0).max(0.0)))
+                    .h(px((composer_height - Spacing::XS * 2.0).max(0.0)))
                     .flex_none()
                     .min_h_0()
                     .overflow_hidden()
+                    .rounded(Radii::lg())
+                    .border_1()
+                    .border_color(if send_pulse_active {
+                        colors::accent()
+                    } else if is_focused {
+                        colors::accent().opacity(0.65)
+                    } else {
+                        colors::border()
+                    })
                     .pr(px(actions_reserved_width + rail_width))
                     .flex()
-                    .bg(colors::bg_elevated())
+                    .bg(if send_pulse_active {
+                        colors::bg_elevated().blend(colors::accent().opacity(0.16))
+                    } else {
+                        colors::bg_elevated()
+                    })
                     .child(
                         div()
                             .id("chat-input-field")
@@ -2814,16 +2819,35 @@ impl ChatInputRenderer {
                 div()
                     .id("chat-input-actions-overlay")
                     .absolute()
-                    .top_0()
-                    .right_0()
-                    .bottom_0()
+                    .top(px(Spacing::XS + 1.0))
+                    .right(px(Spacing::SM + 1.0))
+                    .bottom(px(Spacing::XS + 1.0))
                     .w(px(actions_reserved_width + rail_width))
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap_0()
-                    .border_l_1()
-                    .border_color(colors::border_subtle())
+                    .when(show_inline_char_counter, |actions| {
+                        actions.child(
+                            div()
+                                .flex_shrink_0()
+                                .pr(px(Spacing::XS))
+                                .text_size(px(COMPOSER_SECONDARY_TEXT_PX))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if input_char_count
+                                    > config::TWITCH_MESSAGE_CHAR_LIMIT
+                                {
+                                    colors::error()
+                                } else {
+                                    colors::text_muted()
+                                })
+                                .child(format!(
+                                    "{}/{}",
+                                    input_char_count,
+                                    config::TWITCH_MESSAGE_CHAR_LIMIT
+                                )),
+                        )
+                    })
                     .when_some(rail_plan, |actions, plan| {
                         actions.child(render_room_state_rail(
                             split_id.as_u64(),

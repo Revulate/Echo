@@ -957,6 +957,7 @@ pub struct EmotePickerCore {
     pub channel: String,
     pub search_query: String,
     pub active_tab: EmoteTab,
+    pub provider_filter: Option<EmoteProvider>,
     pub categories: CachedCategories,
     pub grid_items: Vec<GridItem>,
     pub flat_emotes: Vec<Arc<Emote>>,
@@ -983,6 +984,7 @@ impl EmotePickerCore {
             channel,
             search_query: String::new(),
             active_tab: EmoteTab::Channel,
+            provider_filter: None,
             categories: Arc::new(vec![]),
             grid_items: Vec::new(),
             flat_emotes: Vec::new(),
@@ -1122,6 +1124,18 @@ impl EmotePickerCore {
             return;
         }
         self.active_tab = tab;
+        if tab == EmoteTab::Emoji {
+            self.provider_filter = None;
+        }
+        self.rebuild_grid();
+    }
+
+    /// Filter the active tab/search to a single emote provider (or `None` for all).
+    pub fn set_provider_filter(&mut self, provider: Option<EmoteProvider>) {
+        if self.provider_filter == provider {
+            return;
+        }
+        self.provider_filter = provider;
         self.rebuild_grid();
     }
 
@@ -1398,11 +1412,13 @@ impl EmotePickerCore {
         if !self.search_query.is_empty() {
             let preferences = RankingPreferences::snapshot();
             self.cached_favorites = preferences.favorites.clone();
+            let provider_filter = self.provider_filter;
             let matching: Vec<Arc<Emote>> = self
                 .search_index
                 .rank_with_preferences(&self.search_query, &preferences, None, false)
                 .into_iter()
                 .map(|ranked| ranked.emote)
+                .filter(|emote| provider_filter.is_none_or(|p| emote.provider == p))
                 .collect();
 
             if !matching.is_empty() {
@@ -1420,20 +1436,32 @@ impl EmotePickerCore {
 
         self.cached_favorites = get_preferences().favorites_set().clone();
 
+        let filtered_storage: Vec<Arc<Emote>>;
+        let source: &[Arc<Emote>] = if let Some(provider) = self.provider_filter {
+            filtered_storage = all
+                .iter()
+                .filter(|emote| emote.provider == provider)
+                .cloned()
+                .collect();
+            &filtered_storage
+        } else {
+            &all
+        };
+
         match self.active_tab {
-            EmoteTab::Favorites => self.build_favorites_grid(&all),
-            EmoteTab::Recent => self.build_recent_grid(&all),
+            EmoteTab::Favorites => self.build_favorites_grid(source),
+            EmoteTab::Recent => self.build_recent_grid(source),
             EmoteTab::Subs => {
-                let usage_counts = self.build_usage_counts(&all);
-                self.build_subs_grid(&all, &usage_counts);
+                let usage_counts = self.build_usage_counts(source);
+                self.build_subs_grid(source, &usage_counts);
             }
             EmoteTab::Channel => {
-                let usage_counts = self.build_usage_counts(&all);
-                self.build_channel_grid(&all, &usage_counts);
+                let usage_counts = self.build_usage_counts(source);
+                self.build_channel_grid(source, &usage_counts);
             }
             EmoteTab::Global => {
-                let usage_counts = self.build_usage_counts(&all);
-                self.build_global_grid(&all, &usage_counts);
+                let usage_counts = self.build_usage_counts(source);
+                self.build_global_grid(source, &usage_counts);
             }
             EmoteTab::Emoji => self.build_emoji_grid(&all),
         }

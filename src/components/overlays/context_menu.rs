@@ -88,6 +88,16 @@ impl ContextMenuItem {
         }
     }
 
+    pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
+        if let Self::Action {
+            icon: ref mut slot, ..
+        } = self
+        {
+            *slot = Some(icon.into());
+        }
+        self
+    }
+
     pub fn destructive(
         label: impl Into<String>,
         action: impl Fn() + Send + Sync + 'static,
@@ -964,50 +974,59 @@ impl ContextMenu {
         let mut items = Vec::new();
 
         if is_whisper {
-            items.push(ContextMenuItem::action("Reply to whisper", {
-                let sender = sender.clone();
-                let channel = channel.clone();
-                move || {
-                    backend::push_ui_action(backend::UiAction::ComposeWhisper {
-                        username: sender.clone(),
-                        channel: Some(channel.clone()),
-                    });
-                }
-            }));
+            items.push(
+                ContextMenuItem::action("Reply to whisper", {
+                    let sender = sender.clone();
+                    let channel = channel.clone();
+                    move || {
+                        backend::push_ui_action(backend::UiAction::ComposeWhisper {
+                            username: sender.clone(),
+                            channel: Some(channel.clone()),
+                        });
+                    }
+                })
+                .with_icon("↩"),
+            );
             items.push(ContextMenuItem::divider());
         } else if allow_remote_actions {
-            items.push(ContextMenuItem::action("Reply to message", {
-                let channel = channel.clone();
-                let message_id = message_id.clone();
-                let sender = sender.clone();
-                let display_name = display_name.clone();
-                let content = content.clone();
-                move || {
-                    backend::push_ui_action(backend::UiAction::Reply {
-                        channel: channel.clone(),
-                        source_split_id,
-                        message_id: message_id.clone(),
-                        sender: sender.clone(),
-                        display_name: display_name.clone(),
-                        content: content.clone(),
-                    });
-                }
-            }));
+            items.push(
+                ContextMenuItem::action("Reply to message", {
+                    let channel = channel.clone();
+                    let message_id = message_id.clone();
+                    let sender = sender.clone();
+                    let display_name = display_name.clone();
+                    let content = content.clone();
+                    move || {
+                        backend::push_ui_action(backend::UiAction::Reply {
+                            channel: channel.clone(),
+                            source_split_id,
+                            message_id: message_id.clone(),
+                            sender: sender.clone(),
+                            display_name: display_name.clone(),
+                            content: content.clone(),
+                        });
+                    }
+                })
+                .with_icon("↩"),
+            );
 
-            items.push(ContextMenuItem::action("View thread", {
-                let channel = channel.clone();
-                let message_id = message_id.clone();
-                let x = self.state.x;
-                let y = self.state.y;
-                move || {
-                    backend::push_ui_action(backend::UiAction::ViewThread {
-                        message_id: message_id.clone(),
-                        channel: channel.clone(),
-                        x,
-                        y,
-                    });
-                }
-            }));
+            items.push(
+                ContextMenuItem::action("View thread", {
+                    let channel = channel.clone();
+                    let message_id = message_id.clone();
+                    let x = self.state.x;
+                    let y = self.state.y;
+                    move || {
+                        backend::push_ui_action(backend::UiAction::ViewThread {
+                            message_id: message_id.clone(),
+                            channel: channel.clone(),
+                            x,
+                            y,
+                        });
+                    }
+                })
+                .with_icon("💬"),
+            );
             items.push(ContextMenuItem::divider());
         }
 
@@ -1017,10 +1036,12 @@ impl ContextMenu {
                 move || {
                     utils::copy_text(&content);
                 }
-            }),
+            })
+            .with_icon("⧉"),
             ContextMenuItem::action("Copy full message", move || {
                 utils::copy_text(&full_message);
-            }),
+            })
+            .with_icon("📋"),
             ContextMenuItem::action("Quote into composer", {
                 let channel = channel.clone();
                 let content = content.clone();
@@ -1032,7 +1053,8 @@ impl ContextMenu {
                         quote: true,
                     });
                 }
-            }),
+            })
+            .with_icon("❝"),
             ContextMenuItem::action("Insert message text", {
                 let channel = channel.clone();
                 let content = content.clone();
@@ -1044,7 +1066,8 @@ impl ContextMenu {
                         quote: false,
                     });
                 }
-            }),
+            })
+            .with_icon("↳"),
         ]);
 
         if !is_whisper
@@ -1945,57 +1968,89 @@ fn render_menu_item(
                 )
                 .into_any_element()
         }
-        ContextMenuItem::Submenu { label, items: _ } => div()
-            .id(item_id)
-            .w_full()
-            .h(px(MenuMetrics::ITEM_HEIGHT))
-            .px(px(MenuMetrics::ITEM_PADDING_X))
-            .cursor_default()
-            .when(is_selected, |s| s.bg(colors::bg_hover()))
-            .hover(|s| s.bg(colors::bg_hover()))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _window, cx| {
-                    if level == MenuLevel::Primary {
+        ContextMenuItem::Submenu { label, items: _ } => {
+            let is_moderate = label.eq_ignore_ascii_case("moderate");
+            let submenu_color = if is_moderate {
+                colors::error()
+            } else {
+                colors::text_primary()
+            };
+            div()
+                .id(item_id)
+                .w_full()
+                .h(px(MenuMetrics::ITEM_HEIGHT))
+                .px(px(MenuMetrics::ITEM_PADDING_X))
+                .cursor_default()
+                .when(is_selected, |s| {
+                    s.bg(if is_moderate {
+                        colors::error().opacity(0.12)
+                    } else {
+                        colors::bg_hover()
+                    })
+                })
+                .hover(move |s| {
+                    s.bg(if is_moderate {
+                        colors::error().opacity(0.12)
+                    } else {
+                        colors::bg_hover()
+                    })
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _window, cx| {
+                        if level == MenuLevel::Primary {
+                            this.activate_submenu(idx);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, _, _window, cx| {
+                    if level == MenuLevel::Primary
+                        && (this.state.active_submenu != Some(idx)
+                            || this.state.selected_index != Some(idx))
+                    {
                         this.activate_submenu(idx);
                         cx.notify();
                     }
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, _, _window, cx| {
-                if level == MenuLevel::Primary
-                    && (this.state.active_submenu != Some(idx)
-                        || this.state.selected_index != Some(idx))
-                {
-                    this.activate_submenu(idx);
-                    cx.notify();
-                }
-            }))
-            .flex()
-            .items_center()
-            .gap(px(MenuMetrics::ITEM_GAP))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .text_size(px(MenuMetrics::ITEM_TEXT))
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_color(colors::text_primary())
-                    .font_weight(if is_selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_size(px(MenuMetrics::ITEM_TEXT))
-                    .text_color(colors::text_muted())
-                    .child("›"),
-            )
-            .into_any_element(),
+                }))
+                .flex()
+                .items_center()
+                .gap(px(MenuMetrics::ITEM_GAP))
+                .when(is_moderate, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(MenuMetrics::ITEM_TEXT))
+                            .text_color(submenu_color)
+                            .child("🛡"),
+                    )
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(MenuMetrics::ITEM_TEXT))
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_color(submenu_color)
+                        .font_weight(if is_selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(MenuMetrics::ITEM_TEXT))
+                        .text_color(if is_moderate {
+                            submenu_color.opacity(0.8)
+                        } else {
+                            colors::text_muted()
+                        })
+                        .child("›"),
+                )
+                .into_any_element()
+        }
         ContextMenuItem::Divider => div()
             .w_full()
             .h(px(1.0))

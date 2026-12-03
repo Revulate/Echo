@@ -449,6 +449,14 @@ impl PickerGrid {
         self.prefetch_after_view_change();
     }
 
+    pub(super) fn set_provider_filter(&mut self, provider: Option<crate::backend::EmoteProvider>) {
+        self.core.set_provider_filter(provider);
+        self.reset_visible_emote_limit();
+        self.rebuild_virtual_rows();
+        self.reset_selection_to_first();
+        self.prefetch_after_view_change();
+    }
+
     pub(super) fn toggle_favorite(&mut self, emote: &Emote) {
         self.core.toggle_favorite(emote);
         self.rebuild_virtual_rows();
@@ -725,6 +733,104 @@ pub(super) fn toggle_hide_load_more_warning<S: PickerShell>(this: &mut S, cx: &m
 pub(super) fn select_tab<S: PickerShell>(this: &mut S, tab: EmoteTab, cx: &mut Context<S>) {
     this.grid_mut().select_tab(tab);
     cx.notify();
+}
+
+pub(super) fn select_provider_filter<S: PickerShell>(
+    this: &mut S,
+    provider: Option<crate::backend::EmoteProvider>,
+    cx: &mut Context<S>,
+) {
+    this.grid_mut().set_provider_filter(provider);
+    cx.notify();
+}
+
+pub(super) fn render_provider_filter_bar<S: PickerShell>(
+    this: &mut S,
+    cx: &mut Context<S>,
+) -> AnyElement {
+    use crate::backend::EmoteProvider;
+
+    let grid = this.grid();
+    if grid.core.active_tab == EmoteTab::Emoji {
+        return div().into_any_element();
+    }
+
+    let current = grid.core.provider_filter;
+    let total_shown = grid.core.flat_emotes.len();
+    const FILTERS: [(&str, Option<EmoteProvider>); 5] = [
+        ("All", None),
+        ("7TV", Some(EmoteProvider::SevenTV)),
+        ("BTTV", Some(EmoteProvider::BTTV)),
+        ("FFZ", Some(EmoteProvider::FFZ)),
+        ("Twitch", Some(EmoteProvider::Twitch)),
+    ];
+
+    div()
+        .id("emote-picker-provider-bar")
+        .w_full()
+        .h(px(28.0))
+        .flex_shrink_0()
+        .px_2p5()
+        .bg(colors::bg_plate())
+        .border_b_1()
+        .border_color(colors::border_subtle())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(FILTERS.into_iter().map(|(label, provider)| {
+                    let active = current == provider;
+                    div()
+                        .id(SharedString::from(format!("picker-prov-{label}")))
+                        .role(Role::Button)
+                        .aria_label(SharedString::new_static(label))
+                        .aria_selected(active)
+                        .px_2()
+                        .py(px(1.5))
+                        .rounded(Radii::sm())
+                        .bg(if active {
+                            colors::accent_transparent(0.16)
+                        } else {
+                            transparent_black()
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            colors::accent().opacity(0.45)
+                        } else {
+                            transparent_black()
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(colors::bg_hover()))
+                        .text_xs()
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if active {
+                            colors::text_primary()
+                        } else {
+                            colors::text_muted()
+                        })
+                        .on_picker_activate(cx.listener(move |this: &mut S, _, _window, cx| {
+                            select_provider_filter(this, provider, cx);
+                        }))
+                        .child(label)
+                })),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(colors::text_muted())
+                .child(format!("{total_shown}")),
+        )
+        .into_any_element()
 }
 
 pub(super) fn toggle_favorite<S: PickerShell>(this: &mut S, emote: &Emote, cx: &mut Context<S>) {
@@ -1113,15 +1219,23 @@ pub(super) fn render_tab_bar<S: PickerShell>(this: &mut S, cx: &mut Context<S>) 
                         .track_focus(focus)
                         .map(|s| if style.compact { s.px_2() } else { s.px_3() })
                         .py_1()
-                        .rounded(Radii::sm())
+                        .rounded(Radii::md())
+                        .border_1()
+                        .border_color(if is_selected {
+                            colors::accent().opacity(0.5)
+                        } else {
+                            transparent_black()
+                        })
                         .cursor_pointer()
                         .flex_shrink_0()
-                        .when(is_selected, |s| {
-                            s.bg(colors::bg_hover())
-                                .border_b_2()
-                                .border_color(colors::accent())
+                        .when(is_selected, |s| s.bg(colors::accent_transparent(0.16)))
+                        .hover(|s| {
+                            s.bg(if is_selected {
+                                colors::accent_transparent(0.22)
+                            } else {
+                                colors::bg_hover()
+                            })
                         })
-                        .hover(|s| s.bg(colors::bg_hover()))
                         .on_picker_activate(cx.listener(move |this: &mut S, _, _window, cx| {
                             select_tab(this, tab, cx);
                         }))

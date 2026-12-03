@@ -228,7 +228,7 @@ pub(super) fn render_embed_preview(
             if _url.contains("twitch.tv") {
                 rgb(0x9146FF)
             } else {
-                theme_colors::text_secondary().into()
+                theme_colors::border().into()
             }
         }
     };
