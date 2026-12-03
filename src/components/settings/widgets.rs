@@ -2551,8 +2551,13 @@ pub fn select_buttons<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'stat
     )
     .flex()
     .flex_wrap()
-    .gap_1()
-    .rounded(Radii::sm())
+    .items_center()
+    .gap(px(2.0))
+    .p(px(2.0))
+    .rounded(Radii::md())
+    .bg(colors::bg_plate())
+    .border_1()
+    .border_color(colors::border())
     .on_key_down(key_listener)
     .children(options.iter().enumerate().map(|(index, opt)| {
         let is_selected = opt.value == selected;
@@ -2576,26 +2581,26 @@ pub fn select_buttons<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'stat
             .aria_size_of_set(count)
             .when(is_selected, |el| el.aria_active_descendant())
             .px(px(SettingsMetrics::SEGMENTED_PADDING_X))
-            .py(px(SettingsMetrics::SEGMENTED_PADDING_Y))
-            .min_h(px(SettingsMetrics::CONTROL_MIN_HEIGHT))
+            .py(px(3.0))
+            .min_h(px(24.0))
             .flex()
             .items_center()
             .rounded(Radii::sm())
             .bg(if is_selected {
-                colors::accent_transparent(0.12)
+                colors::accent_transparent(0.16)
             } else {
-                colors::bg_surface()
+                transparent_black()
             })
             .border_1()
             .border_color(if is_selected {
-                colors::accent()
+                colors::accent().opacity(0.55)
             } else {
-                colors::border()
+                transparent_black()
             })
             .cursor_pointer()
             .hover(|s| {
                 s.bg(if is_selected {
-                    colors::accent_transparent(0.18)
+                    colors::accent_transparent(0.22)
                 } else {
                     colors::bg_hover()
                 })
@@ -2605,7 +2610,8 @@ pub fn select_buttons<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'stat
             }))
             .child(
                 div()
-                    .text_size(px(SettingsMetrics::LABEL_TEXT))
+                    .whitespace_nowrap()
+                    .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
                     .font_weight(if is_selected {
                         FontWeight::MEDIUM
                     } else {

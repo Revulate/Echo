@@ -35,7 +35,7 @@ use crate::components::settings::settings_navigation::{
     resolve_requested_section_slug, restore_location, section_descriptor, section_slug,
     setting_target_by_id,
 };
-use crate::components::settings::settings_page::{SettingsPageScroll, breadcrumb, content_header};
+use crate::components::settings::settings_page::{SettingsPageScroll, content_header};
 use crate::components::settings::widgets::{
     SettingsDisclosureState, SettingsMetrics, SettingsPageUi, focus_ring, is_activation_key,
 };
@@ -410,6 +410,8 @@ pub struct SettingsSurface {
     tree_focus_visible: bool,
     /// Whether the pinned live chat preview dock is expanded on visual pages.
     preview_visible: bool,
+    /// When true, show a consolidated audit of non-default settings.
+    modified_only: bool,
     /// Focus target to restore when a modal host closes.
     focus_return: Option<WeakFocusHandle>,
 }
@@ -469,6 +471,7 @@ impl SettingsSurface {
             focus_tree_on_open: true,
             tree_focus_visible: false,
             preview_visible: true,
+            modified_only: false,
             focus_return: None,
         }
     }
@@ -1576,13 +1579,20 @@ fn render_top_bar<T: SettingsSurfaceHost>(
         })
         .child(title_block)
         .child(
-            div().flex_1().min_w_0().flex().items_center().child(
-                div()
-                    .w_full()
-                    .max_w(px(520.0))
-                    .min_w_0()
-                    .child(render_search(host, window, cx)),
-            ),
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .max_w(px(500.0))
+                        .min_w_0()
+                        .child(render_search(host, window, cx)),
+                )
+                .child(render_modified_filter_chip(host, cx)),
         )
         .when_some(status, |bar, status| {
             bar.child(
@@ -1613,6 +1623,377 @@ fn render_top_bar<T: SettingsSurfaceHost>(
         .when(show_os_controls, |bar| {
             bar.child(render_popout_window_controls(cx))
         })
+        .into_any_element()
+}
+
+struct ModifiedSettingEntry {
+    label: &'static str,
+    section_label: &'static str,
+    setting_id: &'static str,
+    value: String,
+}
+
+fn collect_modified_settings() -> Vec<ModifiedSettingEntry> {
+    use crate::backend::settings as s;
+    let defaults = super::widgets::settings_defaults();
+    let mut entries = Vec::new();
+
+    let theme = s::get_theme().unwrap_or_else(|| "Dark".to_string());
+    let default_theme = defaults.theme.as_deref().unwrap_or("Dark");
+    if !theme.eq_ignore_ascii_case(default_theme) {
+        entries.push(ModifiedSettingEntry {
+            label: "Theme",
+            section_label: "Appearance",
+            setting_id: "appearance.color-theme",
+            value: theme,
+        });
+    }
+
+    let accent = s::get_primary_accent_color();
+    if !accent.eq_ignore_ascii_case(&defaults.primary_accent_color) {
+        entries.push(ModifiedSettingEntry {
+            label: "Accent color",
+            section_label: "Appearance",
+            setting_id: "appearance.primary-accent",
+            value: accent,
+        });
+    }
+
+    if let Some(primary_text) = s::get_primary_text_color() {
+        entries.push(ModifiedSettingEntry {
+            label: "Primary text color",
+            section_label: "Appearance",
+            setting_id: "appearance.primary-text",
+            value: primary_text,
+        });
+    }
+
+    let switch_style = s::get_switch_on_style();
+    if switch_style != defaults.switch_on_style {
+        entries.push(ModifiedSettingEntry {
+            label: "Switch color",
+            section_label: "Appearance",
+            setting_id: "appearance.switch-color",
+            value: format!("{switch_style:?}"),
+        });
+    }
+
+    let tab_placement = s::get_tab_placement();
+    if tab_placement != defaults.tab_placement {
+        entries.push(ModifiedSettingEntry {
+            label: "Tab placement",
+            section_label: "Appearance",
+            setting_id: "appearance.tab-placement",
+            value: format!("{tab_placement:?}"),
+        });
+    }
+
+    let font_scale = s::get_font_scale();
+    if super::widgets::setting_float_modified(font_scale, defaults.font_scale) {
+        entries.push(ModifiedSettingEntry {
+            label: "Text size",
+            section_label: "Appearance",
+            setting_id: "appearance.text-size",
+            value: format!("{}%", (font_scale * 100.0).round() as i32),
+        });
+    }
+
+    let emote_scale = s::get_emote_scale();
+    if super::widgets::setting_float_modified(emote_scale, defaults.emote_scale) {
+        entries.push(ModifiedSettingEntry {
+            label: "Emote size",
+            section_label: "Appearance",
+            setting_id: "appearance.emote-size",
+            value: format!("{}%", (emote_scale * 100.0).round() as i32),
+        });
+    }
+
+    let density = s::get_chat_density();
+    if density != defaults.chat_density {
+        entries.push(ModifiedSettingEntry {
+            label: "Message density",
+            section_label: "Appearance",
+            setting_id: "appearance.message-density",
+            value: format!("{density:?}"),
+        });
+    }
+
+    let username_mode = s::get_username_display_mode();
+    if username_mode != defaults.username_display_mode {
+        entries.push(ModifiedSettingEntry {
+            label: "Username style",
+            section_label: "Chat",
+            setting_id: "appearance.username-style",
+            value: format!("{username_mode:?}"),
+        });
+    }
+
+    let timestamps = s::get_show_message_timestamps();
+    if timestamps != defaults.show_message_timestamps {
+        entries.push(ModifiedSettingEntry {
+            label: "Message timestamps",
+            section_label: "Chat",
+            setting_id: "chat.timestamps",
+            value: if timestamps { "On" } else { "Off" }.to_string(),
+        });
+    }
+
+    let unified = s::get_unified_input_mode();
+    if unified != defaults.unified_input_mode {
+        entries.push(ModifiedSettingEntry {
+            label: "Unified input mode",
+            section_label: "Chat",
+            setting_id: "chat.unified-input-mode",
+            value: if unified { "On" } else { "Off" }.to_string(),
+        });
+    }
+
+    let animate = s::get_animate_emotes();
+    if animate != defaults.animate_emotes {
+        entries.push(ModifiedSettingEntry {
+            label: "Animate emotes",
+            section_label: "Chat",
+            setting_id: "emotes.animate-emotes",
+            value: if animate { "On" } else { "Off" }.to_string(),
+        });
+    }
+
+    let streamer = crate::backend::streamer_mode::get_streamer_mode_settings().enabled;
+    if streamer != crate::backend::streamer_mode::StreamerModeStatus::default() {
+        entries.push(ModifiedSettingEntry {
+            label: "Streamer mode",
+            section_label: "General",
+            setting_id: "streamer-mode.status",
+            value: format!("{streamer:?}"),
+        });
+    }
+
+    let minimize_tray = s::get_minimize_to_tray();
+    if minimize_tray != defaults.minimize_to_tray {
+        entries.push(ModifiedSettingEntry {
+            label: "Minimize to tray",
+            section_label: "General",
+            setting_id: "general.minimize-to-tray",
+            value: if minimize_tray { "On" } else { "Off" }.to_string(),
+        });
+    }
+
+    let close_tray = s::get_close_to_tray();
+    if close_tray != defaults.close_to_tray {
+        entries.push(ModifiedSettingEntry {
+            label: "Close to tray",
+            section_label: "General",
+            setting_id: "general.close-to-tray",
+            value: if close_tray { "On" } else { "Off" }.to_string(),
+        });
+    }
+
+    let developer = s::get_developer_mode();
+    if developer != defaults.developer_mode {
+        entries.push(ModifiedSettingEntry {
+            label: "Developer mode",
+            section_label: "Advanced",
+            setting_id: "advanced.developer-mode",
+            value: if developer { "On" } else { "Off" }.to_string(),
+        });
+    }
+
+    entries
+}
+
+fn render_modified_filter_chip<T: SettingsSurfaceHost>(
+    host: &T,
+    cx: &mut Context<T>,
+) -> impl IntoElement {
+    let active = host.surface().modified_only;
+    let count = collect_modified_settings().len();
+    div()
+        .id("settings-modified-filter")
+        .role(Role::Button)
+        .aria_label(format!("Modified settings ({count})"))
+        .h(px(SettingsMetrics::SEARCH_FIELD_HEIGHT))
+        .px(px(Spacing::SM))
+        .flex_shrink_0()
+        .rounded(Radii::md())
+        .bg(if active {
+            colors::accent_transparent(0.16)
+        } else {
+            colors::bg_surface()
+        })
+        .border_1()
+        .border_color(if active {
+            colors::accent()
+        } else {
+            colors::border()
+        })
+        .cursor_pointer()
+        .hover(|s| s.bg(colors::bg_hover()))
+        .flex()
+        .items_center()
+        .gap(px(Spacing::XS_PLUS))
+        .on_press_click(cx.listener(|host, _, _window, cx| {
+            host.surface_mut().modified_only = !host.surface().modified_only;
+            cx.notify();
+            cx.stop_propagation();
+        }))
+        .when(count > 0, |chip| {
+            chip.child(
+                div()
+                    .size(px(6.0))
+                    .rounded(Radii::full())
+                    .bg(colors::accent()),
+            )
+        })
+        .child(
+            div()
+                .text_size(px(SettingsMetrics::HELPER_TEXT))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active {
+                    colors::text_primary()
+                } else {
+                    colors::text_secondary()
+                })
+                .child(format!("Modified ({count})")),
+        )
+}
+
+fn render_modified_overview<T: SettingsSurfaceHost>(cx: &mut Context<T>) -> AnyElement {
+    let entries = collect_modified_settings();
+    let content = if entries.is_empty() {
+        div()
+            .w_full()
+            .p(px(Spacing::XL))
+            .rounded(Radii::lg())
+            .bg(colors::settings_group_surface())
+            .border_1()
+            .border_color(colors::settings_group_border(
+                colors::settings_group_surface(),
+            ))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(SettingsMetrics::ROW_LABEL_TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors::text_primary())
+                    .child("All tracked settings are at their defaults"),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .w_full()
+            .rounded(Radii::lg())
+            .bg(colors::settings_group_surface())
+            .border_1()
+            .border_color(colors::settings_group_border(
+                colors::settings_group_surface(),
+            ))
+            .flex()
+            .flex_col()
+            .children(entries.into_iter().enumerate().map(|(idx, entry)| {
+                let setting_id = entry.setting_id;
+                div()
+                    .id(("modified-entry", idx))
+                    .w_full()
+                    .px(px(Spacing::MD))
+                    .py(px(Spacing::SM))
+                    .when(idx > 0, |row| {
+                        row.border_t_1().border_color(colors::border_subtle())
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(SettingsMetrics::ROW_LABEL_TEXT))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors::text_primary())
+                                    .child(entry.label),
+                            )
+                            .child(
+                                div()
+                                    .px(px(Spacing::XS_PLUS))
+                                    .py(px(1.0))
+                                    .rounded(Radii::sm())
+                                    .bg(colors::bg_plate())
+                                    .border_1()
+                                    .border_color(colors::border_subtle())
+                                    .text_size(px(SettingsMetrics::HELPER_TEXT))
+                                    .text_color(colors::text_secondary())
+                                    .child(entry.section_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .px(px(Spacing::SM))
+                                    .py(px(2.0))
+                                    .rounded(Radii::sm())
+                                    .bg(colors::bg_plate())
+                                    .border_1()
+                                    .border_color(colors::border_subtle())
+                                    .text_size(px(SettingsMetrics::HELPER_TEXT))
+                                    .text_color(colors::text_secondary())
+                                    .child(entry.value),
+                            )
+                            .child(
+                                div()
+                                    .id(("modified-jump", idx))
+                                    .role(Role::Button)
+                                    .px(px(Spacing::SM))
+                                    .py(px(3.0))
+                                    .rounded(Radii::sm())
+                                    .bg(colors::bg_surface())
+                                    .border_1()
+                                    .border_color(colors::border())
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(colors::bg_hover()).border_color(colors::accent())
+                                    })
+                                    .text_size(px(SettingsMetrics::HELPER_TEXT))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors::text_primary())
+                                    .on_press_click(cx.listener(move |host, _, _window, cx| {
+                                        host.surface_mut().modified_only = false;
+                                        host.surface_mut().navigate_setting(setting_id);
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }))
+                                    .child("Open →"),
+                            ),
+                    )
+            }))
+            .into_any_element()
+    };
+
+    div()
+        .id("settings-modified-scroll")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scroll()
+        .p(px(SettingsMetrics::CONTENT_PADDING))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(SettingsMetrics::CONTENT_MAX_WIDTH))
+                .child(content),
+        )
         .into_any_element()
 }
 
@@ -2177,6 +2558,7 @@ fn render_tree_row<T: SettingsSurfaceHost>(
         })
         .on_completed_click(cx.listener(move |host, _, window, cx| {
             host.surface_mut().tree_focus_visible = false;
+            host.surface_mut().modified_only = false;
             host.surface_mut().focus_tree(window, cx);
             if host.surface_mut().activate_node(node) {
                 cx.notify();
@@ -2242,14 +2624,31 @@ fn render_content<T: SettingsSurfaceHost>(
     let has_matches = host.surface().search.model().has_matches();
     let hidden_developer = host.surface().search.model().has_hidden_developer_matches();
     let query = host.surface().query.clone();
+    let modified_only = host.surface().modified_only;
     let active_section = canonical_section(host.surface().location.section);
+    let active_subsection = host.surface().location.subsection;
+    let developer_visible = host.surface().developer_visible();
     let supports_preview = matches!(
         active_section,
         SettingsSectionId::Theme | SettingsSectionId::ChatBehavior
     );
     let preview_visible = host.surface().preview_visible;
 
-    let (header, pinned_preview, body) = if searching && !has_matches && hidden_developer {
+    let (header, pinned_preview, body) = if modified_only && !searching {
+        let count = collect_modified_settings().len();
+        (
+            content_header(
+                div()
+                    .text_size(px(SettingsMetrics::TITLE_TEXT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors::text_primary())
+                    .child(format!("Modified settings ({count})")),
+            )
+            .into_any_element(),
+            None,
+            render_modified_overview(cx),
+        )
+    } else if searching && !has_matches && hidden_developer {
         (
             content_header(no_results_title("Developer settings are hidden")).into_any_element(),
             None,
@@ -2263,6 +2662,76 @@ fn render_content<T: SettingsSurfaceHost>(
         )
     } else {
         let scroll = render_page(host, window, cx);
+        let subsections = section_descriptor(active_section)
+            .map(|descriptor| {
+                descriptor
+                    .subsections
+                    .iter()
+                    .filter(|sub| {
+                        SettingsLocation::anchor(active_section, sub.id)
+                            .is_visible(developer_visible)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let jump_pills = div()
+            .id("settings-subsection-pills")
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .flex()
+            .items_center()
+            .gap(px(Spacing::XS))
+            .children(subsections.into_iter().map(|sub| {
+                let sub_id = sub.id;
+                let is_active = active_subsection == Some(sub_id);
+                div()
+                    .id(SharedString::from(format!("settings-pill-{}", sub.slug)))
+                    .role(Role::Button)
+                    .aria_label(SharedString::new_static(sub.label))
+                    .flex_shrink_0()
+                    .px(px(Spacing::SM))
+                    .py(px(3.0))
+                    .rounded(Radii::sm())
+                    .bg(if is_active {
+                        colors::accent_transparent(0.14)
+                    } else {
+                        transparent_black()
+                    })
+                    .border_1()
+                    .border_color(if is_active {
+                        colors::accent().opacity(0.45)
+                    } else {
+                        transparent_black()
+                    })
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(if is_active {
+                            colors::accent_transparent(0.2)
+                        } else {
+                            colors::bg_hover()
+                        })
+                    })
+                    .text_size(px(SettingsMetrics::HELPER_TEXT))
+                    .font_weight(if is_active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if is_active {
+                        colors::text_primary()
+                    } else {
+                        colors::text_secondary()
+                    })
+                    .whitespace_nowrap()
+                    .on_press_click(cx.listener(move |host, _, _window, cx| {
+                        host.surface_mut()
+                            .jump_to(SettingsLocation::anchor(active_section, sub_id), true);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }))
+                    .child(sub.label)
+            }));
         let header_content = div()
             .w_full()
             .min_w_0()
@@ -2270,7 +2739,7 @@ fn render_content<T: SettingsSurfaceHost>(
             .items_center()
             .justify_between()
             .gap_2()
-            .child(breadcrumb(host.surface().location))
+            .child(jump_pills)
             .when(supports_preview, |row| {
                 row.child(
                     div()

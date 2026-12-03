@@ -15,8 +15,8 @@ use crate::components::settings::settings_navigation::{
 };
 use crate::components::settings::settings_page::SettingsPage;
 use crate::components::settings::widgets::{
-    SelectOption, SettingsPageUi, button, labelled_toggle, setting_reset, setting_row,
-    setting_target, settings_disclosure, settings_group, settings_group_contents, settings_select,
+    SelectOption, SettingsPageUi, button, labelled_toggle, setting_reset, setting_target,
+    settings_disclosure, settings_group, settings_group_contents,
 };
 use crate::theme::colors;
 use gpui::prelude::FluentBuilder;
@@ -209,7 +209,7 @@ pub fn render_privacy_section<T: 'static>(
                 .gap_3()
                 .child(setting_target(
                     STREAMER_MODE_STATUS,
-                    setting_row(
+                    crate::components::settings::widgets::setting_row_with_control_width(
                         STREAMER_MODE_STATUS.id,
                         STREAMER_MODE_STATUS.label,
                         Some("Choose when Echo protects details on screen."),
@@ -234,6 +234,7 @@ pub fn render_privacy_section<T: 'static>(
                             )
                         }),
                         stacked,
+                        260.0,
                     ),
                 ))
                 .child(settings_disclosure(
@@ -261,7 +262,7 @@ fn render_streamer_mode_control<T: 'static>(
     is_active: bool,
     is_detected: bool,
     detection_message: Option<String>,
-    select: &crate::components::settings::widgets::SettingsSelectState,
+    _select: &crate::components::settings::widgets::SettingsSelectState,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let selected = streamer_mode_status_value(current);
@@ -279,12 +280,10 @@ fn render_streamer_mode_control<T: 'static>(
         .flex()
         .flex_col()
         .gap_2()
-        .child(settings_select(
+        .child(crate::components::settings::widgets::select_buttons(
             "streamer-mode-select",
-            STREAMER_MODE_STATUS.label,
             &options,
             selected,
-            select,
             cx,
             |value, cx| {
                 let status = match value.as_str() {

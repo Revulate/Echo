@@ -1263,6 +1263,255 @@ fn intensity_slider<T: 'static, F: Fn(f32, &mut Context<T>) + Clone + 'static>(
         )
 }
 
+fn render_theme_preset_cards<T: 'static>(
+    current_theme: &str,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    struct ThemeCardSpec {
+        value: &'static str,
+        label: &'static str,
+        subtitle: &'static str,
+        bg: u32,
+        sidebar: u32,
+        line: u32,
+    }
+
+    const CARDS: [ThemeCardSpec; 6] = [
+        ThemeCardSpec {
+            value: "Midnight",
+            label: "Midnight",
+            subtitle: "True black",
+            bg: 0x050507,
+            sidebar: 0x0e0e13,
+            line: 0xf4f4f6,
+        },
+        ThemeCardSpec {
+            value: "Dark",
+            label: "Dark",
+            subtitle: "Balanced",
+            bg: 0x131318,
+            sidebar: 0x1c1c25,
+            line: 0xefeff1,
+        },
+        ThemeCardSpec {
+            value: "Light",
+            label: "Light",
+            subtitle: "Daytime",
+            bg: 0xf5f6f9,
+            sidebar: 0xe6e8ef,
+            line: 0x18181c,
+        },
+        ThemeCardSpec {
+            value: "System",
+            label: "System",
+            subtitle: "Follow OS",
+            bg: 0x16171d,
+            sidebar: 0xe6e8ef,
+            line: 0xa1a1b5,
+        },
+        ThemeCardSpec {
+            value: "Custom",
+            label: "Custom",
+            subtitle: "Tinted",
+            bg: 0x141926,
+            sidebar: 0x1e273a,
+            line: 0xeef2ff,
+        },
+        ThemeCardSpec {
+            value: "Theme File",
+            label: "Theme File",
+            subtitle: "External JSON",
+            bg: 0x101318,
+            sidebar: 0x1a202a,
+            line: 0xd4d8e4,
+        },
+    ];
+
+    let accent = colors::accent();
+
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap(px(Spacing::SM))
+        .children(CARDS.iter().map(|card| {
+            let is_selected = current_theme.eq_ignore_ascii_case(card.value);
+            let value = card.value.to_string();
+            let id = SharedString::from(format!(
+                "theme-preset-{}",
+                card.value.to_ascii_lowercase().replace(' ', "-")
+            ));
+            div()
+                .id(id)
+                .role(Role::RadioButton)
+                .aria_label(SharedString::new_static(card.label))
+                .aria_selected(is_selected)
+                .flex_1()
+                .min_w(px(108.0))
+                .p(px(Spacing::XS_PLUS))
+                .rounded(Radii::md())
+                .bg(colors::bg_plate())
+                .border_1()
+                .border_color(if is_selected {
+                    accent
+                } else {
+                    colors::border()
+                })
+                .cursor_pointer()
+                .hover(|s| {
+                    s.border_color(if is_selected {
+                        accent
+                    } else {
+                        colors::text_muted()
+                    })
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_this, _, _window, cx| {
+                        backend::set_theme(&value);
+                        cx.notify();
+                    }),
+                )
+                .flex()
+                .flex_col()
+                .gap(px(Spacing::XS))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(36.0))
+                        .rounded(Radii::sm())
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(colors::border_subtle())
+                        .bg(rgb(card.bg))
+                        .flex()
+                        .child(div().w(px(14.0)).h_full().bg(rgb(card.sidebar)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .p(px(5.0))
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap(px(3.0))
+                                .child(div().h(px(4.0)).w(px(34.0)).rounded(px(2.0)).bg(accent))
+                                .child(
+                                    div()
+                                        .h(px(3.0))
+                                        .w_full()
+                                        .rounded(px(1.5))
+                                        .bg(Hsla::from(rgb(card.line)).opacity(0.35)),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(3.0))
+                                        .w(px(40.0))
+                                        .rounded(px(1.5))
+                                        .bg(Hsla::from(rgb(card.line)).opacity(0.22)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors::text_primary())
+                                        .child(card.label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(colors::text_muted())
+                                        .child(card.subtitle),
+                                ),
+                        )
+                        .when(is_selected, |row| {
+                            row.child(div().size(px(6.0)).rounded(Radii::full()).bg(accent))
+                        }),
+                )
+        }))
+}
+
+fn render_accent_quick_swatches<T: 'static>(
+    current_accent: &str,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    const SWATCHES: [(&str, &str); 7] = [
+        ("Echo Pink", "#ff0066"),
+        ("Twitch Purple", "#9146ff"),
+        ("Cobalt", "#3b82f6"),
+        ("Emerald", "#10b981"),
+        ("Amber", "#f59e0b"),
+        ("Cyan", "#06b6d4"),
+        ("Rose", "#ec4899"),
+    ];
+
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .pb(px(Spacing::XS))
+        .child(
+            div()
+                .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
+                .text_color(colors::text_muted())
+                .child("Quick accents"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(Spacing::XS_PLUS))
+                .children(SWATCHES.iter().map(|(name, hex)| {
+                    let selected = colors_match(current_accent, hex);
+                    let hex_owned = (*hex).to_string();
+                    let swatch_color = colors::hex_to_hsla(hex).unwrap_or_else(colors::accent);
+                    div()
+                        .id(SharedString::from(format!("quick-accent-{hex}")))
+                        .role(Role::Button)
+                        .aria_label(SharedString::new_static(name))
+                        .size(px(20.0))
+                        .rounded(Radii::full())
+                        .bg(swatch_color)
+                        .border_2()
+                        .border_color(if selected {
+                            colors::text_primary()
+                        } else {
+                            transparent_black()
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(colors::text_secondary()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |_this, _, window, cx| {
+                                backend::set_accent_color(&hex_owned);
+                                reset_color_editor_draft(
+                                    PRIMARY_ACCENT.control_id,
+                                    Some(&hex_owned),
+                                    None,
+                                    ColorAlphaMode::Opaque,
+                                    window,
+                                    cx,
+                                );
+                                cx.notify();
+                            }),
+                        )
+                })),
+        )
+}
+
 /// Appearance › Theme & colors: live preview, theme selection, and the accent /
 /// text color editors.
 pub fn render_appearance_theme_colors<T: 'static>(
@@ -1284,7 +1533,6 @@ pub fn render_appearance_theme_colors<T: 'static>(
     let accent_color = appearance.primary_accent_color;
     let default_accent_color = defaults.primary_accent_color.clone();
     let accent_modified = !colors_match(&accent_color, &defaults.primary_accent_color);
-    let theme_select = ui.select(COLOR_THEME.control_id, cx);
 
     div()
         .w_full()
@@ -1306,25 +1554,7 @@ pub fn render_appearance_theme_colors<T: 'static>(
                         COLOR_THEME.id,
                         "Theme",
                         Some("Choose your preferred color theme"),
-                        settings_select(
-                            COLOR_THEME.control_id,
-                            "Theme",
-                            &[
-                                SelectOption::new("Dark", "Dark"),
-                                SelectOption::new("Light", "Light"),
-                                SelectOption::new("System", "System"),
-                                SelectOption::new("Midnight", "Midnight"),
-                                SelectOption::new("Custom", "Custom"),
-                                SelectOption::new("Theme File", "Theme File"),
-                            ],
-                            &current_theme,
-                            &theme_select,
-                            cx,
-                            |value, cx| {
-                                backend::set_theme(&value);
-                                cx.notify();
-                            },
-                        ),
+                        render_theme_preset_cards(&current_theme, cx),
                         theme_modified,
                         theme_modified.then(|| {
                             setting_reset("reset-theme", COLOR_THEME.label, cx, move |cx| {
@@ -1332,64 +1562,69 @@ pub fn render_appearance_theme_colors<T: 'static>(
                                 cx.notify();
                             })
                         }),
-                        ui.stacked,
+                        true,
                     ),
                 ))
                 .child(setting_target(
                     PRIMARY_ACCENT,
-                    color_setting_row(
-                        PRIMARY_ACCENT.id,
-                        PRIMARY_ACCENT.label,
-                        Some("Colors buttons, selections, and interactive elements"),
-                        PRIMARY_ACCENT.control_id,
-                        Some(&accent_color),
-                        ColorEditorOptions {
-                            alpha_mode: ColorAlphaMode::Opaque,
-                            presets: &[
-                                ("Purple", "#7c3aed"),
-                                ("Blue", "#3b82f6"),
-                                ("Green", "#22c55e"),
-                                ("Orange", "#f97316"),
-                                ("Red", "#ef4444"),
-                                ("Pink", "#ec4899"),
-                                ("Cyan", "#06b6d4"),
-                                ("Amber", "#f59e0b"),
-                            ],
-                            allow_clear: false,
-                            default_value: None,
-                        },
-                        accent_modified,
-                        accent_modified.then(|| {
-                            setting_reset_with_window(
-                                "reset-primary-accent",
-                                PRIMARY_ACCENT.label,
-                                cx,
-                                move |window, cx| {
-                                    settings::set_primary_accent_color(
-                                        default_accent_color.clone(),
-                                    );
-                                    let accent = settings::get_primary_accent_color();
-                                    reset_color_editor_draft(
-                                        PRIMARY_ACCENT.control_id,
-                                        Some(&accent),
-                                        None,
-                                        ColorAlphaMode::Opaque,
-                                        window,
-                                        cx,
-                                    );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(color_setting_row(
+                            PRIMARY_ACCENT.id,
+                            PRIMARY_ACCENT.label,
+                            Some("Colors buttons, selections, and interactive elements"),
+                            PRIMARY_ACCENT.control_id,
+                            Some(&accent_color),
+                            ColorEditorOptions {
+                                alpha_mode: ColorAlphaMode::Opaque,
+                                presets: &[
+                                    ("Echo Pink", "#ff0066"),
+                                    ("Purple", "#7c3aed"),
+                                    ("Blue", "#3b82f6"),
+                                    ("Green", "#22c55e"),
+                                    ("Orange", "#f97316"),
+                                    ("Red", "#ef4444"),
+                                    ("Pink", "#ec4899"),
+                                    ("Cyan", "#06b6d4"),
+                                    ("Amber", "#f59e0b"),
+                                ],
+                                allow_clear: false,
+                                default_value: None,
+                            },
+                            accent_modified,
+                            accent_modified.then(|| {
+                                setting_reset_with_window(
+                                    "reset-primary-accent",
+                                    PRIMARY_ACCENT.label,
+                                    cx,
+                                    move |window, cx| {
+                                        settings::set_primary_accent_color(
+                                            default_accent_color.clone(),
+                                        );
+                                        let accent = settings::get_primary_accent_color();
+                                        reset_color_editor_draft(
+                                            PRIMARY_ACCENT.control_id,
+                                            Some(&accent),
+                                            None,
+                                            ColorAlphaMode::Opaque,
+                                            window,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    },
+                                )
+                            }),
+                            ui.stacked,
+                            cx,
+                            |value, cx| {
+                                if let Some(value) = value {
+                                    backend::set_accent_color(&value);
                                     cx.notify();
-                                },
-                            )
-                        }),
-                        ui.stacked,
-                        cx,
-                        |value, cx| {
-                            if let Some(value) = value {
-                                backend::set_accent_color(&value);
-                                cx.notify();
-                            }
-                        },
-                    ),
+                                }
+                            },
+                        ))
+                        .child(render_accent_quick_swatches(&accent_color, cx)),
                 )),
         ))
 }
@@ -1612,23 +1847,20 @@ pub fn render_chat_username_style<T: 'static>(
     let current = settings::get_username_display_mode();
     let default = settings_defaults().username_display_mode;
     let modified = current != default;
-    let select = ui.select(USERNAME_STYLE.control_id, cx);
     setting_target(
         USERNAME_STYLE,
-        setting_row(
+        crate::components::settings::widgets::setting_row_with_control_width(
             USERNAME_STYLE.id,
             USERNAME_STYLE.label,
             Some("Show Twitch login names, localized names, or both."),
-            settings_select(
+            crate::components::settings::widgets::select_buttons(
                 USERNAME_STYLE.control_id,
-                USERNAME_STYLE.label,
                 &[
-                    SelectOption::new("username", "Username"),
-                    SelectOption::new("localized_name", "Localized name"),
+                    SelectOption::new("username", "Login"),
+                    SelectOption::new("localized_name", "Localized"),
                     SelectOption::new("username_and_localized_name", "Both"),
                 ],
                 current.settings_value(),
-                &select,
                 cx,
                 |value, cx| {
                     let mode = match value.as_str() {
@@ -1653,6 +1885,7 @@ pub fn render_chat_username_style<T: 'static>(
                 )
             }),
             ui.stacked,
+            280.0,
         ),
     )
 }
@@ -1949,8 +2182,6 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
     let tab_placement = get_tab_placement();
     let emote_scale = settings::get_emote_scale();
     let chat_density = settings::get_chat_density();
-    let tab_placement_select = ui.select(TAB_PLACEMENT.control_id, cx);
-    let density_select = ui.select(MESSAGE_DENSITY.control_id, cx);
     let tab_placement_modified = tab_placement != format!("{:?}", defaults.tab_placement);
     let text_size_modified = setting_float_modified(font_scale, defaults.font_scale);
     let emote_size_modified = setting_float_modified(emote_scale, defaults.emote_scale);
@@ -1970,40 +2201,49 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
                 .flex()
                 .flex_col()
                 .gap(px(Spacing::SM))
-                .child(setting_target(TAB_PLACEMENT, setting_row(
-                    TAB_PLACEMENT.id,
-                    "Tab placement",
-                    Some(
-                        "Use a dedicated row or the title bar; multi-line overflow uses the row.",
-                    ),
-                    settings_select(
-                        TAB_PLACEMENT.control_id,
+                .child(setting_target(
+                    TAB_PLACEMENT,
+                    crate::components::settings::widgets::setting_row_with_control_width(
+                        TAB_PLACEMENT.id,
                         "Tab placement",
-                        &[
-                            SelectOption::new("Dedicated", "Dedicated Row"),
-                            SelectOption::new("Inline", "Inline Title Bar"),
-                        ],
-                        &tab_placement,
-                        &tab_placement_select,
-                        cx,
-                        |value, cx| {
-                            let placement = match value.as_str() {
-                                "Inline" => backend::settings::TabPlacement::Inline,
-                                _ => backend::settings::TabPlacement::Dedicated,
-                            };
-                            backend::settings::set_tab_placement(placement);
-                            cx.notify();
-                        },
+                        Some(
+                            "Use a dedicated row or the title bar; multi-line overflow uses the row.",
+                        ),
+                        crate::components::settings::widgets::select_buttons(
+                            TAB_PLACEMENT.control_id,
+                            &[
+                                SelectOption::new("Dedicated", "Dedicated Row"),
+                                SelectOption::new("Inline", "Inline Title Bar"),
+                            ],
+                            &tab_placement,
+                            cx,
+                            |value, cx| {
+                                let placement = match value.as_str() {
+                                    "Inline" => backend::settings::TabPlacement::Inline,
+                                    _ => backend::settings::TabPlacement::Dedicated,
+                                };
+                                backend::settings::set_tab_placement(placement);
+                                cx.notify();
+                            },
+                        ),
+                        tab_placement_modified,
+                        tab_placement_modified.then(|| {
+                            setting_reset(
+                                "reset-tab-placement",
+                                TAB_PLACEMENT.label,
+                                cx,
+                                move |cx| {
+                                    settings::set_tab_placement(
+                                        settings_defaults().tab_placement.clone(),
+                                    );
+                                    cx.notify();
+                                },
+                            )
+                        }),
+                        ui.stacked,
+                        280.0,
                     ),
-                    tab_placement_modified,
-                    tab_placement_modified.then(|| {
-                        setting_reset("reset-tab-placement", TAB_PLACEMENT.label, cx, move |cx| {
-                            settings::set_tab_placement(settings_defaults().tab_placement.clone());
-                            cx.notify();
-                        })
-                    }),
-                    ui.stacked,
-                )))
+                ))
                 .child(setting_target(TEXT_SIZE, setting_slider_row(
                     TEXT_SIZE.id,
                     "Text size",
@@ -2060,35 +2300,50 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
                     }),
                     ui.stacked,
                 )))
-                .child(setting_target(MESSAGE_DENSITY, setting_row(
-                    MESSAGE_DENSITY.id,
-                    "Message density",
-                    Some("Adjust spacing between chat messages"),
-                    settings_select(
-                        MESSAGE_DENSITY.control_id,
+                .child(setting_target(
+                    MESSAGE_DENSITY,
+                    crate::components::settings::widgets::setting_row_with_control_width(
+                        MESSAGE_DENSITY.id,
                         "Message density",
-                        &[
-                            SelectOption::new("Compact", "Compact"),
-                            SelectOption::new("Normal", "Normal"),
-                            SelectOption::new("Cozy", "Cozy"),
-                        ],
-                        match chat_density { ChatDensity::Compact => "Compact", ChatDensity::Normal => "Normal", ChatDensity::Cozy => "Cozy" },
-                        &density_select,
-                        cx,
-                        |value, cx| {
-                            settings::set_chat_density(match value.as_str() { "Compact" => ChatDensity::Compact, "Cozy" => ChatDensity::Cozy, _ => ChatDensity::Normal });
-                            cx.notify();
-                        },
+                        Some("Adjust spacing between chat messages"),
+                        crate::components::settings::widgets::select_buttons(
+                            MESSAGE_DENSITY.control_id,
+                            &[
+                                SelectOption::new("Compact", "Compact"),
+                                SelectOption::new("Normal", "Normal"),
+                                SelectOption::new("Cozy", "Cozy"),
+                            ],
+                            match chat_density {
+                                ChatDensity::Compact => "Compact",
+                                ChatDensity::Normal => "Normal",
+                                ChatDensity::Cozy => "Cozy",
+                            },
+                            cx,
+                            |value, cx| {
+                                settings::set_chat_density(match value.as_str() {
+                                    "Compact" => ChatDensity::Compact,
+                                    "Cozy" => ChatDensity::Cozy,
+                                    _ => ChatDensity::Normal,
+                                });
+                                cx.notify();
+                            },
+                        ),
+                        density_modified,
+                        density_modified.then(|| {
+                            setting_reset(
+                                "reset-message-density",
+                                MESSAGE_DENSITY.label,
+                                cx,
+                                move |cx| {
+                                    settings::set_chat_density(settings_defaults().chat_density);
+                                    cx.notify();
+                                },
+                            )
+                        }),
+                        ui.stacked,
+                        280.0,
                     ),
-                    density_modified,
-                    density_modified.then(|| {
-                        setting_reset("reset-message-density", MESSAGE_DENSITY.label, cx, move |cx| {
-                            settings::set_chat_density(settings_defaults().chat_density);
-                            cx.notify();
-                        })
-                    }),
-                    ui.stacked,
-                ))),
+                )),
         ))
 }
 
