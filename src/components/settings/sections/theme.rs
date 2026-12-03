@@ -605,6 +605,19 @@ fn render_preview_shell(label: &'static str, messages: Vec<AnyElement>) -> impl 
         .children(messages)
 }
 
+/// Pinned `#echo` live preview dock shared by Appearance and Chat pages so
+/// typography, density, timestamp, username, and theme tweaks stay visible
+/// while scrolling.
+pub fn render_pinned_appearance_preview() -> impl IntoElement {
+    render_appearance_preview(
+        settings::get_font_scale(),
+        settings::get_emote_scale(),
+        settings::get_badge_scale(),
+        settings::get_chat_density(),
+        settings::get_username_display_mode(),
+    )
+}
+
 /// A desktop-native preview built from the same semantic Echo language as the
 /// iOS app: the waveform mark, restrained accent color, dense chat rows, and
 /// immediate feedback. It deliberately uses local primitives instead of a
@@ -1935,7 +1948,6 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
     let font_scale = appearance.font_scale;
     let tab_placement = get_tab_placement();
     let emote_scale = settings::get_emote_scale();
-    let badge_scale = settings::get_badge_scale();
     let chat_density = settings::get_chat_density();
     let tab_placement_select = ui.select(TAB_PLACEMENT.control_id, cx);
     let density_select = ui.select(MESSAGE_DENSITY.control_id, cx);
@@ -2076,19 +2088,7 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
                         })
                     }),
                     ui.stacked,
-                )))
-                .child(settings_group(
-                    "appearance-preview",
-                    "Live preview",
-                    true,
-                    render_appearance_preview(
-                        font_scale,
-                        emote_scale,
-                        badge_scale,
-                        chat_density,
-                        settings::get_username_display_mode(),
-                    ),
-                )),
+                ))),
         ))
 }
 

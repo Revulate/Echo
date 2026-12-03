@@ -405,6 +405,11 @@ pub struct SettingsSurface {
     last_rendered_section: Option<SettingsSectionId>,
     /// Focus the tree on the first frame after opening.
     focus_tree_on_open: bool,
+    /// Show the tree's keyboard focus ring only during keyboard traversal,
+    /// avoiding a hard outline box after ordinary pointer clicks.
+    tree_focus_visible: bool,
+    /// Whether the pinned live chat preview dock is expanded on visual pages.
+    preview_visible: bool,
     /// Focus target to restore when a modal host closes.
     focus_return: Option<WeakFocusHandle>,
 }
@@ -462,6 +467,8 @@ impl SettingsSurface {
             _diagnostics_refresh_task: None,
             last_rendered_section: None,
             focus_tree_on_open: true,
+            tree_focus_visible: false,
+            preview_visible: true,
             focus_return: None,
         }
     }
@@ -1283,6 +1290,7 @@ fn capture_settings_tab<T: SettingsSurfaceHost>(
     } else {
         window.focus_next(cx);
     }
+    host.surface_mut().tree_focus_visible = true;
     cx.stop_propagation();
     cx.notify();
 }
@@ -1460,40 +1468,121 @@ pub(crate) fn handle_shell_key<T: SettingsSurfaceHost>(
     }
 }
 
+fn draws_window_controls(window: &Window) -> bool {
+    cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. })
+}
+
 fn render_top_bar<T: SettingsSurfaceHost>(
     host: &mut T,
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
     let chrome = host.surface().chrome;
+    let is_popout = matches!(chrome, SettingsChrome::Popout);
+    let show_os_controls = is_popout && draws_window_controls(window);
     let status = host.surface().status.clone();
     let title_width =
         settings_sidebar_width(chrome, window) - SettingsMetrics::CONTENT_PADDING * 2.0;
 
+    let title_block = div()
+        .w(px(title_width))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(Spacing::XS_PLUS))
+        .when(is_popout && cfg!(target_os = "macos"), |title| {
+            title.pl(px(64.0))
+        })
+        .when(is_popout, |title| {
+            title.child(
+                svg()
+                    .path("icons/echo-logo.svg")
+                    .size(px(16.0))
+                    .flex_shrink_0()
+                    .text_color(colors::accent()),
+            )
+        })
+        .child(
+            div()
+                .text_size(px(SettingsMetrics::SECTION_TITLE_TEXT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(colors::text_primary())
+                .whitespace_nowrap()
+                .child(if is_popout {
+                    "Echo Settings"
+                } else {
+                    "Settings"
+                }),
+        );
+
     div()
+        .id("settings-top-bar")
+        .relative()
         .w_full()
         .flex_shrink_0()
         .h(px(SettingsMetrics::TOP_BAR_HEIGHT))
-        .px(px(SettingsMetrics::CONTENT_PADDING))
+        .pl(px(SettingsMetrics::CONTENT_PADDING))
+        .pr(px(if show_os_controls {
+            0.0
+        } else {
+            SettingsMetrics::CONTENT_PADDING
+        }))
+        .bg(if is_popout {
+            colors::bg_plate()
+        } else {
+            colors::bg_elevated()
+        })
         .border_b_1()
-        .border_color(colors::border())
+        .border_color(if is_popout {
+            colors::border_subtle()
+        } else {
+            colors::border()
+        })
         .flex()
         .items_center()
         .gap_2()
+        .when(is_popout, |bar| {
+            bar.on_mouse_move(|_event: &MouseMoveEvent, _window, _cx| {
+                if crate::utils::should_start_drag() {
+                    #[cfg(target_os = "windows")]
+                    crate::utils::start_window_drag();
+                    #[cfg(not(target_os = "windows"))]
+                    _window.start_window_move();
+                }
+            })
+            .on_mouse_up(MouseButton::Left, |_event, _window, _cx| {
+                crate::utils::cancel_pending_drag();
+            })
+            .child(
+                div()
+                    .id("settings-titlebar-drag-surface")
+                    .absolute()
+                    .inset_0()
+                    .cursor(CursorStyle::OpenHand)
+                    .on_mouse_down(MouseButton::Left, |_event, window, _cx| {
+                        if crate::utils::handle_titlebar_click() {
+                            crate::utils::toggle_maximize(window);
+                        }
+                    })
+                    .on_mouse_move(|_event: &MouseMoveEvent, _window, _cx| {
+                        if crate::utils::should_start_drag() {
+                            #[cfg(target_os = "windows")]
+                            crate::utils::start_window_drag();
+                            #[cfg(not(target_os = "windows"))]
+                            _window.start_window_move();
+                        }
+                    }),
+            )
+        })
+        .child(title_block)
         .child(
-            div()
-                .w(px(title_width))
-                .flex_shrink_0()
-                .text_size(px(SettingsMetrics::TITLE_TEXT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors::text_primary())
-                .child("Settings"),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(render_search(host, window, cx)),
+            div().flex_1().min_w_0().flex().items_center().child(
+                div()
+                    .w_full()
+                    .max_w(px(520.0))
+                    .min_w_0()
+                    .child(render_search(host, window, cx)),
+            ),
         )
         .when_some(status, |bar, status| {
             bar.child(
@@ -1521,7 +1610,91 @@ fn render_top_bar<T: SettingsSurfaceHost>(
                     .child(render_close_button(cx)),
             )
         })
+        .when(show_os_controls, |bar| {
+            bar.child(render_popout_window_controls(cx))
+        })
         .into_any_element()
+}
+
+fn render_popout_window_controls<T: SettingsSurfaceHost>(cx: &mut Context<T>) -> impl IntoElement {
+    let hover_bg = colors::bg_hover();
+
+    div()
+        .id("settings-window-controls")
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .h_full()
+        .child(
+            div()
+                .id("settings-btn-minimize")
+                .role(Role::Button)
+                .aria_label("Minimize settings")
+                .w(px(40.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_press_click(|_, window, _| window.minimize_window())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(colors::text_primary())
+                        .child("—"),
+                ),
+        )
+        .child(
+            div()
+                .id("settings-btn-maximize")
+                .role(Role::Button)
+                .aria_label("Maximize settings")
+                .w(px(40.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_press_click(|_, window, _| {
+                    if window.is_maximized() {
+                        crate::utils::restore_window(window);
+                    } else {
+                        window.zoom_window();
+                    }
+                })
+                .child(
+                    div()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .border_1()
+                        .border_color(colors::text_primary())
+                        .rounded(Radii::xs()),
+                ),
+        )
+        .child(
+            div()
+                .id("settings-btn-close")
+                .role(Role::Button)
+                .aria_label("Close settings")
+                .w(px(44.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(colors::text_primary())
+                .hover(|s| {
+                    s.bg(colors::signal_red_close())
+                        .text_color(colors::text_on_accent())
+                })
+                .on_press_click(cx.listener(|host, _, window, cx| {
+                    host.request_close(window, cx);
+                    cx.stop_propagation();
+                }))
+                .child(div().text_sm().child("×")),
+        )
 }
 
 fn render_popout_button<T: SettingsSurfaceHost>(cx: &mut Context<T>) -> AnyElement {
@@ -1768,10 +1941,9 @@ fn render_search<T: SettingsSurfaceHost>(
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(px(SettingsMetrics::HELPER_TEXT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors::text_secondary())
-                .child("SEARCH"),
+                .text_size(px(SettingsMetrics::LABEL_TEXT))
+                .text_color(colors::text_muted())
+                .child("⌕"),
         )
         .child(
             div().min_w_0().flex_1().child(
@@ -1827,6 +1999,7 @@ fn render_tree<T: SettingsSurfaceHost>(
     let focused = host.surface().focused;
     let focus = host.surface().tree_focus.clone();
     let is_focused = focus.is_focused(window);
+    let show_tree_focus_ring = is_focused && host.surface().tree_focus_visible;
     let query = host.surface().query.clone();
     let searching = host.surface().is_searching();
     let sidebar_width = settings_sidebar_width(host.surface().chrome, window);
@@ -1835,7 +2008,7 @@ fn render_tree<T: SettingsSurfaceHost>(
     for row in &rows {
         let element = render_tree_row(
             row,
-            is_focused && row.node == focused,
+            show_tree_focus_ring && row.node == focused,
             row.node == focused,
             &query,
             cx,
@@ -1863,6 +2036,7 @@ fn render_tree<T: SettingsSurfaceHost>(
                 .flex()
                 .flex_col()
                 .on_key_down(cx.listener(|host, event: &KeyDownEvent, window, cx| {
+                    host.surface_mut().tree_focus_visible = true;
                     let outcome = host.surface_mut().handle_tree_key(event, window, cx);
                     if outcome.changed {
                         cx.notify();
@@ -2002,6 +2176,7 @@ fn render_tree_row<T: SettingsSurfaceHost>(
             }
         })
         .on_completed_click(cx.listener(move |host, _, window, cx| {
+            host.surface_mut().tree_focus_visible = false;
             host.surface_mut().focus_tree(window, cx);
             if host.surface_mut().activate_node(node) {
                 cx.notify();
@@ -2067,21 +2242,90 @@ fn render_content<T: SettingsSurfaceHost>(
     let has_matches = host.surface().search.model().has_matches();
     let hidden_developer = host.surface().search.model().has_hidden_developer_matches();
     let query = host.surface().query.clone();
+    let active_section = canonical_section(host.surface().location.section);
+    let supports_preview = matches!(
+        active_section,
+        SettingsSectionId::Theme | SettingsSectionId::ChatBehavior
+    );
+    let preview_visible = host.surface().preview_visible;
 
-    let (header, body) = if searching && !has_matches && hidden_developer {
+    let (header, pinned_preview, body) = if searching && !has_matches && hidden_developer {
         (
             content_header(no_results_title("Developer settings are hidden")).into_any_element(),
+            None,
             render_hidden_developer_state(host, cx),
         )
     } else if searching && !has_matches {
         (
             content_header(no_results_title("No results")).into_any_element(),
+            None,
             render_no_results(&query),
         )
     } else {
         let scroll = render_page(host, window, cx);
+        let header_content = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(breadcrumb(host.surface().location))
+            .when(supports_preview, |row| {
+                row.child(
+                    div()
+                        .id("settings-toggle-preview")
+                        .role(Role::Button)
+                        .aria_label(if preview_visible {
+                            "Hide live preview"
+                        } else {
+                            "Show live preview"
+                        })
+                        .flex_shrink_0()
+                        .px(px(Spacing::SM))
+                        .py(px(Spacing::XXS))
+                        .rounded(Radii::sm())
+                        .border_1()
+                        .border_color(colors::border())
+                        .bg(colors::bg_surface())
+                        .cursor_pointer()
+                        .text_size(px(SettingsMetrics::HELPER_TEXT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors::text_secondary())
+                        .hover(|s| s.bg(colors::bg_hover()).text_color(colors::text_primary()))
+                        .on_press_click(cx.listener(|host, _, _window, cx| {
+                            host.surface_mut().preview_visible = !host.surface().preview_visible;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }))
+                        .child(if preview_visible {
+                            "Hide preview"
+                        } else {
+                            "Show preview"
+                        }),
+                )
+            });
+        let preview = (supports_preview && preview_visible).then(|| {
+            div()
+                .id("settings-pinned-preview")
+                .w_full()
+                .flex_shrink_0()
+                .px(px(SettingsMetrics::CONTENT_PADDING))
+                .py(px(Spacing::SM))
+                .bg(colors::bg_elevated())
+                .border_b_1()
+                .border_color(colors::settings_rule(colors::bg_surface()))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(SettingsMetrics::CONTENT_MAX_WIDTH))
+                        .child(sections::render_pinned_appearance_preview()),
+                )
+                .into_any_element()
+        });
         (
-            content_header(breadcrumb(host.surface().location)).into_any_element(),
+            content_header(header_content).into_any_element(),
+            preview,
             scroll,
         )
     };
@@ -2102,6 +2346,7 @@ fn render_content<T: SettingsSurfaceHost>(
             }),
         )
         .child(header)
+        .when_some(pinned_preview, |pane, preview| pane.child(preview))
         .child(body)
         .into_any_element()
 }

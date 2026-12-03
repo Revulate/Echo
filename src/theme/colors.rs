@@ -433,20 +433,16 @@ pub fn settings_group_surface() -> Hsla {
 
 /// Hairline color for [`settings_group_surface`].
 ///
-/// The caller may paint this unconditionally: on dark themes it is the group
-/// surface itself, preserving the previous no-border treatment.
+/// Uses a contrast-qualified subtle border on both light and dark/Midnight
+/// themes so grouped cards have crisp, quiet separation without heavy chrome.
 pub fn settings_group_border(surface: Hsla) -> Hsla {
-    if is_light_surface() {
-        contrast_token(
-            ContrastRole::GroupBorder,
-            surface,
-            border_subtle(),
-            CONTRAST_SUBTLE_RULE_MIN,
-            qualify_by_lightness,
-        )
-    } else {
-        surface
-    }
+    contrast_token(
+        ContrastRole::GroupBorder,
+        surface,
+        border_subtle(),
+        CONTRAST_SUBTLE_RULE_MIN,
+        qualify_by_lightness,
+    )
 }
 
 fn settings_switch_off_track(light: bool, enabled: bool) -> Hsla {

@@ -101,7 +101,7 @@ pub fn open_settings_popout(request: SettingsOpenRequest, cx: &mut App) {
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("Echo Settings".into()),
-                appears_transparent: false,
+                appears_transparent: true,
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),

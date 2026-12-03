@@ -835,7 +835,14 @@ pub fn setting_compact_row<C: IntoElement>(
     )
 }
 
-fn row_text_block(label: &str, help: Option<&str>, modified: bool, enabled: bool) -> Div {
+fn row_text_block(
+    label: &str,
+    help: Option<&str>,
+    modified: bool,
+    reset: Option<AnyElement>,
+    enabled: bool,
+) -> Div {
+    let show_modified_only = modified && reset.is_none();
     div()
         .min_w_0()
         .flex_1()
@@ -847,7 +854,7 @@ fn row_text_block(label: &str, help: Option<&str>, modified: bool, enabled: bool
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(Spacing::SM))
+                .gap(px(Spacing::XS_PLUS))
                 .child(mark_search_match(
                     div()
                         .text_size(px(SettingsMetrics::ROW_LABEL_TEXT))
@@ -860,7 +867,8 @@ fn row_text_block(label: &str, help: Option<&str>, modified: bool, enabled: bool
                         .child(label.to_string()),
                     label,
                 ))
-                .when(modified, |row| {
+                .when_some(reset, |row, reset| row.child(reset))
+                .when(show_modified_only, |row| {
                     row.child(
                         div()
                             .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
@@ -926,8 +934,7 @@ pub fn setting_row_with_enabled<C: IntoElement>(
                 .child(crate::components::ui::accessibility::described_control(
                     control, label, help,
                 )),
-        )
-        .when_some(reset, |column, reset| column.child(reset));
+        );
     let root = div()
         .id(id.into())
         .w_full()
@@ -945,7 +952,7 @@ pub fn setting_row_with_enabled<C: IntoElement>(
                     .flex()
                     .items_center()
                     .gap(px(Spacing::SM))
-                    .child(row_text_block(label, None, modified, enabled))
+                    .child(row_text_block(label, None, modified, reset, enabled))
                     .child(control),
             )
             .when_some(help, |row, help| {
@@ -972,7 +979,7 @@ pub fn setting_row_with_enabled<C: IntoElement>(
                     row.items_center()
                 }
             })
-            .child(row_text_block(label, help, modified, enabled))
+            .child(row_text_block(label, help, modified, reset, enabled))
             .child(control)
     }
 }
@@ -1224,6 +1231,9 @@ pub fn setting_reset_with_window<T: 'static>(
     let focus = control_focus(&id, cx);
     let keyboard_focus = focus.clone();
     let label = format!("Reset {label} to default");
+    let group_surface = colors::settings_group_surface();
+    let chip_fill = colors::settings_selection_fill(group_surface);
+    let chip_fg = colors::settings_selection_rail(group_surface);
     settings_action_with_focus_return(
         id,
         &label,
@@ -1239,9 +1249,13 @@ pub fn setting_reset_with_window<T: 'static>(
         }
     })
     .flex_shrink_0()
-    .px(px(Spacing::SM))
-    .py(px(Spacing::XS))
+    .px(px(Spacing::XS_PLUS))
+    .py(px(2.0))
+    .rounded(Radii::sm())
+    .bg(chip_fill)
+    .text_color(chip_fg)
     .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
+    .font_weight(FontWeight::MEDIUM)
     .child("Reset")
     .into_any_element()
 }
@@ -1779,7 +1793,8 @@ fn settings_group_surface<C: IntoElement>(
         .when(surface, |group| {
             group
                 .px(px(Spacing::MD))
-                .rounded(Radii::md())
+                .py(px(Spacing::XS))
+                .rounded(Radii::lg())
                 .bg(colors::settings_group_surface())
                 .when(
                     colors::settings_group_border(colors::settings_group_surface())
