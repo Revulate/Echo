@@ -197,6 +197,7 @@ impl UserCard {
                     .min_w_0()
                     .min_h(px(26.0))
                     .px_2()
+                    .gap_1p5()
                     .cursor_text()
                     .flex()
                     .items_center()
@@ -205,6 +206,14 @@ impl UserCard {
                         window.prevent_default();
                     }),
                 is_focused,
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors::text_muted())
+                    .child("Note:"),
             )
             .child(
                 div()

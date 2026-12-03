@@ -157,30 +157,25 @@ impl UserCard {
             [("Purge", 1), ("10m", 600), ("1h", 3600), ("1d", 86400)];
 
         let buttons = div()
-            .px_2()
-            .py_1p5()
+            .px_3()
+            .py_2()
+            .bg(colors::bg_plate())
             .border_t_1()
             .border_color(colors::border())
             .flex()
             .items_center()
-            .gap_1()
-            .child(render_compact_mod_button(
-                if is_banned {
-                    CardModAction::Unban
-                } else {
-                    CardModAction::Ban
-                },
-                channel.clone(),
-                username.clone(),
-                cx,
-            ))
+            .justify_between()
+            .gap_2()
             .child(
                 div()
-                    .flex_1()
                     .flex()
                     .items_center()
-                    .justify_center()
                     .gap_0p5()
+                    .p(px(2.0))
+                    .rounded(Radii::sm())
+                    .bg(colors::bg_surface())
+                    .border_1()
+                    .border_color(colors::border_subtle())
                     .children(TIMEOUTS.into_iter().map(|(label, seconds)| {
                         render_compact_mod_button(
                             CardModAction::Timeout { label, seconds },
@@ -190,7 +185,23 @@ impl UserCard {
                         )
                     })),
             )
-            .child(render_warn_button(&username, self.warn_prompt_open, cx));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(render_warn_button(&username, self.warn_prompt_open, cx))
+                    .child(render_compact_mod_button(
+                        if is_banned {
+                            CardModAction::Unban
+                        } else {
+                            CardModAction::Ban
+                        },
+                        channel.clone(),
+                        username.clone(),
+                        cx,
+                    )),
+            );
 
         div().flex().flex_col().child(buttons).when_some(
             self.warn_input.clone().filter(|_| self.warn_prompt_open),

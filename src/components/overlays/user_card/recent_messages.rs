@@ -334,10 +334,15 @@ fn render_rich_message_row(
     let channel_for_ban = channel.to_string();
     let username_for_ban = username.to_string();
 
+    let row_group = SharedString::from(format!("uc-msg-row-{idx}"));
+
     div()
         .id(("user-card-msg-row", idx))
+        .group(row_group.clone())
         .px_2()
         .py_1()
+        .border_b_1()
+        .border_color(colors::border_subtle())
         .hover(|s| s.bg(colors::bg_hover()))
         .flex()
         .items_start()
@@ -360,6 +365,8 @@ fn render_rich_message_row(
                     .flex()
                     .items_center()
                     .gap_1()
+                    .opacity(0.22)
+                    .group_hover(row_group, |s| s.opacity(1.0))
                     .child(
                         div()
                             .id(("user-card-row-del", idx))

@@ -697,9 +697,12 @@ impl UserCard {
                     )
                     .when(profile_pending.is_some(), |el| {
                         let bio_tooltip = bio.clone();
+                        let show_bio_block = bio.is_some() || bio_loading;
+                        let reserved_height = reserved_meta_lines as f32 * 18.0
+                            + if show_bio_block { 32.0 } else { 0.0 };
                         el.child(
                             div()
-                                .min_h(px(reserved_meta_lines as f32 * 18.0 + 32.0))
+                                .min_h(px(reserved_height))
                                 .flex_none()
                                 .flex()
                                 .flex_col()
@@ -727,33 +730,35 @@ impl UserCard {
                                                 ))
                                         }),
                                 )
-                                .child(
-                                    div()
-                                        .id("user-card-bio")
-                                        .h(px(32.0))
-                                        .flex_none()
-                                        .line_height(px(16.0))
-                                        .line_clamp(2)
-                                        .text_xs()
-                                        .text_color(colors::text_muted())
-                                        .when_some(bio, |el, bio| el.child(bio))
-                                        .when_some(bio_tooltip, |el, bio| {
-                                            el.on_hover(text_tooltip_on_hover(
-                                                "user-card-bio".to_string(),
-                                                bio,
-                                            ))
-                                        })
-                                        .when(bio_loading, |el| {
-                                            el.child(
-                                                div()
-                                                    .mt(px(6.0))
-                                                    .h(px(4.0))
-                                                    .w_full()
-                                                    .rounded(px(2.0))
-                                                    .bg(colors::bg_hover()),
-                                            )
-                                        }),
-                                ),
+                                .when(show_bio_block, |meta| {
+                                    meta.child(
+                                        div()
+                                            .id("user-card-bio")
+                                            .h(px(32.0))
+                                            .flex_none()
+                                            .line_height(px(16.0))
+                                            .line_clamp(2)
+                                            .text_xs()
+                                            .text_color(colors::text_muted())
+                                            .when_some(bio, |el, bio| el.child(bio))
+                                            .when_some(bio_tooltip, |el, bio| {
+                                                el.on_hover(text_tooltip_on_hover(
+                                                    "user-card-bio".to_string(),
+                                                    bio,
+                                                ))
+                                            })
+                                            .when(bio_loading, |el| {
+                                                el.child(
+                                                    div()
+                                                        .mt(px(6.0))
+                                                        .h(px(4.0))
+                                                        .w_full()
+                                                        .rounded(px(2.0))
+                                                        .bg(colors::bg_hover()),
+                                                )
+                                            }),
+                                    )
+                                }),
                         )
                     }),
             )
@@ -827,20 +832,30 @@ impl UserCard {
             })
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .flex_wrap()
-                    .gap_1()
-                    .child(self.render_mention_button(&username_clone, cx))
-                    .child(self.render_whisper_button(&username_clone, cx))
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(self.render_mention_button(&username_clone, cx))
+                            .child(self.render_whisper_button(&username_clone, cx))
+                            .when(!hide_user_details, |el| {
+                                el.child(self.render_open_chat_button(&username_clone, cx))
+                                    .child(self.render_profile_button(&username_clone, cx))
+                                    .when_some(info.seven_tv_profile_url, |el, url| {
+                                        el.child(self.render_seven_tv_button(url, cx))
+                                    })
+                            }),
+                    )
                     .when_some(info.twitch_block_action, |el, action| {
                         el.child(self.render_twitch_block_button(action, cx))
-                    })
-                    .when(!hide_user_details, |el| {
-                        el.child(self.render_profile_button(&username_clone, cx))
-                            .child(self.render_open_chat_button(&username_clone, cx))
-                            .when_some(info.seven_tv_profile_url, |el, url| {
-                                el.child(self.render_seven_tv_button(url, cx))
-                            })
                     }),
             )
             .when(!hide_user_details, |el| {
