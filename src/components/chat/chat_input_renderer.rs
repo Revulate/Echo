@@ -109,7 +109,7 @@ const REPLY_BAR_LABEL_TEXT_PX: f32 = FontSize::SM;
 const REPLY_BAR_LABEL_LINE_PX: f32 = 15.0;
 const REPLY_BAR_EXCERPT_TEXT_PX: f32 = FontSize::XS;
 const REPLY_BAR_EXCERPT_LINE_PX: f32 = 14.0;
-const REPLY_BAR_ACCENT_RAIL_PX: f32 = 2.0;
+const REPLY_BAR_ACCENT_RAIL_PX: f32 = 2.5;
 const REPLY_BAR_DISMISS_SIZE_PX: f32 = 28.0;
 /// Upper bound on the excerpt string this bar allocates per frame. The row is
 /// single-line and ellipsized, so anything past this is never painted.
@@ -1947,7 +1947,7 @@ impl ChatInputRenderer {
             .gap(px(Spacing::XS_PLUS))
             .bg(colors::bg_elevated())
             .border_t_1()
-            .border_color(colors::border_subtle())
+            .border_color(colors::accent().opacity(0.75))
             .child(
                 div()
                     .w(px(REPLY_BAR_ACCENT_RAIL_PX))
@@ -2200,7 +2200,7 @@ impl ChatInputRenderer {
         } else if is_unified_input {
             format!("Typing in #{} (active split)", channel)
         } else {
-            format!("Typing in #{}", channel)
+            String::new()
         };
 
         let is_focused = input_focus.is_focused(window) && is_active_split;
@@ -2356,7 +2356,7 @@ impl ChatInputRenderer {
             .border_t_1()
             .border_color(if send_pulse_active {
                 colors::accent()
-            } else if is_focused {
+            } else if is_focused && !reply_visible {
                 colors::accent()
             } else {
                 colors::border_subtle()
@@ -4631,6 +4631,7 @@ impl ChatInputRenderer {
             }));
         }
 
+        let has_suggestions = !suggestions.is_empty();
         // The popup prepaints before the composer, so both callbacks expose real node IDs.
         let popup = div()
             .id("autocomplete-popup")
@@ -4640,7 +4641,37 @@ impl ChatInputRenderer {
             .w(px(AUTOCOMPLETE_POPUP_WIDTH_PX))
             .max_w_full()
             .bottom(px(input_height))
-            .child(popup)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .rounded(Radii::lg())
+                    .overflow_hidden()
+                    .bg(colors::bg_elevated())
+                    .border_1()
+                    .border_color(colors::border())
+                    .shadow_lg()
+                    .child(popup)
+                    .when(has_suggestions, |container| {
+                        container.child(
+                            div()
+                                .w_full()
+                                .px(px(Spacing::SM_PLUS))
+                                .py(px(Spacing::XS))
+                                .bg(colors::bg_plate())
+                                .border_t_1()
+                                .border_color(colors::border_subtle())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(AUTOCOMPLETE_SECONDARY_TEXT_PX))
+                                .text_color(colors::text_muted())
+                                .child("↑↓ navigate · Tab insert")
+                                .child("Esc"),
+                        )
+                    }),
+            )
             .a11y_synthetic_children(move |builder| {
                 autocomplete_a11y.borrow_mut().popup_id =
                     builder.parent_node().children().first().copied();
@@ -4869,6 +4900,22 @@ impl ChatInputRenderer {
                 });
             }))
             .child(content)
+            .when(is_selected, |row| {
+                row.child(
+                    div()
+                        .ml(px(Spacing::XS))
+                        .px(px(Spacing::XS))
+                        .py(px(1.0))
+                        .flex_shrink_0()
+                        .rounded(Radii::xs())
+                        .bg(colors::bg_surface())
+                        .border_1()
+                        .border_color(colors::border())
+                        .text_size(px(AUTOCOMPLETE_SECONDARY_TEXT_PX))
+                        .text_color(colors::text_secondary())
+                        .child("Tab"),
+                )
+            })
     }
 
     fn render_autocomplete_emote_preview(

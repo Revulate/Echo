@@ -633,6 +633,7 @@ impl ChatHeaderRenderer {
             } else {
                 Spacing::SM
             }))
+            .relative()
             .bg(if is_active_split {
                 colors::active_split_header_bg()
             } else {
@@ -640,6 +641,17 @@ impl ChatHeaderRenderer {
             })
             .border_b_1()
             .border_color(colors::border_subtle())
+            .when(is_active_split, |header| {
+                header.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.0))
+                        .bg(colors::accent()),
+                )
+            })
             .when(drag_mode_active && !is_placeholder, |div| {
                 div.cursor(CursorStyle::PointingHand)
             })

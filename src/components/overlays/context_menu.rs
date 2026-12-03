@@ -961,41 +961,7 @@ impl ContextMenu {
             content
         );
 
-        let mut items = vec![
-            ContextMenuItem::action("Copy message", {
-                let content = content.clone();
-                move || {
-                    utils::copy_text(&content);
-                }
-            }),
-            ContextMenuItem::action("Copy full message", move || {
-                utils::copy_text(&full_message);
-            }),
-            ContextMenuItem::action("Insert message text", {
-                let channel = channel.clone();
-                let content = content.clone();
-                move || {
-                    backend::push_ui_action(backend::UiAction::InsertMessageTextIntoComposer {
-                        channel: channel.clone(),
-                        source_split_id,
-                        text: content.clone(),
-                        quote: false,
-                    });
-                }
-            }),
-            ContextMenuItem::action("Quote into composer", {
-                let channel = channel.clone();
-                let content = content.clone();
-                move || {
-                    backend::push_ui_action(backend::UiAction::InsertMessageTextIntoComposer {
-                        channel: channel.clone(),
-                        source_split_id,
-                        text: content.clone(),
-                        quote: true,
-                    });
-                }
-            }),
-        ];
+        let mut items = Vec::new();
 
         if is_whisper {
             items.push(ContextMenuItem::action("Reply to whisper", {
@@ -1008,6 +974,7 @@ impl ContextMenu {
                     });
                 }
             }));
+            items.push(ContextMenuItem::divider());
         } else if allow_remote_actions {
             items.push(ContextMenuItem::action("Reply to message", {
                 let channel = channel.clone();
@@ -1041,17 +1008,58 @@ impl ContextMenu {
                     });
                 }
             }));
+            items.push(ContextMenuItem::divider());
+        }
 
-            if crate::components::common::moderation_policy::can_moderate_target(
+        items.extend([
+            ContextMenuItem::action("Copy message", {
+                let content = content.clone();
+                move || {
+                    utils::copy_text(&content);
+                }
+            }),
+            ContextMenuItem::action("Copy full message", move || {
+                utils::copy_text(&full_message);
+            }),
+            ContextMenuItem::action("Quote into composer", {
+                let channel = channel.clone();
+                let content = content.clone();
+                move || {
+                    backend::push_ui_action(backend::UiAction::InsertMessageTextIntoComposer {
+                        channel: channel.clone(),
+                        source_split_id,
+                        text: content.clone(),
+                        quote: true,
+                    });
+                }
+            }),
+            ContextMenuItem::action("Insert message text", {
+                let channel = channel.clone();
+                let content = content.clone();
+                move || {
+                    backend::push_ui_action(backend::UiAction::InsertMessageTextIntoComposer {
+                        channel: channel.clone(),
+                        source_split_id,
+                        text: content.clone(),
+                        quote: false,
+                    });
+                }
+            }),
+        ]);
+
+        if !is_whisper
+            && allow_remote_actions
+            && crate::components::common::moderation_policy::can_moderate_target(
                 &channel,
                 &sender,
                 &[],
-            ) {
-                let moderation_items =
-                    configured_message_mod_action_items(&sender, &channel, &message_id, &content);
-                if !moderation_items.is_empty() {
-                    items.push(ContextMenuItem::submenu("Moderate", moderation_items));
-                }
+            )
+        {
+            let moderation_items =
+                configured_message_mod_action_items(&sender, &channel, &message_id, &content);
+            if !moderation_items.is_empty() {
+                items.push(ContextMenuItem::divider());
+                items.push(ContextMenuItem::submenu("Moderate", moderation_items));
             }
         }
 
