@@ -350,21 +350,29 @@ fn render_compact_mod_button(
 ) -> AnyElement {
     let label = action.label();
     let color = action.color();
+    let is_ban = matches!(action, CardModAction::Ban);
+    let is_timeout = matches!(action, CardModAction::Timeout { .. });
     div()
         .id(SharedString::from(format!(
             "user-card-mod-{label}-{target}"
         )))
-        .px_1p5()
+        .px_2()
         .py_0p5()
-        .min_w(px(26.0))
+        .min_w(px(28.0))
         .rounded(Radii::sm())
-        .border_1()
-        .border_color(color.opacity(0.4))
+        .when(is_ban, |btn| {
+            btn.bg(color).hover(move |s| s.bg(color.opacity(0.86)))
+        })
+        .when(!is_ban && !is_timeout, |btn| {
+            btn.border_1()
+                .border_color(color.opacity(0.45))
+                .hover(move |s| s.bg(color.opacity(0.14)))
+        })
+        .when(is_timeout, |btn| btn.hover(|s| s.bg(colors::bg_hover())))
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
-        .hover(move |s| s.bg(color.opacity(0.12)))
         .on_activate(cx.listener(move |this, _, window, cx| {
             let command = match action {
                 CardModAction::Ban => {
@@ -381,6 +389,16 @@ fn render_compact_mod_button(
             }
             cx.notify();
         }))
-        .child(div().text_xs().text_color(color).child(label))
+        .child(
+            div()
+                .text_xs()
+                .when(is_ban, |t| t.font_weight(FontWeight::SEMIBOLD))
+                .text_color(if is_ban {
+                    colors::text_on_accent()
+                } else {
+                    color
+                })
+                .child(label),
+        )
         .into_any_element()
 }

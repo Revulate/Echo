@@ -157,7 +157,13 @@ impl Render for UserCard {
                 }))
         };
         let card = card
-            .child(self.render_header(header, &channel, cx))
+            .child(self.render_header(
+                header,
+                &channel,
+                hide_user_details,
+                info.seven_tv_profile_url.clone(),
+                cx,
+            ))
             .child(self.render_user_info(window, &username, info, hide_user_details, cx))
             .child(self.render_recent_messages(
                 &channel,
@@ -537,6 +543,8 @@ impl UserCard {
         &self,
         header: HeaderModel,
         channel: &str,
+        hide_user_details: bool,
+        seven_tv_profile_url: Option<String>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let HeaderModel {
@@ -698,37 +706,45 @@ impl UserCard {
                     .when(profile_pending.is_some(), |el| {
                         let bio_tooltip = bio.clone();
                         let show_bio_block = bio.is_some() || bio_loading;
-                        let reserved_height = reserved_meta_lines as f32 * 18.0
-                            + if show_bio_block { 32.0 } else { 0.0 };
+                        let _ = reserved_meta_lines;
                         el.child(
                             div()
-                                .min_h(px(reserved_height))
                                 .flex_none()
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
-                                .children(
-                                    meta_lines
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(_, line)| !line.is_empty())
-                                        .map(|(index, line)| {
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "user-card-meta-{index}"
-                                                )))
-                                                .h(px(16.0))
-                                                .flex_none()
-                                                .line_height(px(16.0))
-                                                .text_ellipsis()
-                                                .text_xs()
-                                                .text_color(colors::text_secondary())
-                                                .child(line.clone())
-                                                .on_hover(text_tooltip_on_hover(
-                                                    format!("user-card-meta-{index}"),
-                                                    line.clone(),
-                                                ))
-                                        }),
+                                .gap(px(4.0))
+                                .pt(px(2.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .children(
+                                            meta_lines
+                                                .iter()
+                                                .enumerate()
+                                                .filter(|(_, line)| !line.is_empty())
+                                                .map(|(index, line)| {
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "user-card-meta-{index}"
+                                                        )))
+                                                        .px_1p5()
+                                                        .py(px(1.0))
+                                                        .rounded(Radii::sm())
+                                                        .bg(colors::bg_surface())
+                                                        .border_1()
+                                                        .border_color(colors::border_subtle())
+                                                        .text_xs()
+                                                        .text_color(colors::text_secondary())
+                                                        .child(line.clone())
+                                                        .on_hover(text_tooltip_on_hover(
+                                                            format!("user-card-meta-{index}"),
+                                                            line.clone(),
+                                                        ))
+                                                }),
+                                        ),
                                 )
                                 .when(show_bio_block, |meta| {
                                     meta.child(
@@ -764,29 +780,42 @@ impl UserCard {
             )
             .child(
                 div()
-                    .id("user-card-close")
-                    .role(Role::Button)
-                    .aria_label("Close user card")
-                    .on_hover(crate::components::overlays::text_tooltip_on_hover(
-                        "user-card-close".to_string(),
-                        "Close".to_string(),
-                    ))
-                    .size(px(Sizes::BUTTON_SM))
-                    .rounded(Radii::sm())
-                    .cursor_pointer()
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .hover(|s| s.bg(colors::bg_hover()))
-                    .on_activate(cx.listener(|this, _, _window, cx| {
-                        this.state.close();
-                        cx.notify();
-                    }))
+                    .gap_1()
+                    .when(!hide_user_details, |el| {
+                        el.child(self.render_profile_button(&username, cx))
+                            .when_some(seven_tv_profile_url, |el, url| {
+                                el.child(self.render_seven_tv_button(url, cx))
+                            })
+                    })
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(colors::text_secondary())
-                            .child(crate::icons::CLOSE_GLYPH),
+                            .id("user-card-close")
+                            .role(Role::Button)
+                            .aria_label("Close user card")
+                            .on_hover(crate::components::overlays::text_tooltip_on_hover(
+                                "user-card-close".to_string(),
+                                "Close".to_string(),
+                            ))
+                            .size(px(Sizes::BUTTON_SM))
+                            .rounded(Radii::sm())
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(colors::bg_hover()))
+                            .on_activate(cx.listener(|this, _, _window, cx| {
+                                this.state.close();
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(colors::text_secondary())
+                                    .child(crate::icons::CLOSE_GLYPH),
+                            ),
                     ),
             )
     }
@@ -848,10 +877,6 @@ impl UserCard {
                             .child(self.render_whisper_button(&username_clone, cx))
                             .when(!hide_user_details, |el| {
                                 el.child(self.render_open_chat_button(&username_clone, cx))
-                                    .child(self.render_profile_button(&username_clone, cx))
-                                    .when_some(info.seven_tv_profile_url, |el, url| {
-                                        el.child(self.render_seven_tv_button(url, cx))
-                                    })
                             }),
                     )
                     .when_some(info.twitch_block_action, |el, action| {
@@ -879,11 +904,17 @@ impl UserCard {
     fn render_mention_button(&self, username: &str, cx: &mut Context<Self>) -> AnyElement {
         let username = username.to_string();
         let channel = self.state.channel.clone().unwrap_or_default();
+        let accent = colors::accent();
 
-        self.render_secondary_action_button(
-            "Mention",
-            colors::text_primary(),
-            cx.listener(move |this, _, _window, cx| {
+        div()
+            .id("user-card-mention")
+            .px_2p5()
+            .py_1()
+            .rounded(Radii::sm())
+            .bg(accent)
+            .cursor_pointer()
+            .hover(move |s| s.bg(accent.opacity(0.88)))
+            .on_activate(cx.listener(move |this, _, _window, cx| {
                 backend::push_ui_action(backend::UiAction::InsertMention {
                     username: username.clone(),
                     channel: channel.clone(),
@@ -891,8 +922,18 @@ impl UserCard {
                 });
                 this.update_state(UserCardState::default());
                 cx.notify();
-            }),
-        )
+            }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors::text_on_accent())
+                    .child("@ Mention"),
+            )
+            .into_any_element()
     }
 
     fn render_whisper_button(
