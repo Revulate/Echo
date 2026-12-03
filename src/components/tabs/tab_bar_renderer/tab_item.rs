@@ -42,7 +42,13 @@ struct TabThemeStyle {
     radius: f32,
     /// Round only the top corners, so the tab reads as attached to the strip.
     top_only_radius: bool,
+    /// Border applied to active tabs (or all tabs in Square).
     bordered: bool,
+    border_inactive: bool,
+    /// Accent-colored border on active pill (Arc).
+    accent_border_active: bool,
+    /// Slight vertical inset so floating pill/card tabs breathe inside the strip.
+    vertical_inset_px: f32,
     /// Accent line along the active tab's top edge.
     active_border_top: bool,
     /// Accent line along the active tab's bottom edge.
@@ -55,85 +61,91 @@ impl TabThemeStyle {
     fn for_theme(theme: &backend::TabTheme) -> Self {
         match theme {
             backend::TabTheme::Chrome => Self {
-                active_bg: colors::bg_plate(),
+                active_bg: colors::bg_elevated(),
                 inactive_bg: colors::bg_plate(),
                 hover_bg: colors::bg_hover(),
                 padding_x: 10.0,
-                radius: 0.0,
-                top_only_radius: false,
+                radius: 8.0,
+                top_only_radius: true,
                 bordered: false,
+                border_inactive: false,
+                accent_border_active: false,
+                vertical_inset_px: 0.0,
                 active_border_top: false,
                 active_border_bottom: true,
                 minimal: false,
             },
-            backend::TabTheme::Firefox => {
-                let mut active_bg = colors::bg_elevated();
-                active_bg.a = 0.95;
-                Self {
-                    active_bg,
-                    inactive_bg: TabManager::tab_bg(false),
-                    hover_bg: colors::bg_hover(),
-                    padding_x: 12.0,
-                    radius: 9.0,
-                    top_only_radius: true,
-                    bordered: true,
-                    active_border_top: false,
-                    active_border_bottom: false,
-                    minimal: false,
-                }
-            }
-            backend::TabTheme::Edge => {
-                let mut inactive_bg = colors::bg_surface();
-                inactive_bg.a = 0.9;
-                Self {
-                    active_bg: TabManager::tab_bg(true),
-                    inactive_bg,
-                    hover_bg: colors::bg_hover(),
-                    padding_x: 12.0,
-                    radius: 5.0,
-                    top_only_radius: false,
-                    bordered: true,
-                    active_border_top: true,
-                    active_border_bottom: false,
-                    minimal: false,
-                }
-            }
+            backend::TabTheme::Firefox => Self {
+                active_bg: colors::bg_elevated(),
+                inactive_bg: colors::bg_plate(),
+                hover_bg: colors::bg_hover(),
+                padding_x: 12.0,
+                radius: 8.0,
+                top_only_radius: true,
+                bordered: true,
+                border_inactive: false,
+                accent_border_active: false,
+                vertical_inset_px: 0.0,
+                active_border_top: true,
+                active_border_bottom: false,
+                minimal: false,
+            },
+            backend::TabTheme::Edge => Self {
+                active_bg: colors::bg_elevated(),
+                inactive_bg: colors::bg_plate(),
+                hover_bg: colors::bg_hover(),
+                padding_x: 12.0,
+                radius: 6.0,
+                top_only_radius: false,
+                bordered: true,
+                border_inactive: false,
+                accent_border_active: false,
+                vertical_inset_px: 2.0,
+                active_border_top: true,
+                active_border_bottom: false,
+                minimal: false,
+            },
             backend::TabTheme::Square => Self {
-                active_bg: TabManager::tab_bg(true),
-                inactive_bg: TabManager::tab_bg(false),
-                hover_bg: colors::bg_elevated(),
+                active_bg: colors::bg_elevated(),
+                inactive_bg: colors::bg_plate(),
+                hover_bg: colors::bg_hover(),
                 padding_x: 12.0,
                 radius: 0.0,
                 top_only_radius: false,
                 bordered: true,
+                border_inactive: true,
+                accent_border_active: false,
+                vertical_inset_px: 0.0,
                 active_border_top: false,
                 active_border_bottom: true,
                 minimal: false,
             },
-            backend::TabTheme::Arc => {
-                let mut hover_bg = colors::bg_hover();
-                hover_bg.a = 0.75;
-                Self {
-                    active_bg: colors::bg_elevated(),
-                    inactive_bg: TabManager::tab_bg(false),
-                    hover_bg,
-                    padding_x: 14.0,
-                    radius: 999.0,
-                    top_only_radius: false,
-                    bordered: true,
-                    active_border_top: false,
-                    active_border_bottom: false,
-                    minimal: false,
-                }
-            }
+            backend::TabTheme::Arc => Self {
+                active_bg: colors::accent_transparent(0.16),
+                inactive_bg: colors::bg_plate(),
+                hover_bg: colors::bg_hover(),
+                padding_x: 14.0,
+                radius: 999.0,
+                top_only_radius: false,
+                bordered: true,
+                border_inactive: false,
+                accent_border_active: true,
+                vertical_inset_px: 3.0,
+                active_border_top: false,
+                active_border_bottom: false,
+                minimal: false,
+            },
             backend::TabTheme::Minimal => Self {
-                active_bg: colors::bg_elevated(),
+                active_bg: colors::accent_transparent(0.08),
                 inactive_bg: colors::bg_plate(),
                 hover_bg: colors::bg_hover(),
                 padding_x: 4.0,
                 radius: 0.0,
                 top_only_radius: false,
                 bordered: false,
+                border_inactive: false,
+                accent_border_active: false,
+                vertical_inset_px: 0.0,
                 active_border_top: false,
                 active_border_bottom: false,
                 minimal: true,
@@ -142,11 +154,12 @@ impl TabThemeStyle {
     }
 
     fn height(&self) -> f32 {
-        if self.minimal {
+        let base = if self.minimal {
             MINIMAL_TAB_HEIGHT_PX
         } else {
             config::TAB_BAR_HEIGHT_PX
-        }
+        };
+        (base - self.vertical_inset_px * 2.0).max(22.0)
     }
 
     fn content_gap(&self) -> f32 {
@@ -160,14 +173,40 @@ impl TabThemeStyle {
         } else {
             tab.rounded(px(self.radius))
         };
-        if self.bordered {
-            tab = tab.border_1().border_color(colors::border());
+        if self.radius > 0.0 && (self.active_border_top || self.active_border_bottom) {
+            tab = tab.overflow_hidden();
+        }
+        if self.bordered && (is_active || self.border_inactive) {
+            let border_color = if is_active && self.accent_border_active {
+                colors::accent().opacity(0.55)
+            } else if is_active {
+                colors::border()
+            } else {
+                colors::border_subtle()
+            };
+            tab = tab.border_1().border_color(border_color);
         }
         if is_active && self.active_border_top {
-            tab = tab.border_t(px(3.0)).border_color(colors::text_secondary());
+            tab = tab.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.0))
+                    .bg(colors::accent()),
+            );
         }
         if is_active && self.active_border_bottom {
-            tab = tab.border_b(px(3.0)).border_color(colors::text_secondary());
+            tab = tab.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.0))
+                    .bg(colors::accent()),
+            );
         }
         tab
     }
@@ -237,13 +276,13 @@ impl TabBarRenderer {
         let show_close_button =
             (is_hovered || (minimal_style && is_active)) && !is_renaming && !is_dragging;
         let minimal_line_color = if is_active {
-            colors::text_secondary()
+            colors::accent()
         } else {
             match minimal_visual_state {
                 TabHighlightState::Highlighted => colors::mention_border(),
                 TabHighlightState::NewMessage => colors::text_muted(),
                 TabHighlightState::None if is_hovered => colors::border(),
-                TabHighlightState::None => colors::border_subtle(),
+                TabHighlightState::None => transparent_black(),
             }
         };
         let constrain_title = assigned_width_px

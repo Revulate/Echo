@@ -1643,14 +1643,7 @@ impl TabBarRenderer {
             .w_full()
             .flex()
             .items_center()
-            .bg(if tab_theme == backend::TabTheme::Minimal {
-                colors::bg_plate()
-            } else {
-                colors::bg_surface()
-            })
-            .when(tab_theme != backend::TabTheme::Minimal, |bar| {
-                bar.border_b_1().border_color(colors::border())
-            })
+            .bg(colors::bg_plate())
             .map(|bar| Self::with_bar_width_probe(bar, cx))
             .child(
                 div()

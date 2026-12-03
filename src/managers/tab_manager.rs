@@ -655,9 +655,9 @@ impl TabManager {
     /// Get tab background color based on state
     pub fn tab_bg(is_active: bool) -> Hsla {
         if is_active {
-            colors::bg_plate()
+            colors::bg_elevated()
         } else {
-            colors::bg_surface()
+            colors::bg_plate()
         }
     }
 }
