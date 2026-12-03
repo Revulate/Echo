@@ -1,95 +1,154 @@
 //! Echo Logo Component
 //!
-//! Renders the animated Echo logo with connection status colors.
-//! Uses SVG asset with currentColor, colored via text_color style.
-//!
-//! Note: GPUI doesn't support SVG gradients, so we use solid colors.
+//! Renders the lightweight, reactive Echo logo with situation-aware coloring
+//! and scene-only `TimedTransformation` pulses (no view re-render loops).
+//! Uses SVG asset with `currentColor`, colored via `text_color`.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::*;
 
 use crate::backend::ConnectionStatus;
 use crate::theme::colors;
 
-/// Most frames a second the window presents for the pulse alone, the old
-/// timer's focused rate (one step every 40 ms). The window paces these
-/// presents itself; they are not aligned to the emote animation grid.
-const PULSE_MAX_FPS: f32 = 25.0;
+/// Max scene-present FPS for urgent connectivity/mention pulses.
+const PULSE_MAX_FPS: f32 = 20.0;
+/// Ultra-lightweight max scene-present FPS for calm ambient idle breathing.
+const AMBIENT_MAX_FPS: f32 = 10.0;
 
-/// Get the color based on connection status
-fn status_color(status: &ConnectionStatus) -> Hsla {
-    match status {
-        ConnectionStatus::Connected => colors::interactive_foreground(),
-        ConnectionStatus::Reconnecting => colors::warning(),
-        ConnectionStatus::Disconnected => colors::signal_red(),
+/// Visual mood for the Echo logo, prioritized from most urgent to calm idle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogoContext {
+    pub has_mentions_or_whispers: bool,
+    pub streamer_mode_active: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogoMood {
+    Disconnected,
+    Reconnecting,
+    Attention,
+    StreamerMode,
+    ConnectedIdle,
+}
+
+impl LogoMood {
+    fn resolve(status: &ConnectionStatus, ctx: LogoContext) -> Self {
+        match status {
+            ConnectionStatus::Disconnected => Self::Disconnected,
+            ConnectionStatus::Reconnecting => Self::Reconnecting,
+            ConnectionStatus::Connected => {
+                if ctx.has_mentions_or_whispers {
+                    Self::Attention
+                } else if ctx.streamer_mode_active {
+                    Self::StreamerMode
+                } else {
+                    Self::ConnectedIdle
+                }
+            }
+        }
+    }
+
+    fn color(self) -> Hsla {
+        match self {
+            Self::Disconnected => colors::signal_red(),
+            Self::Reconnecting => colors::warning(),
+            Self::Attention => colors::accent(),
+            Self::StreamerMode => colors::twitch_purple(),
+            Self::ConnectedIdle => {
+                // Subtle, deterministic ambient tint shift across 45-second
+                // windows whenever the top bar naturally repaints—gives a
+                // lively feel with zero extra timers or background tasks.
+                let bucket = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| (d.as_secs() / 45) % 4)
+                    .unwrap_or(0);
+                let base = colors::interactive_foreground();
+                match bucket {
+                    0 => base.blend(colors::accent().opacity(0.35)),
+                    1 => colors::accent(),
+                    2 => base.blend(colors::twitch_purple().opacity(0.45)),
+                    _ => base.blend(colors::accent_hover().opacity(0.40)),
+                }
+            }
+        }
+    }
+
+    fn timing(self) -> (&'static str, Duration, f32, f32) {
+        match self {
+            Self::Disconnected => (
+                "echo-logo-disconnected",
+                Duration::from_millis(1500),
+                0.30,
+                PULSE_MAX_FPS,
+            ),
+            Self::Reconnecting => (
+                "echo-logo-reconnecting",
+                Duration::from_millis(2000),
+                0.40,
+                PULSE_MAX_FPS,
+            ),
+            Self::Attention => (
+                "echo-logo-attention",
+                Duration::from_millis(1600),
+                0.52,
+                PULSE_MAX_FPS,
+            ),
+            Self::StreamerMode => (
+                "echo-logo-streamer",
+                Duration::from_millis(4200),
+                0.72,
+                AMBIENT_MAX_FPS,
+            ),
+            Self::ConnectedIdle => (
+                "echo-logo-idle",
+                Duration::from_millis(5600),
+                0.76,
+                AMBIENT_MAX_FPS,
+            ),
+        }
     }
 }
 
-/// Render the Echo logo SVG with connection status-based coloring
-///
-/// The logo changes appearance based on connection status:
-/// - Connected: Neutral with fade-in animation on load
-/// - Reconnecting: Orange, pulsing every 2 s down to 40% opacity
-/// - Disconnected: Red, pulsing every 1.5 s down to 30% opacity
-///
-/// The pulse is a timed transformation of the SVG: the window advances its
-/// alpha in the presented scene before each present, at most
-/// [`PULSE_MAX_FPS`] times a second, without re-rendering the owning view.
-/// Under reduced motion the logo holds the middle of the pulse's range
-/// instead (70% or 65%), so a non-connected logo is dimmer than a connected
-/// one, not only differently colored.
+/// Render the Echo logo SVG with situation-aware coloring and lightweight
+/// scene-only animation (no view re-renders).
 pub fn render_logo(
     connection_status: &ConnectionStatus,
+    context: LogoContext,
     size: f32,
     reduce_motion: bool,
 ) -> AnyElement {
-    let color = status_color(connection_status);
-    let logo = |id: &'static str, svg: Svg| {
-        div()
-            .id(id)
-            .size(px(size))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(svg.size(px(size)).text_color(color))
-    };
+    let mood = LogoMood::resolve(connection_status, context);
+    let color = mood.color();
+    let (id, period, min_opacity, max_fps) = mood.timing();
+
     let svg = svg().path("icons/echo-logo.svg");
-
-    let (id, period, min_opacity) = match connection_status {
-        ConnectionStatus::Connected => {
-            return logo("echo-logo", svg)
-                .with_animation(
-                    "logo-fade-in",
-                    Animation::new(Duration::from_millis(600)).with_easing(ease_out),
-                    |el, delta| el.opacity(delta),
-                )
-                .into_any_element();
-        }
-        ConnectionStatus::Reconnecting => {
-            ("echo-logo-reconnecting", Duration::from_millis(2000), 0.4)
-        }
-        ConnectionStatus::Disconnected => {
-            ("echo-logo-disconnected", Duration::from_millis(1500), 0.3)
-        }
+    let logo_element = if reduce_motion {
+        let resting = match mood {
+            LogoMood::ConnectedIdle | LogoMood::StreamerMode => 1.0,
+            _ => (1.0 + min_opacity) / 2.0,
+        };
+        svg.size(px(size))
+            .text_color(color)
+            .with_transformation(Transformation::alpha(resting))
+    } else {
+        let pulse = TimedTransformation::new(period)
+            .from(Transformation::alpha(1.0))
+            .to(Transformation::alpha(min_opacity))
+            .alternate()
+            .with_max_fps(max_fps);
+        svg.size(px(size))
+            .text_color(color)
+            .with_timed_transformation(pulse)
     };
 
-    // Full opacity down to the minimum and back once per period. A linear
-    // ramp each way is the closest of the available easings to the old
-    // sine-cubic breath (within 0.054 of its normalized curve).
-    if reduce_motion {
-        let resting = Transformation::alpha((1.0 + min_opacity) / 2.0);
-        return logo(id, svg.with_transformation(resting)).into_any_element();
-    }
-    let pulse = TimedTransformation::new(period)
-        .from(Transformation::alpha(1.0))
-        .to(Transformation::alpha(min_opacity))
-        .alternate()
-        .with_max_fps(PULSE_MAX_FPS);
-    logo(id, svg.with_timed_transformation(pulse)).into_any_element()
-}
-
-/// Easing function for smooth ease-out
-fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
+    div()
+        .id(id)
+        .relative()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(logo_element)
+        .into_any_element()
 }

@@ -5,7 +5,7 @@
 use crate::backend::hotkeys::HotkeyAction;
 use crate::components::auth::render_profile_avatar;
 use crate::components::common::count_label::capped_count_label;
-use crate::components::logo::render_logo;
+use crate::components::logo::{LogoContext, render_logo};
 use crate::components::overlays::traits::OverlayPointerIsolation;
 use crate::components::overlays::{
     clear_global_tooltip, clear_global_tooltip_if_source_in_window, show_hotkey_hint_tooltip,
@@ -641,9 +641,13 @@ impl Render for TopBarView {
         let update_attention = cached.update_attention;
         let settings_target =
             update_attention.then_some(crate::components::settings::SettingsSectionId::Updates);
+        let logo_context = LogoContext {
+            has_mentions_or_whispers: cached.mention_count > 0 || cached.unread_whispers > 0,
+            streamer_mode_active: backend::streamer_mode::is_streamer_mode_active_cached(),
+        };
         let logo = branding
             .show_logo
-            .then(|| render_logo(&connection_status, 18.0, cx.reduce_motion()));
+            .then(|| render_logo(&connection_status, logo_context, 18.0, cx.reduce_motion()));
         let show_app_title = branding.show_app_title;
         let show_version = branding.show_version;
         let activity_count = cached
