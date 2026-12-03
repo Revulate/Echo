@@ -2349,10 +2349,20 @@ impl ChatInputRenderer {
             .h(px(composer_height))
             .flex_shrink_0()
             .w_full()
-            .px(px(Spacing::SM))
-            .py(px(Spacing::XS))
             .overflow_hidden()
-            .bg(colors::bg_surface())
+            .bg(if send_pulse_active {
+                colors::bg_elevated().blend(colors::accent().opacity(0.16))
+            } else {
+                colors::bg_elevated()
+            })
+            .border_t_1()
+            .border_color(if send_pulse_active {
+                colors::accent()
+            } else if is_focused && !reply_visible {
+                colors::accent()
+            } else {
+                colors::border_subtle()
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_this, _event: &MouseDownEvent, window, cx| {
@@ -2366,21 +2376,13 @@ impl ChatInputRenderer {
                 div()
                     .id("chat-input-shell")
                     .w_full()
-                    .h(px((composer_height - Spacing::XS * 2.0).max(0.0)))
+                    .h(px((composer_height - 1.0).max(0.0)))
                     .flex_none()
                     .min_h_0()
                     .overflow_hidden()
-                    .rounded(Radii::lg())
-                    .border_1()
-                    .border_color(if send_pulse_active {
-                        colors::accent()
-                    } else if is_focused {
-                        colors::accent().opacity(0.65)
-                    } else {
-                        colors::border()
-                    })
                     .pr(px(actions_reserved_width + rail_width))
                     .flex()
+                    .items_center()
                     .bg(if send_pulse_active {
                         colors::bg_elevated().blend(colors::accent().opacity(0.16))
                     } else {
@@ -2430,11 +2432,10 @@ impl ChatInputRenderer {
                             })
                             .flex_1()
                             .min_w_0()
-                            .min_h(px(config::CHAT_INPUT_FIELD_HEIGHT_PX))
+                            .h_full()
                             .overflow_hidden()
-                            .pl(px(Spacing::SM))
-                            .pr(px(Spacing::XS))
-                            .py(px(Spacing::XXS))
+                            .pl(px(Spacing::MD))
+                            .pr(px(Spacing::SM))
                             .flex()
                             .flex_col()
                             .justify_center()
@@ -2819,9 +2820,9 @@ impl ChatInputRenderer {
                 div()
                     .id("chat-input-actions-overlay")
                     .absolute()
-                    .top(px(Spacing::XS + 1.0))
-                    .right(px(Spacing::SM + 1.0))
-                    .bottom(px(Spacing::XS + 1.0))
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
                     .w(px(actions_reserved_width + rail_width))
                     .flex()
                     .items_center()
@@ -2831,7 +2832,7 @@ impl ChatInputRenderer {
                         actions.child(
                             div()
                                 .flex_shrink_0()
-                                .pr(px(Spacing::XS))
+                                .pr(px(Spacing::SM))
                                 .text_size(px(COMPOSER_SECONDARY_TEXT_PX))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if input_char_count
