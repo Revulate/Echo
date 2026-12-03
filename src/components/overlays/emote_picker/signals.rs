@@ -26,6 +26,7 @@ pub(super) struct PickerSignals {
     /// from two different `uniform_list` callbacks.
     visible_range: AtomicU64,
     hovered_emote: AtomicUsize,
+    hovered_inspector: AtomicUsize,
 }
 
 impl PickerSignals {
@@ -38,6 +39,7 @@ impl PickerSignals {
             pending: AtomicBool::new(false),
             visible_range: AtomicU64::new(0),
             hovered_emote: AtomicUsize::new(NO_HOVERED_EMOTE),
+            hovered_inspector: AtomicUsize::new(NO_HOVERED_EMOTE),
         }
     }
 
@@ -68,9 +70,30 @@ impl PickerSignals {
         (index != NO_HOVERED_EMOTE).then_some(index)
     }
 
+    pub(super) fn hovered_inspector(&self) -> Option<usize> {
+        let index = self.hovered_inspector.load(Ordering::Relaxed);
+        (index != NO_HOVERED_EMOTE).then_some(index)
+    }
+
     pub(super) fn clear_hovered_emote(&self) {
         self.hovered_emote
             .store(NO_HOVERED_EMOTE, Ordering::Relaxed);
+        self.hovered_inspector
+            .store(NO_HOVERED_EMOTE, Ordering::Relaxed);
+    }
+
+    pub(super) fn signal_hovered_inspector(&self, index: usize, hovered: bool) -> bool {
+        if hovered {
+            return self.hovered_inspector.swap(index, Ordering::Relaxed) != index;
+        }
+        self.hovered_inspector
+            .compare_exchange(
+                index,
+                NO_HOVERED_EMOTE,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_ok()
     }
 
     /// Update the cell whose animation is admitted in Hover mode; returns

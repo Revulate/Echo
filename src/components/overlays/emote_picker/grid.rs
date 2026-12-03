@@ -732,6 +732,81 @@ pub(super) fn toggle_favorite<S: PickerShell>(this: &mut S, emote: &Emote, cx: &
     cx.notify();
 }
 
+pub(super) fn render_inspector_footer<S: PickerShell>(this: &S) -> impl IntoElement + use<S> {
+    let grid = this.grid();
+    let inspected = grid
+        .host
+        .signals
+        .hovered_inspector()
+        .or(Some(grid.selected_emote_index))
+        .and_then(|idx| grid.core.flat_emotes.get(idx));
+
+    let left = if let Some(emote) = inspected {
+        let provider = super::core::provider_display_name(&emote.provider);
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors::text_primary())
+                    .child(emote.name.to_string()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py(px(1.0))
+                    .rounded(Radii::xs())
+                    .bg(colors::bg_elevated())
+                    .border_1()
+                    .border_color(colors::border_subtle())
+                    .text_xs()
+                    .text_color(colors::text_secondary())
+                    .child(provider),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_xs()
+            .text_color(colors::text_muted())
+            .child("Hover an emote to inspect")
+            .into_any_element()
+    };
+
+    div()
+        .id("emote-picker-inspector-footer")
+        .w_full()
+        .h(px(28.0))
+        .flex_shrink_0()
+        .px_2p5()
+        .bg(colors::bg_plate())
+        .border_t_1()
+        .border_color(colors::border_subtle())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(left)
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(colors::text_muted())
+                .child("Shift+Click keeps open"),
+        )
+}
+
 pub(super) fn toggle_category<S: PickerShell>(
     this: &mut S,
     category_id: &str,

@@ -1089,6 +1089,7 @@ impl Render for EmotePickerPopout {
             .child(search_header)
             .child(tab_bar)
             .child(content)
+            .child(grid::render_inspector_footer(self))
             .when_some(load_more_warning, |s, warning| s.child(warning))
             .when_some(
                 render_global_tooltip_overlay(

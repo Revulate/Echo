@@ -708,6 +708,7 @@ impl Render for EmotePicker {
             .child(self.render_header(window, cx))
             .child(grid::render_tab_bar(self, cx))
             .child(rows::render_grid(self, cx))
+            .child(grid::render_inspector_footer(self))
             .when(self.grid.show_load_more_warning, |s| {
                 s.child(render_load_more_warning(
                     "emote-picker-load-more-warning",

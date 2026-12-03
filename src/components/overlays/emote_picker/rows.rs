@@ -701,9 +701,10 @@ impl<S: PickerShell> RowContext<S> {
                     }
                 };
                 move |hovered, window, app| {
-                    if animation_mode == EmotePickerAnimationMode::Hover
-                        && signals.signal_hovered_emote(emote_idx, is_animated, *hovered)
-                    {
+                    let anim_changed = animation_mode == EmotePickerAnimationMode::Hover
+                        && signals.signal_hovered_emote(emote_idx, is_animated, *hovered);
+                    let inspector_changed = signals.signal_hovered_inspector(emote_idx, *hovered);
+                    if anim_changed || inspector_changed {
                         repaint("picker.hover_animation", window, app);
                     }
                     if *hovered {
