@@ -17,6 +17,14 @@ mod backend {
         pub struct Emote {
             pub name: Arc<str>,
             pub zero_width: bool,
+            pub modifier_flags: u32,
+            pub modifier_placement: echo_emote_core::EmoteModifierPlacement,
+        }
+    }
+
+    pub mod settings {
+        pub fn get_active_emote_modifier_mask() -> u32 {
+            0
         }
     }
 }
@@ -204,6 +212,8 @@ fn emote(name: &str, zero_width: bool) -> Arc<Emote> {
     Arc::new(Emote {
         name: Arc::from(name),
         zero_width,
+        modifier_flags: 0,
+        modifier_placement: echo_emote_core::EmoteModifierPlacement::None,
     })
 }
 

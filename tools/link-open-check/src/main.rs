@@ -42,6 +42,10 @@ mod backend {
         pub fn get_browser_path() -> Option<String> {
             None
         }
+
+        pub fn get_exclude_stream_links_from_incognito() -> bool {
+            false
+        }
     }
 }
 

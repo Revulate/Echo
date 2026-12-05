@@ -88,7 +88,7 @@ fn record_successful_url_open(url: &str) {
 }
 
 fn is_twitch_stream_link(url: &str) -> bool {
-    let Ok(parsed) = reqwest::Url::parse(url) else {
+    let Ok(parsed) = url::Url::parse(url) else {
         return false;
     };
     let Some(host) = parsed.host_str() else {

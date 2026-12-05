@@ -8,4 +8,5 @@ publish = false
 
 [dependencies]
 check-support.workspace = true
+echo-emote-core.workspace = true
 smallvec.workspace = true

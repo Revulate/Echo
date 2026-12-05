@@ -65,6 +65,10 @@ mod backend {
         pub fn get_username() -> Option<String> {
             None
         }
+
+        pub fn is_builtin_highlight_enabled(_key: &str) -> bool {
+            true
+        }
     }
 
     pub mod emotes {

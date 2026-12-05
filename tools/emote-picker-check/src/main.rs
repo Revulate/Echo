@@ -53,7 +53,7 @@ mod backend {
     // Variant spelling mirrors the production provider API path-included by
     // this harness; changing it here would stop checking source compatibility.
     #[allow(clippy::upper_case_acronyms)]
-    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum EmoteProvider {
         Twitch,
         SevenTV,
