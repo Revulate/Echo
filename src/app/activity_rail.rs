@@ -299,9 +299,13 @@ impl EchoApp {
             )
         };
 
+        // A whole channel is only caught up while the user is looking at it:
+        // a background or minimized window must keep its mentions unread.
+        let window_focused = backend::notifications::is_window_focused();
         let mut key = {
             let mut hasher = FxHasher::default();
             active_tab_idx.hash(&mut hasher);
+            window_focused.hash(&mut hasher);
             unread_mentions.hash(&mut hasher);
             unread_events.hash(&mut hasher);
             hasher.finish()
@@ -316,6 +320,7 @@ impl EchoApp {
             let list = view.canvas_list.read(cx);
             view.channel.hash(&mut hasher);
             list.is_live_following().hash(&mut hasher);
+            list.is_auto_scroll_paused().hash(&mut hasher);
             list.visibility_generation().hash(&mut hasher);
             key ^= hasher.finish();
         }
@@ -326,6 +331,7 @@ impl EchoApp {
 
         let mut visible_mentions: Vec<(&str, &str)> = Vec::new();
         let mut live_following_channels = Vec::new();
+        let mut caught_up_channels = Vec::new();
 
         for (split_id, chat_view) in &self.chat_views {
             if !active_splits.contains(split_id) {
@@ -342,11 +348,14 @@ impl EchoApp {
             }
             if list.is_live_following() && !view.channel.is_empty() {
                 live_following_channels.push(view.channel.clone());
+                if window_focused && !list.is_auto_scroll_paused() {
+                    caught_up_channels.push(view.channel.clone());
+                }
             }
         }
 
         let visible_cleared = backend::mark_visible_global_mentions_read(&visible_mentions);
-        let channel_cleared = backend::mark_channel_global_mentions_read(&live_following_channels);
+        let channel_cleared = backend::mark_channel_global_mentions_read(&caught_up_channels);
         let events_cleared =
             backend::mark_recent_twitch_events_read_for_channels(&live_following_channels);
         let changed = visible_cleared || channel_cleared || events_cleared;

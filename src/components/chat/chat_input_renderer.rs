@@ -41,6 +41,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SEND_PULSE_DURATION: Duration = Duration::from_millis(260);
+/// Horizontal padding of the editable field. The line-count width is derived
+/// from the same values, so the composer grows exactly when the text wraps.
+const COMPOSER_FIELD_PADDING_LEFT: f32 = Spacing::MD;
+const COMPOSER_FIELD_PADDING_RIGHT: f32 = Spacing::SM;
+const COMPOSER_FIELD_PADDING_X: f32 = COMPOSER_FIELD_PADDING_LEFT + COMPOSER_FIELD_PADDING_RIGHT;
 
 #[derive(Clone, Debug)]
 struct InputHistorySearch {
@@ -2239,7 +2244,7 @@ impl ChatInputRenderer {
             (if show_send_button { 108.0 } else { 44.0 }) + inline_counter_width;
         let preview_width = Self::draft_preview_width(draft_preview.as_ref());
         let composer_available_width = pane_width
-            - 12.0
+            - COMPOSER_FIELD_PADDING_X
             - actions_reserved_width
             - preview_width
             - if preview_width > 0.0 { 4.0 } else { 0.0 };
@@ -2350,11 +2355,7 @@ impl ChatInputRenderer {
             .flex_shrink_0()
             .w_full()
             .overflow_hidden()
-            .bg(if send_pulse_active {
-                colors::bg_elevated().blend(colors::accent().opacity(0.16))
-            } else {
-                colors::bg_elevated()
-            })
+            .bg(colors::bg_elevated())
             .border_t_1()
             .border_color(if send_pulse_active {
                 colors::accent()
@@ -2383,11 +2384,7 @@ impl ChatInputRenderer {
                     .pr(px(actions_reserved_width + rail_width))
                     .flex()
                     .items_center()
-                    .bg(if send_pulse_active {
-                        colors::bg_elevated().blend(colors::accent().opacity(0.16))
-                    } else {
-                        colors::bg_elevated()
-                    })
+                    .bg(colors::bg_elevated())
                     .child(
                         div()
                             .id("chat-input-field")
@@ -2434,8 +2431,8 @@ impl ChatInputRenderer {
                             .min_w_0()
                             .h_full()
                             .overflow_hidden()
-                            .pl(px(Spacing::MD))
-                            .pr(px(Spacing::SM))
+                            .pl(px(COMPOSER_FIELD_PADDING_LEFT))
+                            .pr(px(COMPOSER_FIELD_PADDING_RIGHT))
                             .flex()
                             .flex_col()
                             .justify_center()

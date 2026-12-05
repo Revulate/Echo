@@ -631,7 +631,8 @@ impl SettingsSurface {
             return false;
         }
         self.reset_search_disclosure_dismissals();
-        let changed = self.go_to(target.location, false);
+        let mut changed = std::mem::take(&mut self.modified_only);
+        changed |= self.go_to(target.location, false);
         self.selected_setting = Some(target.row_id());
         self.pending_setting = self.selected_setting;
         if !self.is_searching() {
@@ -679,7 +680,8 @@ impl SettingsSurface {
         // Adopt the handoff destination before the query begins. If the
         // transferred query is later dismissed with Escape, its restoration
         // belongs to the requested page rather than this host's old default.
-        let mut changed = self.jump_to(location, false);
+        let mut changed = std::mem::take(&mut self.modified_only);
+        changed |= self.jump_to(location, false);
         changed |= self.set_query(&query);
         self.pending_disclosure_handoff = request.manual_disclosures.clone();
         self.anchor_reveal = request
@@ -721,6 +723,7 @@ impl SettingsSurface {
         self.anchor_reveal = None;
         self.pending_disclosure_handoff = None;
         let mut changed = self.set_query("");
+        changed |= std::mem::take(&mut self.modified_only);
         changed |= self.search_active || self.status.is_some();
         changed |= !self.page_ui.is_empty();
         self.page_ui.clear();
@@ -1001,6 +1004,7 @@ impl SettingsSurface {
     /// Enter/Space and pointer activation.
     fn activate_node(&mut self, node: SettingsTreeNode) -> bool {
         let mut changed = self.focused != node;
+        changed |= std::mem::take(&mut self.modified_only);
         match node {
             SettingsTreeNode::Page(section) => {
                 self.focused = node;
@@ -1733,7 +1737,7 @@ fn collect_modified_settings() -> Vec<ModifiedSettingEntry> {
         entries.push(ModifiedSettingEntry {
             label: "Message timestamps",
             section_label: "Chat",
-            setting_id: "chat.timestamps",
+            setting_id: "chat.show-timestamps",
             value: if timestamps { "On" } else { "Off" }.to_string(),
         });
     }
@@ -1743,7 +1747,7 @@ fn collect_modified_settings() -> Vec<ModifiedSettingEntry> {
         entries.push(ModifiedSettingEntry {
             label: "Unified input mode",
             section_label: "Chat",
-            setting_id: "chat.unified-input-mode",
+            setting_id: "chat.unified-input",
             value: if unified { "On" } else { "Off" }.to_string(),
         });
     }
@@ -1753,7 +1757,7 @@ fn collect_modified_settings() -> Vec<ModifiedSettingEntry> {
         entries.push(ModifiedSettingEntry {
             label: "Animate emotes",
             section_label: "Chat",
-            setting_id: "emotes.animate-emotes",
+            setting_id: "emotes.animate",
             value: if animate { "On" } else { "Off" }.to_string(),
         });
     }
