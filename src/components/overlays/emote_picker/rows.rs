@@ -744,7 +744,7 @@ impl<S: PickerShell> RowContext<S> {
             .when(is_favorite, |s| {
                 s.child(
                     svg()
-                        .path("icons/heart.svg")
+                        .path("icons/star.svg")
                         .absolute()
                         .top(px(1.0))
                         .right(px(1.0))

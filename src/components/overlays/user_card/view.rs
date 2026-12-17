@@ -56,11 +56,20 @@ struct UserInfoModel {
     follow_status: UserCardFetchStatus,
     subscription_status: UserCardFetchStatus,
     twitch_block_action: Option<TwitchBlockAction>,
-    /// No Twitch account is signed in, so login-gated details collapse into
-    /// one neutral note instead of a warning per lookup.
-    signed_out: bool,
-    /// The follow date would be shown to a signed-in moderator.
-    follow_date_needs_login: bool,
+    account: CardAccount,
+    /// Follow details are enabled but need a signed-in account.
+    follow_details_need_account: bool,
+}
+
+/// The account the card's Twitch lookups run as. Without one, login-gated
+/// details collapse into one neutral note instead of a warning per lookup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CardAccount {
+    SignedIn,
+    SignedOut,
+    /// Signed in but chatting anonymously, which drops the token from every
+    /// account-scoped lookup.
+    Anonymous,
 }
 
 impl Render for UserCard {
@@ -408,10 +417,15 @@ impl UserCard {
         } else {
             target_user_id.clone()
         };
-        let signed_out = !backend::is_authenticated();
+        let account = if !backend::is_authenticated() {
+            CardAccount::SignedOut
+        } else if backend::irc::is_anonymous_mode() {
+            CardAccount::Anonymous
+        } else {
+            CardAccount::SignedIn
+        };
         let can_view_follow_date = backend::settings::get_show_follow_date()
-            && !signed_out
-            && !backend::irc::is_anonymous_mode()
+            && account == CardAccount::SignedIn
             && backend::irc::can_moderate_channel(&channel)
             && !(follow_status.auth_generation == backend::auth::credential_generation()
                 && matches!(
@@ -446,7 +460,7 @@ impl UserCard {
                         .unwrap_or_default(),
                 );
             } else if backend::settings::get_show_follow_date()
-                && !signed_out
+                && account == CardAccount::SignedIn
                 && !backend::irc::can_moderate_channel(&channel)
             {
                 header_meta_lines
@@ -507,10 +521,11 @@ impl UserCard {
                 follow_status,
                 subscription_status,
                 twitch_block_action,
-                signed_out,
-                follow_date_needs_login: signed_out
+                account,
+                follow_details_need_account: account != CardAccount::SignedIn
                     && !hide_user_details
-                    && backend::settings::get_show_follow_date(),
+                    && (backend::settings::get_show_follow_date()
+                        || backend::settings::get_show_follower_count()),
             },
             channel,
             username,
@@ -850,22 +865,18 @@ impl UserCard {
         let metadata_status_rows = if hide_user_details {
             Vec::new()
         } else {
-            let needs_login = |status: &UserCardFetchStatus| {
-                info.signed_out
-                    && matches!(
-                        status.state,
-                        backend::twitch_api::UserCardFetchState::AuthRequired
-                    )
-            };
-            let profile_needs_login = needs_login(&info.profile_status);
-            let follow_needs_login =
-                info.follow_date_needs_login || needs_login(&info.follow_status);
+            let profile_needs_account = info.account != CardAccount::SignedIn
+                && matches!(
+                    info.profile_status.state,
+                    backend::twitch_api::UserCardFetchState::AuthRequired
+                );
+            let follow_needs_account = info.follow_details_need_account;
             let mut rows = vec![
                 build_metadata_status_row("Profile", &info.profile_status, info.has_profile)
                     .filter(|row| matches!(row.tone, InlineStatusTone::Warning))
-                    .filter(|_| !profile_needs_login),
+                    .filter(|_| !profile_needs_account),
                 build_metadata_status_row("Follow", &info.follow_status, info.has_follow)
-                    .filter(|_| !follow_needs_login),
+                    .filter(|_| info.account == CardAccount::SignedIn),
                 build_metadata_status_row(
                     "Subscription",
                     &info.subscription_status,
@@ -875,16 +886,24 @@ impl UserCard {
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
-            let login_note = match (profile_needs_login, follow_needs_login) {
-                (true, true) => Some("Log in to Twitch to see profile and follow details"),
-                (true, false) => Some("Log in to Twitch to see profile details"),
-                (false, true) => Some("Log in to Twitch to see follow details"),
+            let details = match (profile_needs_account, follow_needs_account) {
+                (true, true) => Some("profile and follow details"),
+                (true, false) => Some("profile details"),
+                (false, true) => Some("follow details"),
                 (false, false) => None,
             };
-            if let Some(message) = login_note {
+            if let Some(details) = details {
+                let (label, message) = if info.account == CardAccount::Anonymous {
+                    (
+                        "Anonymous",
+                        format!("Twitch {details} need a signed-in account"),
+                    )
+                } else {
+                    ("Logged out", format!("Log in to Twitch to see {details}"))
+                };
                 rows.push(MetadataStatusRow {
-                    label: "Logged out",
-                    message: message.to_string(),
+                    label,
+                    message,
                     tone: InlineStatusTone::Neutral,
                 });
             }

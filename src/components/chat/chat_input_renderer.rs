@@ -1825,8 +1825,10 @@ impl ChatInputRenderer {
         }
         let _scale_scope =
             crate::components::chat::canvas_renderer::layout_scale::enter(window.scale_factor());
+        let accepts_input = Self::composer_accepts_input(channel);
         let reply_bar = reply_state
             .as_ref()
+            .filter(|_| accepts_input)
             .map(|reply| self.render_reply_context_bar(channel, split_id, reply, &app, cx));
         let autocomplete_a11y = Rc::new(RefCell::new(AutocompleteA11yTargets::default()));
         let RenderedComposer {
@@ -1839,7 +1841,7 @@ impl ChatInputRenderer {
             input_focus,
             is_active_split,
             split_id,
-            reply_state.is_some(),
+            reply_bar.is_some(),
             room_state,
             pane_width,
             app.clone(),
@@ -1848,15 +1850,19 @@ impl ChatInputRenderer {
             cx,
         );
 
-        let (autocomplete_element, has_animated_suggestions) = self.render_inline_autocomplete(
-            channel,
-            split_id,
-            overlay_manager.clone(),
-            app.clone(),
-            Rc::clone(&autocomplete_a11y),
-            cx,
-        );
-        let paste_choice = is_active_split
+        let (autocomplete_element, has_animated_suggestions) = if accepts_input {
+            self.render_inline_autocomplete(
+                channel,
+                split_id,
+                overlay_manager.clone(),
+                app.clone(),
+                Rc::clone(&autocomplete_a11y),
+                cx,
+            )
+        } else {
+            (div().into_any_element(), false)
+        };
+        let paste_choice = (is_active_split && accepts_input)
             .then(|| self.render_multiline_paste_choice(split_id, channel, app, cx))
             .flatten();
 
@@ -2159,12 +2165,7 @@ impl ChatInputRenderer {
         self.ensure_eligibility_waker(&app, window, cx);
         let eligibility_block = eligibility_status.as_ref().map(|status| status.block);
         let eligibility_text = eligibility_block.map(|block| block.text(channel));
-        let send_block = if channel.is_empty() {
-            None
-        } else {
-            backend::irc::ensure_authenticated_send_ready().err()
-        };
-        if matches!(send_block, Some(backend::irc::SendBlock::NoAccount)) {
+        if !Self::composer_accepts_input(channel) {
             self.composer_draft_scratch = input_text;
             return self.render_signed_out_composer(
                 split_id,
@@ -2174,6 +2175,11 @@ impl ChatInputRenderer {
                 cx,
             );
         }
+        let send_block = if channel.is_empty() {
+            None
+        } else {
+            backend::irc::ensure_authenticated_send_ready().err()
+        };
         let send_block_reason = send_block.as_ref().map(Self::send_block_status_text);
         let send_blocked = send_block_reason.is_some();
         let send_feedback = self
@@ -2971,6 +2977,22 @@ impl ChatInputRenderer {
             has_animated_draft_previews,
             room_modes_popover: popover,
         }
+    }
+
+    /// Whether the composer for `channel` shows its text field. Without a
+    /// Twitch account it shows only a Log in row, so nothing may focus it, put
+    /// text in its draft, or draw its reply bar and completions.
+    pub(crate) fn composer_accepts_input(channel: &str) -> bool {
+        channel.is_empty() || !Self::composers_need_login()
+    }
+
+    /// No Twitch account is signed in, so every channel composer shows the
+    /// Log in row.
+    pub(crate) fn composers_need_login() -> bool {
+        matches!(
+            backend::irc::ensure_authenticated_send_ready(),
+            Err(backend::irc::SendBlock::NoAccount)
+        )
     }
 
     /// Store the composer height for `split_id` and, when it changed, re-render

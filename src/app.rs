@@ -321,6 +321,10 @@ pub struct EchoApp {
     /// list) was open at the last housekeeping pass, so a close from any path
     /// hands focus back to the active input.
     last_focus_overlay_open: bool,
+    /// Whether composers showed only the Log in row at the last housekeeping
+    /// pass. Nothing pushes a login or logout to the retained split leaves,
+    /// so a change here re-renders them and moves focus.
+    last_composers_need_login: bool,
     /// Whether a chrome menu (tab, split or account menu) held keyboard focus
     /// at the last overlay render.
     last_chrome_menu_open: bool,
@@ -584,6 +588,7 @@ impl EchoApp {
             pending_new_tab_focus: None,
             pending_active_input_focus: false,
             last_focus_overlay_open: false,
+            last_composers_need_login: false,
             last_chrome_menu_open: false,
             last_confirmation_open: false,
             last_hover_prewarm_tab_idx: None,
@@ -1596,9 +1601,9 @@ impl EchoApp {
                     return None;
                 }
                 let current = backend::browser_watching::resolve_layout_channel(&stored)?;
-                current
-                    .eq_ignore_ascii_case(painted_channel)
-                    .then(|| (painted_channel.clone(), *split_id))
+                (current.eq_ignore_ascii_case(painted_channel)
+                    && ChatInputRenderer::composer_accepts_input(painted_channel))
+                .then(|| (painted_channel.clone(), *split_id))
             })
     }
 
@@ -1736,6 +1741,9 @@ impl EchoApp {
             let Some((channel, split_id)) = self.split_target_for_path(path, cx) else {
                 return;
             };
+            if !ChatInputRenderer::composer_accepts_input(&channel) {
+                return;
+            }
 
             let viewport_size = window.viewport_size();
             let x = (viewport_size.width.as_f32()
@@ -2757,6 +2765,16 @@ impl EchoApp {
         {
             self.pending_active_input_focus = true;
         }
+        let composers_need_login = ChatInputRenderer::composers_need_login();
+        if std::mem::replace(&mut self.last_composers_need_login, composers_need_login)
+            != composers_need_login
+        {
+            for leaf in self.split_leaf_views.values() {
+                leaf.update(cx, |_, cx| cx.notify());
+            }
+            self.pending_active_input_focus = true;
+            needs_notify = true;
+        }
         needs_notify |= self.apply_pending_active_input_focus(cx);
         needs_notify |= self.apply_initial_focus_if_needed(cx);
         needs_notify |= self.sync_current_window_chrome(cx);
@@ -2838,7 +2856,10 @@ impl EchoApp {
                 .with_window(cx.entity_id(), |window, app| window.focus(&focus, app))
                 .is_some();
         }
-        let Some(focus_handle) = self.composer_focus_handle(split_id, cx) else {
+        let Some(focus_handle) = self
+            .composer_focus_handle(split_id, cx)
+            .or_else(|| self.signed_out_canvas_focus(split_id, cx))
+        else {
             return false;
         };
 
@@ -2849,14 +2870,30 @@ impl EchoApp {
         .is_some()
     }
 
+    /// Focus for a split whose composer shows only the Log in row: its chat
+    /// canvas, where scrolling and copying keys work.
+    fn signed_out_canvas_focus(
+        &self,
+        split_id: SplitId,
+        cx: &Context<Self>,
+    ) -> Option<FocusHandle> {
+        let tab = self.app_state.read(cx).active_tab();
+        let path = tab.split_path_for_id(split_id)?;
+        let channel = tab.layout.channel_at_path(&path)?;
+        if is_placeholder(&channel) || ChatInputRenderer::composer_accepts_input(&channel) {
+            return None;
+        }
+        self.chat_views
+            .get(&split_id)
+            .map(|view| view.read(cx).canvas_list.read(cx).focus_handle.clone())
+    }
+
     fn composer_focus_handle(&self, split_id: SplitId, cx: &Context<Self>) -> Option<FocusHandle> {
         let app_state = self.app_state.read(cx);
         let tab = app_state.active_tab();
         let path = tab.split_path_for_id(split_id)?;
-        let placeholder = tab
-            .layout
-            .channel_at_path(&path)
-            .is_some_and(|channel| is_placeholder(&channel));
+        let channel = tab.layout.channel_at_path(&path);
+        let placeholder = channel.as_deref().is_some_and(is_placeholder);
         if placeholder {
             Some(
                 self.chat_input_renderer
@@ -2869,6 +2906,11 @@ impl EchoApp {
                     .focus_handle()
                     .clone(),
             )
+        } else if !channel
+            .as_deref()
+            .is_none_or(ChatInputRenderer::composer_accepts_input)
+        {
+            None
         } else if backend::settings::get_unified_input_mode() {
             Some(self.input_focus.clone())
         } else {
@@ -2981,7 +3023,14 @@ impl EchoApp {
         if let Some(split_id) = placeholder_split {
             self.ensure_channel_chooser(split_id, None, cx);
         }
-        let Some((split_id, focus_handle, placeholder)) = self.active_input_focus_target(cx) else {
+        let target = self.active_input_focus_target(cx).or_else(|| {
+            let tab = self.app_state.read(cx).active_tab();
+            let split_id = tab
+                .layout
+                .split_id_at_path(&tab.valid_active_split_path())?;
+            Some((split_id, self.signed_out_canvas_focus(split_id, cx)?, false))
+        });
+        let Some((split_id, focus_handle, placeholder)) = target else {
             self.pending_active_input_focus = false;
             return false;
         };
@@ -3478,11 +3527,6 @@ impl EchoApp {
             input.read(cx).focus_handle().clone().focus(window, cx);
             return;
         }
-        if backend::settings::get_unified_input_mode() {
-            self.input_focus.focus(window, cx);
-            return;
-        }
-
         let active_path = self.split_layout.read(cx).get_active_split_path().to_vec();
         let split_id = self
             .app_state
@@ -3490,6 +3534,17 @@ impl EchoApp {
             .active_tab()
             .layout
             .split_id_at_path(&active_path);
+        if let Some(canvas) =
+            split_id.and_then(|split_id| self.signed_out_canvas_focus(split_id, cx))
+        {
+            canvas.focus(window, cx);
+            return;
+        }
+        if backend::settings::get_unified_input_mode() {
+            self.input_focus.focus(window, cx);
+            return;
+        }
+
         if let Some(focus_handle) = split_id
             .and_then(|split_id| self.split_panes.get(&split_id))
             .map(|pane| pane.read(cx).focus_handle.clone())

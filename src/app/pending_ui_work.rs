@@ -195,6 +195,9 @@ impl EchoApp {
                 );
                 continue;
             };
+            if !ChatInputRenderer::composer_accepts_input(&channel) {
+                continue;
+            }
 
             self.activate_tab_split(tab_index, path.clone(), cx);
             let Some((_resolved_channel, split_id)) = self.split_target_for_path(&path, cx) else {
@@ -396,6 +399,9 @@ impl EchoApp {
                 continue;
             };
 
+            if !ChatInputRenderer::composer_accepts_input(&channel) {
+                continue;
+            }
             let inserted_text = format!("{} ", upload.url);
             let current_text = self.edit_composer(upload.split_id, cx, |renderer, _| {
                 renderer
@@ -464,7 +470,9 @@ impl EchoApp {
                 (fallback_channel, active_path)
             };
 
-            if !target_channel.is_empty() {
+            if ChatInputRenderer::composer_accepts_input(&target_channel)
+                && !target_channel.is_empty()
+            {
                 let Some((_resolved_channel, split_id)) =
                     self.split_target_for_path(&target_path, cx)
                 else {

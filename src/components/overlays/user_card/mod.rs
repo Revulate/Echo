@@ -467,9 +467,11 @@ impl UserCard {
     }
 
     /// Whether the card fetches and shows follow metadata. Follower counts are
-    /// public; the follow date needs moderator access to the channel.
+    /// public; the follow date needs moderator access to the channel. Both go
+    /// through Helix with the account's token, which anonymous mode withholds.
     fn shows_follow_metadata(channel: &str, hide_user_details: bool) -> bool {
         !hide_user_details
+            && !backend::irc::is_anonymous_mode()
             && (backend::settings::get_show_follower_count()
                 || (backend::settings::get_show_follow_date()
                     && backend::irc::can_moderate_channel(channel)))
@@ -480,6 +482,7 @@ impl UserCard {
     fn shows_subscription_metadata(channel: &str, username: &str, hide_user_details: bool) -> bool {
         let viewer = backend::settings::get_username_lowercase();
         !hide_user_details
+            && !backend::irc::is_anonymous_mode()
             && !viewer.is_empty()
             && (viewer.eq_ignore_ascii_case(channel.trim_start_matches('#'))
                 || viewer.eq_ignore_ascii_case(username.trim_start_matches('@')))

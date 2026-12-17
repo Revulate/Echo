@@ -23,9 +23,9 @@ const STILL_FRAME_POLL_MAX: Duration = Duration::from_millis(2_400);
 /// The loader keeps retrying on its own backoff; the element shows its
 /// fallback until something else re-renders the view.
 const STILL_FRAME_GIVE_UP: Duration = Duration::from_secs(20);
-/// Entries older than this are dropped whenever a new one is added, so views
-/// that went away while their frame was missing never accumulate. A view that
-/// gets its frame drops its own entry at once.
+/// Entries older than this are dropped whenever an entry is added or a frame
+/// lands, so views that went away while their frame was missing never
+/// accumulate. A view that gets its frame drops its own entry at once.
 const STILL_FRAME_ENTRY_TTL: Duration = Duration::from_secs(60);
 
 struct Recheck {
@@ -60,7 +60,7 @@ fn plan_recheck<K: Eq + Hash + Clone>(
     now: Instant,
 ) -> RecheckStep {
     if !rechecks.contains_key(key) {
-        rechecks.retain(|_, entry| now.duration_since(entry.first_seen) < STILL_FRAME_ENTRY_TTL);
+        drop_expired_rechecks(rechecks, now);
     }
     let entry = rechecks.entry(key.clone()).or_insert(Recheck {
         first_seen: now,
@@ -80,6 +80,12 @@ fn plan_recheck<K: Eq + Hash + Clone>(
         .min(STILL_FRAME_POLL_MAX);
     entry.attempts = entry.attempts.saturating_add(1);
     RecheckStep::Schedule(delay)
+}
+
+/// Drop waits older than [`STILL_FRAME_ENTRY_TTL`], left by views that went
+/// away before their frame landed.
+fn drop_expired_rechecks<K>(rechecks: &mut HashMap<K, Recheck>, now: Instant) {
+    rechecks.retain(|_, entry| now.duration_since(entry.first_seen) < STILL_FRAME_ENTRY_TTL);
 }
 
 fn lock_rechecks() -> MutexGuard<'static, HashMap<(EntityId, SharedString), Recheck>> {
@@ -103,6 +109,7 @@ pub fn still_frame_source(url: SharedString, source: PreloadSource) -> ImageSour
             if ANY_RECHECKS.load(Ordering::Relaxed) {
                 let mut rechecks = lock_rechecks();
                 rechecks.remove(&(window.current_view(), url.clone()));
+                drop_expired_rechecks(&mut rechecks, Instant::now());
                 ANY_RECHECKS.store(!rechecks.is_empty(), Ordering::Relaxed);
             }
             return Some(Ok(image));
@@ -183,5 +190,16 @@ mod tests {
             plan_recheck(&mut cleared, &1u64, later),
             RecheckStep::Schedule(delay) if delay == STILL_FRAME_POLL
         ));
+    }
+
+    #[test]
+    fn expired_waits_of_gone_views_are_dropped() {
+        let start = Instant::now();
+        let mut rechecks = HashMap::new();
+        plan_recheck(&mut rechecks, &1u64, start);
+        plan_recheck(&mut rechecks, &2u64, start + Duration::from_secs(1));
+        drop_expired_rechecks(&mut rechecks, start + STILL_FRAME_ENTRY_TTL);
+        assert!(!rechecks.contains_key(&1u64));
+        assert!(rechecks.contains_key(&2u64));
     }
 }

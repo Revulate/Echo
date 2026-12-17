@@ -1553,7 +1553,7 @@ impl EmotePickerCore {
             self.add_section(
                 "special-favorites",
                 "Favorites",
-                "icons/heart.svg",
+                "icons/star.svg",
                 &favorites,
                 true,
                 None,
@@ -1771,7 +1771,7 @@ impl EmotePickerCore {
             ("prime", "Twitch Prime", "icons/award.svg"),
             ("turbo", "Twitch Turbo", "icons/zap.svg"),
             ("hypetrain", "Hype Train", "icons/trending-up.svg"),
-            ("limited", "Limited Time", "icons/clock.svg"),
+            ("limited", "Limited Time", "icons/sparkles.svg"),
             ("rewards", "Channel Rewards", "icons/gift.svg"),
         ];
 
