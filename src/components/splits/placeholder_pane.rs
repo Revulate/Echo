@@ -4,6 +4,7 @@ use crate::EchoApp;
 use crate::backend::bridge::followed_live::{self, FollowedLiveStatus, FollowedLiveStream};
 use crate::components::chat::chat_pane::render_collapsed_header_capsule;
 use crate::components::chat::chat_ui::format_viewer_count;
+use crate::components::overlays::{clear_global_tooltip_if_source_in_window, show_text_tooltip};
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Enter, Input, InputEvent, InputState};
 use crate::managers::input_manager::{ChannelSuggestion, ChooserLiveRows, PlaceholderInput};
@@ -235,7 +236,8 @@ fn step_chooser_selection(chooser: &mut PlaceholderInput, up: bool) {
         .take_while(|row| matches!(row, ChannelSuggestion::Recent(_)))
         .count();
     match index.checked_sub(recent) {
-        None => chooser.scroll.scroll_to_item(index),
+        // Recent rows sit below the Recent header.
+        None => chooser.scroll.scroll_to_item(index + 1),
         // Live rows sit in the Live now group, below its header.
         Some(pos) => crate::components::overlays::scroll_grouped_row_into_view(
             &chooser.scroll,
@@ -279,6 +281,8 @@ fn local_channel_suggestions(
 }
 
 const CHOOSER_LIVE_ROWS: usize = 8;
+
+const WATCHING_BUTTON_TOOLTIP: &str = "Follow the Twitch channel playing in your browser; the split switches when you change streams.";
 
 /// The chooser's Live now rows for the typed query.
 fn chooser_live_rows(query: &str, streamer_mode: bool) -> ChooserLiveRows {
@@ -325,7 +329,7 @@ fn chooser_live_rows(query: &str, streamer_mode: bool) -> ChooserLiveRows {
     }
 }
 
-fn live_now_header() -> Div {
+fn chooser_group_header(label: &'static str) -> Div {
     div()
         .flex_shrink_0()
         .px_3()
@@ -333,7 +337,7 @@ fn live_now_header() -> Div {
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(colors::text_muted())
-        .child("Live now")
+        .child(label)
 }
 
 /// A bare leaf of the pane's exact size, for a split that has nothing to show.
@@ -402,7 +406,9 @@ pub fn render_placeholder_pane(
     }
     let current = input.read(cx).value().to_string();
     let is_empty = current.is_empty();
-    let helper = match crate::utils::channel_input::normalize_channel_input(&current) {
+    let normalized = crate::utils::channel_input::normalize_channel_input(&current);
+    let typed_channel_valid = normalized.as_ref().is_ok_and(|login| !login.is_empty());
+    let helper = match normalized {
         Err(error) => Some((error.message().to_string(), colors::error())),
         Ok(login) if !login.is_empty() && login != current.trim() => {
             Some((format!("Joins #{login}"), colors::text_muted()))
@@ -489,7 +495,9 @@ pub fn render_placeholder_pane(
             placeholder_present: is_empty,
         },
     );
+    let can_submit = typed_channel_valid || selected.is_some();
     let path_for_watching = path.clone();
+    let watching_tooltip_source = format!("placeholder-watching-{}", split_id.as_u64());
     let bounds_path_key = crate::managers::SplitLayoutManager::path_key(&path);
     let bounds_entity = cx.entity().clone();
     let keyboard_input = input.clone();
@@ -623,7 +631,9 @@ pub fn render_placeholder_pane(
                                 .flex()
                                 .flex_col()
                                 .gap_0p5()
-                                .when(!streamer_mode, |section| section.child(live_now_header()))
+                                .when(!streamer_mode, |section| {
+                                    section.child(chooser_group_header("Live now"))
+                                })
                                 .child(
                                     div()
                                         .px_3()
@@ -642,14 +652,32 @@ pub fn render_placeholder_pane(
                                 .child(
                                     div()
                                         .id(("placeholder-watching", split_id.as_u64() as usize))
+                                        .role(Role::Button)
+                                        .aria_label("Watching")
+                                        .aria_description(WATCHING_BUTTON_TOOLTIP)
                                         .px_3()
                                         .py_1p5()
                                         .border_1()
                                         .border_color(colors::border())
                                         .rounded(Radii::md())
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(colors::bg_hover()))
-                                        .on_activate(cx.listener(move |this, _, _, cx| {
+                                        .hover(|s| s.bg(colors::hover_surface()))
+                                        .on_hover(move |hovered, window, _cx| {
+                                            if *hovered {
+                                                show_text_tooltip(
+                                                    window.window_handle(),
+                                                    watching_tooltip_source.clone(),
+                                                    WATCHING_BUTTON_TOOLTIP.to_string(),
+                                                    window.mouse_position(),
+                                                );
+                                            } else {
+                                                clear_global_tooltip_if_source_in_window(
+                                                    window.window_handle(),
+                                                    &watching_tooltip_source,
+                                                );
+                                            }
+                                        })
+                                        .on_accessible_activate(cx.listener(move |this, _, _, cx| {
                                             this.set_active_split(path_for_watching.clone(), cx);
                                             this.set_channel_for_path(
                                                 path_for_watching.clone(),
@@ -669,15 +697,24 @@ pub fn render_placeholder_pane(
                                 .child(
                                     div()
                                         .id(("placeholder-join", split_id.as_u64() as usize))
+                                        .role(Role::Button)
+                                        .aria_label("Set channel")
                                         .px_3()
                                         .py_1p5()
                                         .bg(colors::accent())
                                         .rounded(Radii::md())
-                                        .cursor_pointer()
-                                        .hover(|s| s.opacity(0.9))
-                                        .on_activate(cx.listener(move |this, _, _, cx| {
-                                            this.submit_channel_chooser(split_id, cx)
-                                        }))
+                                        // `disabled_button` sets its own hover; a second one panics.
+                                        .when(can_submit, |button| {
+                                            button
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(colors::accent_hover()))
+                                        })
+                                        .on_accessible_activate_if(
+                                            can_submit,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.submit_channel_chooser(split_id, cx)
+                                            }),
+                                        )
                                         .child(
                                             div()
                                                 .text_sm()
@@ -778,6 +815,9 @@ fn render_chooser_suggestions(
         .flex()
         .flex_col()
         .gap_0p5()
+        .when(recent_count > 0, |column| {
+            column.child(chooser_group_header("Recent"))
+        })
         .children(
             list.recent
                 .iter()
@@ -795,7 +835,7 @@ fn render_chooser_suggestions(
                     .flex_col()
                     .gap_0p5()
                     .track_scroll(list.live_scroll)
-                    .child(live_now_header())
+                    .child(chooser_group_header("Live now"))
                     .children(list.live.rows.iter().enumerate().map(|(pos, stream)| {
                         render_live_suggestion(&list, recent_count + pos, pos, stream, cx)
                     }))
