@@ -589,6 +589,11 @@ impl ChatHeaderRenderer {
         let header_height = main_split_header_height(compact_one_line);
         let header_padding_x = if compact_one_line { 4.0 } else { 8.0 };
         let action_button_size = header_action_size(compact_one_line).height();
+        let header_surface = if is_active_split {
+            colors::active_split_header_bg()
+        } else {
+            colors::bg_surface()
+        };
         // Only the broadcaster's own token may edit stream info, as in the
         // split menu.
         let show_edit_button = !is_placeholder
@@ -664,11 +669,7 @@ impl ChatHeaderRenderer {
             } else {
                 Spacing::SM
             }))
-            .bg(if is_active_split {
-                colors::active_split_header_bg()
-            } else {
-                colors::bg_surface()
-            })
+.bg(header_surface)
             .border_b_1()
             .border_color(colors::border_subtle())
             .when(is_active_split, |header| {
@@ -766,6 +767,7 @@ impl ChatHeaderRenderer {
                         actions.child(
                             Button::new(("edit-stream-info-btn", path_key.stable_hash()), "Edit")
                                 .size(ButtonSize::Xs)
+                                .surface(header_surface)
                                 .aria_label("Edit stream info")
                                 .text_color(colors::text_secondary())
                                 .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
@@ -864,8 +866,9 @@ impl ChatHeaderRenderer {
                                     "Show pinned message"
                                 },
                                 compact_one_line,
+                                header_surface,
                             )
-                                .selected(bubble_open)
+                                .toggled(bubble_open)
                                 .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
                                     clear_global_tooltip();
                                     let message = &pinned.message;
@@ -911,6 +914,7 @@ impl ChatHeaderRenderer {
                                 "icons/user.svg",
                                 "Open chatters",
                                 compact_one_line,
+                                header_surface,
                             )
                                 .on_accessible_activate({
                                     let channel = channel_for_chatters.clone();
@@ -948,6 +952,7 @@ impl ChatHeaderRenderer {
                                 "icons/columns.svg",
                                 "Add split to right",
                                 compact_one_line,
+                                header_surface,
                             )
                                 .on_accessible_activate({
                                     let path = path_for_add_split.clone();
@@ -990,6 +995,7 @@ impl ChatHeaderRenderer {
                             "icons/chevron-up.svg",
                             "Hide header",
                             compact_one_line,
+                            header_surface,
                         )
                             .on_accessible_activate({
                                 let path = path_for_hide.clone();
@@ -1026,8 +1032,9 @@ impl ChatHeaderRenderer {
                             "icons/more-horizontal.svg",
                             "Split actions",
                             compact_one_line,
+                            header_surface,
                         )
-                            .selected(split_settings_open)
+                            .expanded(split_settings_open)
                             .on_accessible_activate({
                                 let pk = path_key_for_settings;
                                 let ch = channel_for_settings.clone();
@@ -1140,10 +1147,12 @@ fn header_icon_button(
     icon: &'static str,
     label: &'static str,
     compact: bool,
+    surface: Hsla,
 ) -> Button {
     Button::icon_only(id, icon, label)
         .variant(ButtonVariant::Ghost)
         .size(header_action_size(compact))
+        .surface(surface)
         .text_color(colors::text_secondary())
 }
 

@@ -1,4 +1,4 @@
-use crate::components::ui::ButtonExt;
+use crate::components::ui::{ButtonExt, focus_ring};
 use crate::theme::colors::{self, ControlColors};
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes, Spacing};
 use gpui::prelude::FluentBuilder;
@@ -34,6 +34,9 @@ impl ButtonVariant {
     }
 }
 
+const BUTTON_BORDER_PX: f32 = Spacing::HAIRLINE;
+const BUTTON_GAP_PX: f32 = Spacing::XS;
+
 /// Heights from the control-height tokens (`Sizes::CONTROL_*`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonSize {
@@ -49,6 +52,21 @@ pub enum ButtonSize {
 }
 
 impl ButtonSize {
+    /// Width of a button of this size whose content is `parts` (icon, label
+    /// and trailing children, in px) laid out with the button's gap.
+    pub const fn width_for(self, parts: &[f32]) -> f32 {
+        let mut width = 2.0 * (self.padding_x() + BUTTON_BORDER_PX);
+        let mut index = 0;
+        while index < parts.len() {
+            if index > 0 {
+                width += BUTTON_GAP_PX;
+            }
+            width += parts[index];
+            index += 1;
+        }
+        width
+    }
+
     pub const fn height(self) -> f32 {
         match self {
             Self::Xs => Sizes::CONTROL_XS,
@@ -74,7 +92,7 @@ impl ButtonSize {
         }
     }
 
-    const fn icon_size(self) -> f32 {
+    pub const fn icon_size(self) -> f32 {
         match self {
             Self::Xs => Sizes::ICON_XS,
             Self::Sm | Self::Md => Sizes::ICON_SM,
@@ -92,12 +110,15 @@ impl ButtonSize {
 /// with `false`) is announced as disabled, is not a tab stop and has no hover
 /// or pressed style.
 ///
-/// The button owns its hover and pressed styles. Do not call `.hover(..)` or
-/// `.active(..)` on it; GPUI allows one hover style per element. Any other
-/// style set on it (a fixed width, `.relative()`, a text colour) overrides the
-/// variant's at render, whatever the call order, but the selected and disabled
-/// states override those again. Children added with `.child(..)` follow the
-/// label, for counts and badges.
+/// The button owns its hover, pressed and focus styles and its activation, so
+/// it implements only `Styled` and `ParentElement` and offers the few
+/// interactive methods call sites need (`on_hover`, `aria_label`,
+/// `aria_description`) itself: `.hover(..)`, a second activation handler or
+/// `ButtonExt::disabled_button` cannot reach it. Any style set on it (a fixed
+/// width, `.relative()`, a text colour) overrides the variant's at render,
+/// whatever the call order, but the open, toggled and disabled states
+/// override those again. Children added with `.child(..)` follow the label,
+/// for counts and badges.
 #[derive(IntoElement)]
 pub struct Button {
     base: Stateful<Div>,
@@ -107,6 +128,7 @@ pub struct Button {
     size: ButtonSize,
     selected: bool,
     disabled: bool,
+    surface: Option<Hsla>,
     children: Vec<AnyElement>,
 }
 
@@ -158,6 +180,7 @@ impl Button {
             size: ButtonSize::default(),
             selected: false,
             disabled: false,
+            surface: None,
             children: Vec::new(),
         }
     }
@@ -178,9 +201,47 @@ impl Button {
         self
     }
 
-    /// Shows the accent wash of an open panel or an active mode.
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
+    /// A button that opens a panel, menu or prompt: while `open` it shows the
+    /// accent wash and assistive technology hears it as expanded.
+    pub fn expanded(mut self, open: bool) -> Self {
+        self.selected = open;
+        self.base = self.base.aria_expanded(open);
+        self
+    }
+
+    /// An on/off button (show the pinned message): while `on` it shows the
+    /// accent wash and assistive technology hears it as pressed.
+    pub fn toggled(mut self, on: bool) -> Self {
+        self.selected = on;
+        self.base = self.base.aria_toggled(if on {
+            accesskit::Toggled::True
+        } else {
+            accesskit::Toggled::False
+        });
+        self
+    }
+
+    /// The opaque surface the button sits on, which its focus ring is
+    /// qualified against. Defaults to `bg_surface`.
+    pub fn surface(mut self, surface: Hsla) -> Self {
+        self.surface = Some(surface);
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.base = self.base.aria_label(label);
+        self
+    }
+
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.base = self.base.aria_description(description);
+        self
+    }
+
+    /// Hover enter and leave, for tooltips. The hover style stays the
+    /// variant's.
+    pub fn on_hover(mut self, listener: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.base = self.base.on_hover(listener);
         self
     }
 
@@ -218,14 +279,6 @@ impl Styled for Button {
     }
 }
 
-impl InteractiveElement for Button {
-    fn interactivity(&mut self) -> &mut Interactivity {
-        self.base.interactivity()
-    }
-}
-
-impl StatefulInteractiveElement for Button {}
-
 impl ParentElement for Button {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
@@ -242,6 +295,7 @@ impl RenderOnce for Button {
             size,
             selected,
             disabled,
+            surface,
             children,
         } = self;
         let caller_style = std::mem::take(base.style());
@@ -252,7 +306,7 @@ impl RenderOnce for Button {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .gap(px(Spacing::XS))
+            .gap(px(BUTTON_GAP_PX))
             .h(height)
             .map(|button| {
                 if label.is_some() {
@@ -262,7 +316,7 @@ impl RenderOnce for Button {
                 }
             })
             .rounded(Radii::sm())
-            .border_1()
+            .border(px(BUTTON_BORDER_PX))
             .border_color(state.border)
             .bg(state.fill)
             .whitespace_nowrap()
@@ -292,12 +346,21 @@ impl RenderOnce for Button {
                 button = button.bg(state.fill).text_color(state.foreground);
             }
             let (hover, pressed) = (state.hover_fill, state.pressed_fill);
-            // Set after the activation handler: GPUI keeps one pressed style
-            // per element, so this replaces `PressToClick`'s opacity fade.
+            // A ring in the accent would merge with an accent fill, so a
+            // filled button's ring is qualified against the fill instead.
+            let ring = focus_ring(if variant.is_filled() {
+                state.fill
+            } else {
+                surface.unwrap_or_else(colors::bg_surface)
+            });
+            // Set after the activation handler: GPUI keeps one pressed and one
+            // focus style per element, so these replace `PressToClick`'s
+            // opacity fade and `ButtonExt`'s ring on `bg_surface`.
             button = button
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .active(move |style| style.bg(pressed));
+                .active(move |style| style.bg(pressed))
+                .focus_visible(move |style| style.shadow(ring));
         }
 
         let foreground = button.text_style().color.unwrap_or(state.foreground);

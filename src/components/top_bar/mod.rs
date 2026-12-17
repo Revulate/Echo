@@ -38,17 +38,30 @@ const INLINE_LOGO_RESERVATION_PX: f32 = 24.0;
 const INLINE_BRANDING_RESTORE_SLACK_PX: f32 = 12.0;
 const INLINE_LEFT_PADDING_PX: f32 = Spacing::LG;
 const INLINE_TAB_SLOT_PADDING_PX: f32 = Spacing::SM;
-const INLINE_RIGHT_CONTROLS_COMPACT_PX: f32 = 212.0;
-/// Compact controls plus the labelled Activity button's extra width.
+/// The right-hand cluster the inline tabs must leave free, measured from the
+/// window edge with Echo's window controls drawn (the wider case): the inset
+/// up to the account trigger, the trigger, the row gap, then Activity.
+const INLINE_RIGHT_CONTROLS_COMPACT_PX: f32 =
+    inline_right_controls_width(ACTIVITY_BUTTON_COMPACT_PX);
 const INLINE_RIGHT_CONTROLS_EXPANDED_PX: f32 =
-    INLINE_RIGHT_CONTROLS_COMPACT_PX + ACTIVITY_BUTTON_EXPANDED_PX - ACTIVITY_BUTTON_COMPACT_PX;
+    inline_right_controls_width(ACTIVITY_BUTTON_EXPANDED_PX);
 /// Size of every titlebar action button, and the width of the square ones.
 /// The small control height fits the 28px compact titlebar with a margin.
 const TOP_BAR_BUTTON_SIZE: ButtonSize = ButtonSize::Sm;
 const TOP_BAR_BUTTON_PX: f32 = TOP_BAR_BUTTON_SIZE.height();
 const ACTIVITY_BUTTON_COMPACT_PX: f32 = TOP_BAR_BUTTON_PX;
-/// Fits the icon, the 12px "Activity" label and an 11px "99+" count pill.
-const ACTIVITY_BUTTON_EXPANDED_PX: f32 = 100.0;
+/// "Activity" at the button's 12px text, by the header text estimate of
+/// 0.55em per character.
+const ACTIVITY_LABEL_WIDTH_PX: f32 = 8.0 * FontSize::SM * 0.55;
+/// The widest count pill, "99+" at 11px plus the pill's padding.
+const ACTIVITY_COUNT_PILL_MAX_PX: f32 = 3.0 * FontSize::XS * 0.55 + 2.0 * Spacing::XS;
+/// The labelled Activity button: its padding and border around the icon, the
+/// label and the widest count pill.
+const ACTIVITY_BUTTON_EXPANDED_PX: f32 = TOP_BAR_BUTTON_SIZE.width_for(&[
+    TOP_BAR_BUTTON_SIZE.icon_size(),
+    ACTIVITY_LABEL_WIDTH_PX,
+    ACTIVITY_COUNT_PILL_MAX_PX,
+]);
 const UPDATE_BADGE_SIZE_PX: f32 = 14.0;
 const UPDATE_BADGE_ICON_PX: f32 = 10.0;
 const WINDOW_CONTROL_BUTTON_PX: f32 = 40.0;
@@ -61,7 +74,7 @@ const WINDOW_CONTROLS_WIDTH_PX: f32 =
 
 /// The titlebar's right padding: window controls sit nearly flush with the
 /// window edge, the action buttons alone keep a margin.
-fn titlebar_right_padding(window_controls: bool) -> f32 {
+const fn titlebar_right_padding(window_controls: bool) -> f32 {
     if window_controls {
         Spacing::XXS
     } else {
@@ -72,7 +85,7 @@ fn titlebar_right_padding(window_controls: bool) -> f32 {
 /// Distance from the window's right edge to the account trigger's right edge:
 /// padding, window controls and the row gap before them when Echo draws them,
 /// then Settings and its gap.
-fn account_trigger_right_inset(window_controls: bool) -> f32 {
+const fn account_trigger_right_inset(window_controls: bool) -> f32 {
     titlebar_right_padding(window_controls)
         + if window_controls {
             WINDOW_CONTROLS_WIDTH_PX + Spacing::XXS
@@ -81,6 +94,12 @@ fn account_trigger_right_inset(window_controls: bool) -> f32 {
         }
         + TOP_BAR_BUTTON_PX
         + Spacing::XXS
+}
+
+/// Width of the titlebar's right cluster with Echo's window controls drawn,
+/// for an Activity button `activity_width` wide.
+const fn inline_right_controls_width(activity_width: f32) -> f32 {
+    account_trigger_right_inset(true) + TOP_BAR_BUTTON_PX + Spacing::XXS + activity_width
 }
 
 /// Tooltip that names a titlebar action and adds its keybind when one is set.
@@ -866,7 +885,8 @@ impl Render for TopBarView {
                                 }
                                 .variant(ButtonVariant::Ghost)
                                 .size(TOP_BAR_BUTTON_SIZE)
-                                .selected(activity_open)
+                                .surface(colors::bg_plate())
+                                .expanded(activity_open)
                                 .relative()
                                 .on_accessible_activate(move |_, _, cx| {
                                     activity_app_state.update(cx, |state, cx| {
@@ -959,6 +979,7 @@ impl Render for TopBarView {
                                 Button::icon_only("btn-settings", "icons/settings.svg", "Settings")
                                     .variant(ButtonVariant::Ghost)
                                     .size(TOP_BAR_BUTTON_SIZE)
+                                    .surface(colors::bg_plate())
                                     .relative()
                                     .on_accessible_activate(move |_, _, cx| {
                                         settings_app
@@ -1126,53 +1147,50 @@ fn render_account_switcher(
 ) -> impl IntoElement + use<> {
     let show_warning = cached.show_account_warning;
 
-    Button::square("account-switcher-trigger", "Accounts")
-        .variant(ButtonVariant::Ghost)
-        .size(TOP_BAR_BUTTON_SIZE)
-        .selected(is_open)
-        .relative()
-        .on_accessible_activate(move |_event, _window, cx| {
-            app.update(cx, |this, cx| {
-                this.overlay_manager.update(cx, |overlays, _cx| {
-                    overlays.toggle_account_switcher();
-                });
-                cx.notify();
-            })
-            .ok();
-            cx.stop_propagation();
+    // Without an identity the user glyph is the button's own icon, so it
+    // takes the button's foreground, including the open state's accent.
+    if cached.show_account_identity {
+        Button::square("account-switcher-trigger", "Accounts").child(render_profile_avatar(
+            cached
+                .account_profile_image_url
+                .as_ref()
+                .map(SharedString::as_ref),
+            cached.account_avatar_label.as_ref(),
+            18.0,
+        ))
+    } else {
+        Button::icon_only("account-switcher-trigger", "icons/user.svg", "Accounts")
+    }
+    .variant(ButtonVariant::Ghost)
+    .size(TOP_BAR_BUTTON_SIZE)
+    .surface(colors::bg_plate())
+    .expanded(is_open)
+    .relative()
+    .on_accessible_activate(move |_event, _window, cx| {
+        app.update(cx, |this, cx| {
+            this.overlay_manager.update(cx, |overlays, _cx| {
+                overlays.toggle_account_switcher();
+            });
+            cx.notify();
         })
-        .child(if cached.show_account_identity {
-            render_profile_avatar(
-                cached
-                    .account_profile_image_url
-                    .as_ref()
-                    .map(SharedString::as_ref),
-                cached.account_avatar_label.as_ref(),
-                18.0,
-            )
-            .into_any_element()
-        } else {
-            svg()
-                .path("icons/user.svg")
-                .size(px(16.0))
-                .text_color(colors::interactive_foreground())
-                .into_any_element()
-        })
-        .when(show_warning, |s| {
-            s.child(
-                div()
-                    .absolute()
-                    .top(px(-2.0))
-                    .right(px(-2.0))
-                    .w(px(8.0))
-                    .h(px(8.0))
-                    .rounded(Radii::full())
-                    .bg(colors::warning())
-                    .border_1()
-                    .border_color(colors::bg_elevated()),
-            )
-        })
-        .into_any_element()
+        .ok();
+        cx.stop_propagation();
+    })
+    .when(show_warning, |s| {
+        s.child(
+            div()
+                .absolute()
+                .top(px(-2.0))
+                .right(px(-2.0))
+                .w(px(8.0))
+                .h(px(8.0))
+                .rounded(Radii::full())
+                .bg(colors::warning())
+                .border_1()
+                .border_color(colors::bg_elevated()),
+        )
+    })
+    .into_any_element()
 }
 
 /// Render account dropdown as app-level overlay (renders on top of everything)
@@ -1364,5 +1382,26 @@ mod tests {
         assert_eq!(account_trigger_right_inset(true), 156.0);
         // 8px padding, 24px Settings, 2px gap.
         assert_eq!(account_trigger_right_inset(false), 34.0);
+    }
+
+    #[test]
+    fn inline_tab_reservation_matches_the_right_cluster() {
+        // 2px padding, 126px window controls, three 2px row gaps, Settings,
+        // Accounts and Activity at 24px each.
+        let cluster =
+            Spacing::XXS + WINDOW_CONTROLS_WIDTH_PX + 3.0 * Spacing::XXS + 3.0 * TOP_BAR_BUTTON_PX;
+        assert_eq!(INLINE_RIGHT_CONTROLS_COMPACT_PX, cluster);
+        assert_eq!(INLINE_RIGHT_CONTROLS_COMPACT_PX, 206.0);
+        let label_extra = INLINE_RIGHT_CONTROLS_EXPANDED_PX - INLINE_RIGHT_CONTROLS_COMPACT_PX;
+        assert!(
+            (label_extra - (ACTIVITY_BUTTON_EXPANDED_PX - ACTIVITY_BUTTON_COMPACT_PX)).abs() < 1e-3
+        );
+        // The labelled button holds its padding and border, icon, label and
+        // "99+" pill with the gaps between them.
+        let content = TOP_BAR_BUTTON_SIZE.icon_size()
+            + ACTIVITY_LABEL_WIDTH_PX
+            + ACTIVITY_COUNT_PILL_MAX_PX
+            + 2.0 * Spacing::XS;
+        assert!(ACTIVITY_BUTTON_EXPANDED_PX >= content + 2.0 * Spacing::SM + 2.0);
     }
 }

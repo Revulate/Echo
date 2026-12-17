@@ -369,14 +369,19 @@ New buttons, chips and empty states use the builders in
 - `Button` (`Button::new`, `Button::icon_only`, `Button::square`): variants
   Primary, Secondary, Ghost and Danger; sizes Xs/Sm/Md/Lg from
   `Sizes::CONTROL_*` (22/24/28/32px); an optional leading `icons/*.svg`;
-  `.selected(..)` for an open panel or active mode. Activation is
-  `ButtonExt`'s (completed click, Enter/Space, the accessibility Click
-  action, tab stop and focus ring); `on_accessible_activate_if(false, ..)`
+  `.expanded(..)` for a button that opens a panel or menu and `.toggled(..)`
+  for an on/off button (both show the accent wash and report the state to
+  assistive technology); `.surface(..)` names the surface it sits on for its
+  focus ring. Activation is `ButtonExt`'s (completed click, Enter/Space, the
+  accessibility Click action, tab stop); `on_accessible_activate_if(false, ..)`
   builds the disabled form (announced as disabled, not a tab stop, no hover).
-  The button owns its hover and pressed styles, so never add `.hover(..)` or
-  `.active(..)` to one; other styles set on it override the variant's.
-- `chip` (non-interactive: no pointer, no hover), `count_pill` and
-  `chip_button`, in the tones Neutral, Accent, Live, Success and Warning.
+  The button owns its hover, pressed and focus styles and exposes only
+  `Styled`, children and a few interactive methods; other styles set on it
+  override the variant's.
+- `chip` (non-interactive: no pointer, no hover; a chip that may outgrow its
+  row opts into an ellipsis with `.flex_shrink_1().min_w_0()`), `count_pill`
+  and `chip_button`, in the tones Neutral, Accent, Live, Success and Warning,
+  their text qualified against the tone's washes (`colors::chip_foreground`).
 - `EmptyState`: a monochrome icon, title, optional subtitle and action.
 
 Every state colour comes from `theme::colors` (`primary_control`,

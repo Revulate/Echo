@@ -217,9 +217,13 @@ fn render_warn_button(target: &str, prompt_open: bool, cx: &mut Context<UserCard
         "Warn",
     )
     .size(ButtonSize::Sm)
-    .border_color(color.opacity(0.4))
-    .text_color(color)
-    .when(prompt_open, |button| button.bg(color.opacity(0.12)))
+    .surface(colors::bg_plate())
+    // While its prompt is open, Warn shows the shared open state instead of
+    // its amber outline.
+    .when(!prompt_open, |button| {
+        button.border_color(color.opacity(0.4)).text_color(color)
+    })
+    .expanded(prompt_open)
     .on_accessible_activate(cx.listener(move |this, _, window, cx| {
         if this.warn_prompt_open {
             this.warn_prompt_open = false;
@@ -327,7 +331,8 @@ fn render_compact_mod_button(
         SharedString::from(format!("user-card-mod-{label}-{target}")),
         label,
     )
-    .size(ButtonSize::Sm);
+    .size(ButtonSize::Sm)
+    .surface(colors::bg_plate());
     let button = match action {
         CardModAction::Ban => button.variant(ButtonVariant::Danger),
         CardModAction::Unban => button

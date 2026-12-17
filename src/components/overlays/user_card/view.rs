@@ -752,6 +752,12 @@ impl UserCard {
                                                         ChipTone::Neutral,
                                                         ChipSize::Md,
                                                     )
+                                                    // A long line ends in an ellipsis
+                                                    // inside the column; the tooltip
+                                                    // carries the full text.
+                                                    .flex_shrink_1()
+                                                    .min_w_0()
+                                                    .max_w_full()
                                                     .id(SharedString::from(format!(
                                                         "user-card-meta-{index}"
                                                     )))

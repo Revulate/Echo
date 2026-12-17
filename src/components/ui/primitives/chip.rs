@@ -37,7 +37,7 @@ impl ChipTone {
     fn fill(self) -> Hsla {
         match self {
             Self::Neutral => colors::bg_elevated(),
-            tone => tone.ink().opacity(0.14),
+            tone => tone.ink().opacity(colors::CHIP_WASH_ALPHAS[0]),
         }
     }
 
@@ -48,11 +48,14 @@ impl ChipTone {
         }
     }
 
+    /// The tone's text colour, qualified against its washes.
     fn foreground(self) -> Hsla {
-        match self {
-            Self::Accent => colors::accent_text(),
-            tone => tone.ink(),
-        }
+        let (preferred, rest_fill) = match self {
+            Self::Neutral => (colors::text_secondary(), Some(colors::bg_elevated())),
+            Self::Accent => (colors::accent_text(), None),
+            tone => (tone.ink(), None),
+        };
+        colors::chip_foreground(self.ink(), preferred, rest_fill)
     }
 }
 
@@ -77,7 +80,9 @@ impl ChipSize {
 /// A non-interactive chip: no pointer cursor, no hover.
 ///
 /// Returns a plain `Div`, so a caller may add an id and a tooltip or override
-/// any style; an interactive chip is [`chip_button`].
+/// any style; an interactive chip is [`chip_button`]. A chip keeps its width
+/// by default; one whose text may outgrow its row opts in with
+/// `.flex_shrink_1().min_w_0()` and then ends in an ellipsis.
 pub fn chip(label: impl Into<SharedString>, tone: ChipTone, size: ChipSize) -> Div {
     let height = size.height();
     div()
@@ -101,7 +106,7 @@ pub fn chip(label: impl Into<SharedString>, tone: ChipTone, size: ChipSize) -> D
                 .font_weight(FontWeight::MEDIUM),
         })
         .text_color(tone.foreground())
-        .child(label.into())
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 /// A round count badge ("3", "99+") at the small chip height.
@@ -141,6 +146,6 @@ pub fn chip_button(
         .aria_label(label)
         .cursor_pointer()
         .on_accessible_activate(handler)
-        .hover(move |style| style.bg(ink.opacity(0.22)))
-        .active(move |style| style.bg(ink.opacity(0.30)))
+        .hover(move |style| style.bg(ink.opacity(colors::CHIP_WASH_ALPHAS[1])))
+        .active(move |style| style.bg(ink.opacity(colors::CHIP_WASH_ALPHAS[2])))
 }

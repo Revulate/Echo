@@ -1153,8 +1153,9 @@ fn neutral_control(border: Hsla) -> ControlColors {
 /// The foreground is whichever of black and white reads better on the rest
 /// fill, so it clears 4.5:1 there. Hover lightens on dark surfaces (as
 /// [`accent_hover`] always did) and darkens on light ones; press darkens. A
-/// step that would cost the foreground its 4.5:1, or run off the lightness
-/// range, goes the other way, which only raises the contrast.
+/// step that would cost the foreground its 4.5:1, run off the lightness
+/// range or (for press) land on the hover fill goes the other way, which only
+/// raises the contrast.
 fn filled_control(rest: Hsla, light_surface: bool) -> ControlColors {
     let fill = Hsla { a: 1.0, ..rest };
     let foreground = text_on_aa(fill);
@@ -1163,10 +1164,11 @@ fn filled_control(rest: Hsla, light_surface: bool) -> ControlColors {
     } else {
         FILL_HOVER_STEP
     };
+    let hover_fill = step_fill(fill, hover_step, foreground, None);
     ControlColors {
         fill,
-        hover_fill: step_fill(fill, hover_step, foreground),
-        pressed_fill: step_fill(fill, -FILL_PRESSED_STEP, foreground),
+        hover_fill,
+        pressed_fill: step_fill(fill, -FILL_PRESSED_STEP, foreground, Some(hover_fill)),
         border: gpui::transparent_black(),
         foreground,
     }
@@ -1175,14 +1177,17 @@ fn filled_control(rest: Hsla, light_surface: bool) -> ControlColors {
 /// `fill` moved by `step` lightness, or by a shorter step in the same
 /// direction when the full one would cost `foreground` its 4.5:1 (a black
 /// label on the default accent allows only part of the press step), or by
-/// the full step the other way when no step in that direction keeps it.
-fn step_fill(fill: Hsla, step: f32, foreground: Hsla) -> Hsla {
+/// the full step the other way when no step in that direction keeps it. A
+/// candidate equal to `avoid` (the hover fill, when stepping for press) is
+/// skipped, so pressing always changes the fill.
+fn step_fill(fill: Hsla, step: f32, foreground: Hsla, avoid: Option<Hsla>) -> Hsla {
     for fraction in [1.0, 0.75, 0.5] {
         let candidate = Hsla {
             l: fill.l + step * fraction,
             ..fill
         };
         if (0.0..=1.0).contains(&candidate.l)
+            && avoid.is_none_or(|avoid| (avoid.l - candidate.l).abs() > 1e-4)
             && contrast_ratio(foreground, candidate) >= CONTRAST_TEXT_MIN
         {
             return candidate;
@@ -1208,14 +1213,27 @@ fn selected_control_on(surface: Hsla, accent: Hsla, accent_text: Hsla) -> Contro
         CONTRAST_TEXT_MIN,
         qualify_text,
     );
-    let states = [fill, hover_fill, pressed_fill].map(|state| opaque_composite(surface, state));
+    ControlColors {
+        fill,
+        hover_fill,
+        pressed_fill,
+        border: gpui::transparent_black(),
+        foreground: readable_on_all(surface, qualified, [fill, hover_fill, pressed_fill]),
+    }
+}
+
+/// `qualified` when it clears 4.5:1 on every one of `fills` composited over
+/// `surface`, otherwise whichever of black and white reads better on the
+/// weakest of them.
+fn readable_on_all(surface: Hsla, qualified: Hsla, fills: [Hsla; 3]) -> Hsla {
+    let states = fills.map(|state| opaque_composite(surface, state));
     let weakest = |color: Hsla| {
         states
             .iter()
             .map(|state| contrast_ratio(color, *state))
             .fold(f32::INFINITY, f32::min)
     };
-    let foreground = if weakest(qualified) >= CONTRAST_TEXT_MIN {
+    if weakest(qualified) >= CONTRAST_TEXT_MIN {
         qualified
     } else {
         let (black, white) = (hsla(0.0, 0.0, 0.0, 1.0), hsla(0.0, 0.0, 1.0, 1.0));
@@ -1224,14 +1242,31 @@ fn selected_control_on(surface: Hsla, accent: Hsla, accent_text: Hsla) -> Contro
         } else {
             white
         }
-    };
-    ControlColors {
-        fill,
-        hover_fill,
-        pressed_fill,
-        border: gpui::transparent_black(),
-        foreground,
     }
+}
+
+/// Alpha of a tinted chip's wash at rest, on hover and pressed (hover and
+/// pressed only for chip buttons).
+pub const CHIP_WASH_ALPHAS: [f32; 3] = [0.14, 0.22, 0.30];
+
+/// Label colour of a chip tinted with `ink`: `preferred` (the tone's text
+/// colour) with its lightness walked until it clears 4.5:1 on all three of
+/// the tone's washes over the app surface. `rest_fill` replaces the rest wash
+/// for a chip with an opaque fill of its own.
+pub fn chip_foreground(ink: Hsla, preferred: Hsla, rest_fill: Option<Hsla>) -> Hsla {
+    chip_foreground_on(bg_surface(), ink, preferred, rest_fill)
+}
+
+fn chip_foreground_on(surface: Hsla, ink: Hsla, preferred: Hsla, rest_fill: Option<Hsla>) -> Hsla {
+    let [rest, hover, pressed] = CHIP_WASH_ALPHAS.map(|alpha| ink.opacity(alpha));
+    let fills = [rest_fill.unwrap_or(rest), hover, pressed];
+    // The pressed wash differs most from the surface; qualify there first.
+    let qualified = qualify_text(
+        preferred,
+        opaque_composite(surface, pressed),
+        CONTRAST_TEXT_MIN,
+    );
+    readable_on_all(surface, qualified, fills)
 }
 
 /// `preferred` with its lightness walked away from `surface` until it clears
@@ -2578,9 +2613,10 @@ mod control_contrast_tests {
         ]
     }
 
-    fn accents() -> [Hsla; 10] {
+    fn accents() -> [Hsla; 11] {
         [
             DEFAULT_ACCENT,
+            rgb(130, 130, 130),
             rgb(127, 134, 255),
             rgb(255, 212, 0),
             rgb(30, 58, 138),
@@ -2639,6 +2675,38 @@ mod control_contrast_tests {
                     relative_luminance(control.pressed_fill) < relative_luminance(control.fill),
                     "{rest:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn chip_label_reads_on_every_tone_wash_for_every_theme() {
+        for (surface, _) in theme_surfaces() {
+            let mut tones = vec![
+                (SIGNAL_RED.resolve_on(surface), "live"),
+                (SIGNAL_GREEN.resolve_on(surface), "success"),
+                (SIGNAL_YELLOW.resolve_on(surface), "warning"),
+            ];
+            tones.extend(accents().map(|accent| (accent, "accent")));
+            let (secondary, elevated) = if surface == LIGHT_SURFACES.surface {
+                (hsla(0.0, 0.0, 0.34, 1.0), LIGHT_SURFACES.elevated)
+            } else if surface == DARK_SURFACES.surface {
+                (hsla(0.0, 0.0, 0.75, 1.0), DARK_SURFACES.elevated)
+            } else {
+                (hsla(0.0, 0.0, 0.75, 1.0), MIDNIGHT_SURFACES.elevated)
+            };
+            let neutral = chip_foreground_on(surface, secondary, secondary, Some(elevated));
+            assert!(contrast_ratio(neutral, elevated) >= CONTRAST_TEXT_MIN);
+            for (ink, tone) in tones {
+                let label = chip_foreground_on(surface, ink, ink, None);
+                for alpha in CHIP_WASH_ALPHAS {
+                    let painted = opaque_composite(surface, ink.opacity(alpha));
+                    let ratio = contrast_ratio(label, painted);
+                    assert!(
+                        ratio >= CONTRAST_TEXT_MIN,
+                        "{tone} {ink:?} at {alpha}: {ratio}"
+                    );
+                }
             }
         }
     }
