@@ -358,7 +358,17 @@ pub fn render_split_header_context(
     let stream_title = stream_info
         .map(|info| info.title.clone())
         .filter(|_| band.shows_title() && !is_placeholder);
-    let show_metadata = !is_placeholder && !is_whispers && stream_info.is_some();
+    let show_metadata = !is_placeholder
+        && !is_whispers
+        && stream_info.is_some_and(|info| {
+            header_metadata_has_content(
+                info.game_name.as_deref(),
+                info.started_at,
+                info.is_live,
+                hide_viewer_stats,
+                band.metadata_plan(),
+            )
+        });
     let metadata = show_metadata.then(|| {
         render_header_metadata_planned(
             game_name,
@@ -373,6 +383,9 @@ pub fn render_split_header_context(
     let status_chip = (band.shows_status_chip(one_line) && !is_whispers)
         .then(|| render_header_stream_status(stream_info, is_placeholder))
         .flatten();
+    // A status chip with nothing beside it shares the channel row instead of
+    // spending a second row on what the status dot already says.
+    let one_line = one_line || metadata.is_none();
 
     let context = div()
         .id(tooltip_source.clone())
@@ -427,21 +440,33 @@ pub fn render_split_header_context(
             .into_any_element();
     }
 
-    let has_second_row = status_chip.is_some() || metadata.is_some();
     context
-        .when(has_second_row, |element| {
-            element.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(Spacing::XS_PLUS))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .when_some(status_chip, |row, status| row.child(status))
-                    .when_some(metadata, |row, metadata| row.child(metadata)),
-            )
-        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(Spacing::XS_PLUS))
+                .min_w_0()
+                .overflow_hidden()
+                .when_some(status_chip, |row, status| row.child(status))
+                .when_some(metadata, |row, metadata| row.child(metadata)),
+        )
         .into_any_element()
+}
+
+/// Whether the header metadata would paint anything. An offline channel only
+/// ever shows its last category; uptime and viewers need a visible live stream.
+fn header_metadata_has_content(
+    game_name: Option<&str>,
+    started_at: i64,
+    is_live: bool,
+    hide_viewer_stats: bool,
+    plan: HeaderMetadataPlan,
+) -> bool {
+    let has_category = plan.category && game_name.is_some_and(|game| !game.trim().is_empty());
+    let has_live_stats =
+        is_live && !hide_viewer_stats && (plan.viewers || (plan.uptime && started_at > 0));
+    has_category || has_live_stats
 }
 
 const MOD_MODE_CHIP_WIDTH_PX: f32 = 36.0;
@@ -576,13 +601,28 @@ impl ChatHeaderRenderer {
         let header_height = main_split_header_height(compact_one_line);
         let header_padding_x = if compact_one_line { 4.0 } else { 8.0 };
         let action_button_size = if compact_one_line { 24.0 } else { 28.0 };
+        let show_edit_button = !is_placeholder
+            && backend::settings::get_show_edit_stream_info_button_in_split_header();
+        let shared_participants = (!is_placeholder)
+            .then(|| backend::eventsub::get_shared_chat_participants(channel))
+            .filter(|participants| participants.len() > 1);
+        let shared_label = shared_participants
+            .as_ref()
+            .map(|participants| format!("Shared {}", participants.len()));
         let action_count = 2
             + usize::from(pinned.is_some())
             + usize::from(show_chatters_button)
             + usize::from(show_add_split_button)
             + usize::from(show_close_button);
-        let actions_width =
-            action_count as f32 * action_button_size + action_count.saturating_sub(1) as f32 * 4.0;
+        let text_buttons_width: f32 = show_edit_button
+            .then_some("Edit")
+            .into_iter()
+            .chain(shared_label.as_deref())
+            .map(|label| header_text_button_width(label) + Spacing::XS)
+            .sum();
+        let actions_width = action_count as f32 * action_button_size
+            + action_count.saturating_sub(1) as f32 * Spacing::XS
+            + text_buttons_width;
         let show_mod_chip = mod_mode && !is_placeholder;
         let mod_chip_width = if show_mod_chip {
             MOD_MODE_CHIP_WIDTH_PX
@@ -633,7 +673,6 @@ impl ChatHeaderRenderer {
             } else {
                 Spacing::SM
             }))
-            .relative()
             .bg(if is_active_split {
                 colors::active_split_header_bg()
             } else {
@@ -731,51 +770,40 @@ impl ChatHeaderRenderer {
                     .items_center()
                     .gap(px(Spacing::XS))
                     .flex_shrink_0()
-                    .when(
-                        !is_placeholder
-                            && backend::settings::get_show_edit_stream_info_button_in_split_header(),
-                        |actions| {
-                            let ch_edit = channel.to_string();
-                            actions.child(
-                                div()
-                                    .id(("edit-stream-info-btn", path_key.stable_hash()))
-                                    .cursor_pointer()
-                                    .px_1p5()
-                                    .h(px(if compact_one_line { 20.0 } else { 22.0 }))
-                                    .rounded(Radii::sm())
-                                    .border_1()
-                                    .border_color(colors::border_subtle())
-                                    .bg(colors::bg_elevated())
-                                    .hover(|s| {
-                                        s.bg(colors::bg_hover()).border_color(colors::border())
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(colors::text_secondary())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |_this, _ev, _window, cx| {
-                                            clear_global_tooltip();
-                                            backend::push_ui_action(
-                                                backend::UiAction::OpenChannelTools(
-                                                    backend::ui_actions::ChannelToolsRequest::EditStreamInfo {
-                                                        channel: ch_edit.clone(),
-                                                    },
-                                                ),
-                                            );
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child("Edit"),
-                            )
-                        },
-                    )
+                    .when(show_edit_button, |actions| {
+                        let ch_edit = channel.to_string();
+                        actions.child(
+                            div()
+                                .id(("edit-stream-info-btn", path_key.stable_hash()))
+                                .role(Role::Button)
+                                .aria_label("Edit stream info")
+                                .cursor_pointer()
+                                .px_1p5()
+                                .h(px(if compact_one_line { 20.0 } else { 22.0 }))
+                                .rounded(Radii::sm())
+                                .border_1()
+                                .border_color(colors::border_subtle())
+                                .bg(colors::bg_elevated())
+                                .hover(|s| s.bg(colors::bg_hover()).border_color(colors::border()))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(colors::text_secondary())
+                                .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
+                                    clear_global_tooltip();
+                                    backend::push_ui_action(backend::UiAction::OpenChannelTools(
+                                        backend::ui_actions::ChannelToolsRequest::EditStreamInfo {
+                                            channel: ch_edit.clone(),
+                                        },
+                                    ));
+                                    cx.stop_propagation();
+                                }))
+                                .child("Edit"),
+                        )
+                    })
                     .when_some(
-                        (!is_placeholder)
-                            .then(|| backend::eventsub::get_shared_chat_participants(channel))
-                            .filter(|participants| participants.len() > 1),
-                        |actions, participants| {
+                        shared_participants.zip(shared_label),
+                        |actions, (participants, label)| {
                             let current_lower = channel.trim().trim_start_matches('#').to_ascii_lowercase();
                             let others: Vec<_> = participants
                                 .iter()
@@ -809,6 +837,8 @@ impl ChatHeaderRenderer {
                             actions.child(
                                 div()
                                     .id(("shared-chat-btn", path_key.stable_hash()))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Shared chat: switch to #{next_target}"))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -826,21 +856,18 @@ impl ChatHeaderRenderer {
                                     })
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors::accent())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |_this, _ev, _window, cx| {
-                                            clear_global_tooltip();
-                                            app.update(cx, |app, app_cx| {
-                                                app.set_channel_for_path(
-                                                    path_for_shared.clone(),
-                                                    next_target.clone(),
-                                                    app_cx,
-                                                );
-                                            });
-                                            cx.stop_propagation();
-                                        }),
-                                    )
+                                    .text_color(colors::accent_text())
+                                    .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
+                                        clear_global_tooltip();
+                                        app.update(cx, |app, app_cx| {
+                                            app.set_channel_for_path(
+                                                path_for_shared.clone(),
+                                                next_target.clone(),
+                                                app_cx,
+                                            );
+                                        });
+                                        cx.stop_propagation();
+                                    }))
                                     .on_hover(move |hovered, window, _app| {
                                         if *hovered {
                                             show_text_tooltip(
@@ -856,7 +883,7 @@ impl ChatHeaderRenderer {
                                             );
                                         }
                                     })
-                                    .child(format!("Shared {}", participants.len())),
+                                    .child(label),
                             )
                         },
                     )
@@ -881,7 +908,7 @@ impl ChatHeaderRenderer {
                                 .hover(|style| {
                                     style.bg(colors::bg_hover()).border_color(colors::border())
                                 })
-                                .on_activate(cx.listener(move |_this, _, _, cx| {
+                                .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
                                     clear_global_tooltip();
                                     let message = &pinned.message;
                                     pinned.split_pane.update(cx, |pane, pane_cx| {
@@ -917,12 +944,9 @@ impl ChatHeaderRenderer {
                                         }
                                     }
                                 })
-                                .child(svg().path("icons/pin.svg").size(px(13.0)).text_color(
-                                    if bubble_open {
-                                        colors::accent()
-                                    } else {
-                                        colors::text_secondary()
-                                    },
+                                .child(header_action_icon("icons/pin.svg").when(
+                                    bubble_open,
+                                    |icon| icon.text_color(colors::accent_text()),
                                 )),
                         )
                     })
@@ -962,12 +986,7 @@ impl ChatHeaderRenderer {
                                         }
                                     }
                                 })
-                                .child(
-                                    svg()
-                                        .path("icons/user.svg")
-                                        .size(px(13.0))
-                                        .text_color(colors::text_secondary()),
-                                ),
+                                .child(header_action_icon("icons/user.svg")),
                         )
                     })
                     .when(show_add_split_button, |actions| {
@@ -1012,13 +1031,7 @@ impl ChatHeaderRenderer {
                                         }
                                     }
                                 })
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(colors::text_secondary())
-                                        .child("+"),
-                                ),
+                                .child(header_action_icon("icons/columns.svg")),
                         )
                     })
                     .child(
@@ -1057,7 +1070,7 @@ impl ChatHeaderRenderer {
                                     }
                                 }
                             })
-                            .child(div().text_size(px(FontSize::XS)).child("−")),
+                            .child(header_action_icon("icons/chevron-up.svg")),
                     )
                     .child(
                         small_icon_button_style(compact_one_line)
@@ -1102,33 +1115,28 @@ impl ChatHeaderRenderer {
                                     }
                                 }
                             })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(colors::text_secondary())
-                                    .child("⋯"),
-                            ),
+                            .child(header_action_icon("icons/more-horizontal.svg")),
                     )
                     .when(show_close_button, |actions| {
                         actions.child(
                             small_icon_button_style(compact_one_line)
                                 .id(("close-split-btn", path_key.stable_hash()))
+                                .group(CLOSE_SPLIT_BUTTON_GROUP)
                                 .role(Role::Button)
                                 .aria_label("Close split")
                                 .hover(|style| {
                                     style
                                         .bg(colors::bg_hover())
                                         .border_color(colors::signal_red())
-                                        .text_color(colors::signal_red())
                                 })
-                                .on_activate({
+                                .on_accessible_activate({
                                     let path = path_for_close.clone();
                                     cx.listener(move |_this, _, _, cx| {
                                         clear_global_tooltip();
                                         app_for_close.update(cx, |app, app_cx| {
                                             app.close_pane(path.to_vec(), app_cx);
                                         });
+                                        cx.stop_propagation();
                                     })
                                 })
                                 .on_hover({
@@ -1149,11 +1157,34 @@ impl ChatHeaderRenderer {
                                         }
                                     }
                                 })
-                                .child(div().text_xs().child(crate::icons::CLOSE_GLYPH)),
+                                .child(header_action_icon("icons/x.svg").group_hover(
+                                    CLOSE_SPLIT_BUTTON_GROUP,
+                                    |style| style.text_color(colors::signal_red()),
+                                )),
                         )
                     }),
             )
     }
+}
+
+const HEADER_ACTION_ICON_PX: f32 = 13.0;
+const CLOSE_SPLIT_BUTTON_GROUP: &str = "header-close-split";
+/// Horizontal padding (`px_1p5`) plus border of the header's text buttons.
+const HEADER_TEXT_BUTTON_CHROME_PX: f32 = 2.0 * Spacing::XS_PLUS + 2.0;
+
+/// An SVG takes no colour from its parent, so every header action draws its
+/// glyph through this one size and colour.
+fn header_action_icon(path: &'static str) -> Svg {
+    svg()
+        .path(path)
+        .size(px(HEADER_ACTION_ICON_PX))
+        .flex_shrink_0()
+        .text_color(colors::text_secondary())
+}
+
+/// Width the `Edit` and `Shared N` text buttons take in the action cluster.
+fn header_text_button_width(label: &str) -> f32 {
+    estimate_header_text_width(label, FontSize::XS) + HEADER_TEXT_BUTTON_CHROME_PX
 }
 
 /// Small icon button style for header actions
@@ -1170,4 +1201,56 @@ fn small_icon_button_style(compact: bool) -> Div {
         .border_color(gpui::transparent_black())
         .text_color(colors::text_secondary())
         .cursor_pointer()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn offline_header_metadata_has_content_only_with_a_category() {
+        let plan = HeaderMetadataPlan::ALL;
+        assert!(!header_metadata_has_content(None, 0, false, false, plan));
+        assert!(!header_metadata_has_content(
+            Some("  "),
+            0,
+            false,
+            false,
+            plan
+        ));
+        assert!(header_metadata_has_content(
+            Some("Just Chatting"),
+            0,
+            false,
+            false,
+            plan
+        ));
+        assert!(!header_metadata_has_content(
+            Some("Just Chatting"),
+            0,
+            false,
+            false,
+            HeaderMetadataPlan::LIVE_STATS,
+        ));
+    }
+
+    #[test]
+    fn live_header_metadata_hides_with_streamer_mode_stats() {
+        let plan = HeaderMetadataPlan::LIVE_STATS;
+        assert!(header_metadata_has_content(
+            None,
+            1_700_000_000,
+            true,
+            false,
+            plan
+        ));
+        assert!(!header_metadata_has_content(
+            None,
+            1_700_000_000,
+            true,
+            true,
+            plan
+        ));
+    }
 }
