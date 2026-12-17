@@ -17,7 +17,7 @@ use crate::managers::tab_manager::{
 };
 use crate::state::{AppState, SplitNode, TabState};
 use crate::theme::colors;
-use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use rustc_hash::FxHashMap;
@@ -103,13 +103,15 @@ struct TabLayoutMetrics {
 struct ScrollTabGeometry {
     active_start: f32,
     active_end: f32,
-    bar_width: f32,
+    /// Width left for the scrolling tabs and their arrows beside the pinned
+    /// new-tab button.
+    strip_width: f32,
     max_scroll: f32,
 }
 
 impl ScrollTabGeometry {
     fn viewport_width(self, offset: f32) -> f32 {
-        (self.bar_width
+        (self.strip_width
             - if offset > 0.5 {
                 SCROLL_ARROW_WIDTH_PX
             } else {
@@ -129,6 +131,25 @@ impl ScrollTabGeometry {
             && self.active_start + (self.active_end - self.active_start).min(viewport_width)
                 <= offset + viewport_width + 0.5
     }
+}
+
+/// Scroll mode's strip beside the pinned new-tab button: its width, and how
+/// far `tabs_width` of tabs (spacers included) scrolls inside it. At the end
+/// only the left arrow takes space beside the tabs.
+fn scroll_strip_extent(tabs_width: f32, bar_width: f32, add_button_width: f32) -> (f32, f32) {
+    let strip_width = (bar_width - add_button_width).max(0.0);
+    let max_scroll = if bar_width > 0.0 && tabs_width > strip_width + 1.0 {
+        (tabs_width - (strip_width - SCROLL_ARROW_WIDTH_PX).max(0.0)).max(0.0)
+    } else {
+        0.0
+    };
+    (strip_width, max_scroll)
+}
+
+/// Fade over the edge where Scroll mode cuts a tab, so the cut never ends in
+/// a sliced glyph; the caller places it and paints its gradient.
+fn scroll_edge_fade() -> Div {
+    div().absolute().top_0().bottom_0().w(px(Spacing::LG))
 }
 
 /// Choose the browser-style tabs rendered inline in Dropdown mode. Tabs keep
@@ -1297,14 +1318,8 @@ impl TabBarRenderer {
             }
             content_width += width + metrics.tab_spacer;
         }
-        content_width += metrics.add_button_width;
-        let has_overflow = bar_width > 0.0 && content_width > bar_width + 1.0;
-        let max_scroll = if has_overflow {
-            // At the end only the left arrow occupies space beside the strip.
-            (content_width - (bar_width - SCROLL_ARROW_WIDTH_PX).max(0.0)).max(0.0)
-        } else {
-            0.0
-        };
+        let (strip_width, max_scroll) =
+            scroll_strip_extent(content_width, bar_width, metrics.add_button_width);
         let manager = &mut self.tab_manager;
         let was_visible = self
             .scroll_geometry
@@ -1316,7 +1331,7 @@ impl TabBarRenderer {
             let geometry = active_bounds.map(|(start, end)| ScrollTabGeometry {
                 active_start: start,
                 active_end: end,
-                bar_width,
+                strip_width,
                 max_scroll,
             });
             let active_changed = self.scroll_active_tab_id.as_deref() != active_id;
@@ -1329,7 +1344,7 @@ impl TabBarRenderer {
                 if start < manager.scroll_offset || end - start > viewport_width {
                     manager.scroll_offset = start.clamp(0.0, max_scroll);
                 } else if end > manager.scroll_offset + viewport_width {
-                    let viewport_width = (bar_width - SCROLL_ARROW_WIDTH_PX * 2.0).max(0.0);
+                    let viewport_width = (strip_width - SCROLL_ARROW_WIDTH_PX * 2.0).max(0.0);
                     manager.scroll_offset = (end - viewport_width).clamp(0.0, max_scroll);
                 }
             }
@@ -1352,6 +1367,7 @@ impl TabBarRenderer {
         let effective_scroll = self.tab_manager.scroll_offset;
         let show_left_arrow = effective_scroll > 0.5;
         let show_right_arrow = effective_scroll < self.tab_manager.max_scroll_offset - 0.5;
+        let overflowing = self.tab_manager.max_scroll_offset > 0.0;
         let entity = cx.entity();
 
         let mut tab_elements: Vec<AnyElement> = Vec::with_capacity(tabs.len() + 1);
@@ -1371,7 +1387,6 @@ impl TabBarRenderer {
                     .into_any_element(),
             );
         }
-        tab_elements.push(self.render_add_tab_button(cx).into_any_element());
 
         div()
             .id("tab-bar")
@@ -1477,7 +1492,11 @@ impl TabBarRenderer {
                 div()
                     .id("tab-scroll-container")
                     .relative()
-                    .flex_1()
+                    // While the tabs fit, the new-tab button follows the last
+                    // tab; once they overflow, the strip takes the room left
+                    // beside the arrows and the pinned button.
+                    .when(overflowing, |strip| strip.flex_1())
+                    .when(!overflowing, |strip| strip.flex_none())
                     .min_w_0()
                     .h_full()
                     .overflow_hidden()
@@ -1518,7 +1537,21 @@ impl TabBarRenderer {
                             .gap(px(metrics.tab_spacer))
                             .ml(px(-effective_scroll))
                             .children(tab_elements),
-                    ),
+                    )
+                    .when(show_left_arrow, |strip| {
+                        strip.child(scroll_edge_fade().left_0().bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(colors::bg_plate(), 0.0),
+                            linear_color_stop(colors::bg_plate().opacity(0.0), 1.0),
+                        )))
+                    })
+                    .when(show_right_arrow, |strip| {
+                        strip.child(scroll_edge_fade().right_0().bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(colors::bg_plate().opacity(0.0), 0.0),
+                            linear_color_stop(colors::bg_plate(), 1.0),
+                        )))
+                    }),
             )
             .when(show_right_arrow, |el| {
                 el.child(
@@ -1610,6 +1643,7 @@ impl TabBarRenderer {
                         .child(div().text_size(px(FontSize::SM)).child(">")),
                 )
             })
+            .child(self.render_add_tab_button(cx))
     }
 
     /// Render tab bar with dropdown overflow (single row, overflow menu)
@@ -2061,6 +2095,22 @@ mod browser_dropdown_layout_tests {
         assert_eq!(height(1), static_height);
         assert_eq!(height(2), static_height + 7.0 + 32.0 + 2.0 * 28.0);
         assert_eq!(height(5), static_height + 7.0 + 32.0 + 5.0 * 28.0);
+    }
+
+    #[test]
+    fn scroll_strip_leaves_room_for_the_pinned_new_tab_button() {
+        let add = BROWSER_ADD_TAB_CONTROL_WIDTH_PX;
+        // Fits: the strip is everything but the button and nothing scrolls.
+        assert_eq!(scroll_strip_extent(400.0, 540.0, add), (540.0 - add, 0.0));
+        // Fits exactly beside the button.
+        assert_eq!(scroll_strip_extent(540.0 - add, 540.0, add).1, 0.0);
+        // Overflows: at the end the last tab sits against the left arrow only,
+        // and the button keeps its own room.
+        let (strip, max_scroll) = scroll_strip_extent(700.0, 540.0, add);
+        assert_eq!(strip, 540.0 - add);
+        assert_eq!(max_scroll, 700.0 - (strip - SCROLL_ARROW_WIDTH_PX));
+        // Before the bar is measured nothing scrolls.
+        assert_eq!(scroll_strip_extent(700.0, 0.0, add).1, 0.0);
     }
 
     #[test]

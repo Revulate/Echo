@@ -876,8 +876,10 @@ root_test	src/components/tabs/tab_bar_renderer.rs	context_menu_height_includes_e
 root_test	src/components/tabs/tab_bar_renderer.rs	keeps_every_tab_at_full_width_while_the_set_fits
 root_test	src/components/tabs/tab_bar_renderer.rs	long_titles_keep_full_width_when_they_fit
 root_test	src/components/tabs/tab_bar_renderer.rs	overflows_whole_tabs_instead_of_shrinking_titles
+root_test	src/components/tabs/tab_bar_renderer.rs	scroll_strip_leaves_room_for_the_pinned_new_tab_button
 root_test	src/components/tabs/tab_bar_renderer.rs	startup_and_extreme_widths_do_not_publish_false_or_empty_geometry
 root_test	src/components/top_bar/mod.rs	account_trigger_inset_counts_window_controls_only_when_drawn
+root_test	src/components/top_bar/mod.rs	inline_tab_reservation_matches_the_right_cluster
 root_test	src/components/ui/input/element.rs	ordinary_accessibility_value_remains_readable
 root_test	src/components/ui/input/element.rs	secure_accessibility_value_masks_the_complete_secret
 root_test	src/components/ui/input/state.rs	leaves_single_line_unicode_text_unchanged
@@ -919,6 +921,7 @@ root_test	src/theme/colors.rs	accent_and_highlight_edits_are_visible_on_the_next
 root_test	src/theme/colors.rs	accent_switch_changes_only_the_minimum_necessary_lightness
 root_test	src/theme/colors.rs	accent_switch_matrix_preserves_contrast_hue_and_disabled_distinction
 root_test	src/theme/colors.rs	all_switch_states_remain_visible_on_custom_surfaces
+root_test	src/theme/colors.rs	chip_label_reads_on_every_tone_wash_for_every_theme
 root_test	src/theme/colors.rs	dark_chrome_still_reads_on_every_dark_surface
 root_test	src/theme/colors.rs	dark_surfaces_are_ordered_and_a_visible_step_above_midnight
 root_test	src/theme/colors.rs	disabled_button_foreground_stays_readable_on_every_theme
@@ -1035,7 +1038,7 @@ chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_force_
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_growth_respects_hysteresis_threshold
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_shrink_respects_hysteresis_threshold
 summary	contract_tools	38
-summary	root_tests	513
+summary	root_tests	516
 summary	cache_preload_tool_tests	1
 summary	autocomplete_core_tests	30
 summary	cache_policy_tests	20
