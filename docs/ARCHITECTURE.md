@@ -263,7 +263,10 @@ Every Echo-owned native window opens through
 `components::ui::open_native_window` (`src/components/ui/native_window_root.rs`),
 which wraps the view in `NativeWindowRoot`: it installs the bounded, shared
 URI image cache at the window's outermost element and reports the window's
-activation. `scripts/check-native-window-roots.ps1` keeps an explicit list of the files
+activation. It also marks every window frame as secondary before its view
+renders; the main window's `EchoApp::render` switches the frame back with
+`begin_main_window_frame`, so popouts never call
+`begin_secondary_window_frame` themselves. `scripts/check-native-window-roots.ps1` keeps an explicit list of the files
 allowed to call it. Popouts that exist at most once (the emote picker, user
 card, media inspector, debug and streamer-overlay windows) keep their open
 flag, window handle and pending-open state in a static
@@ -351,6 +354,9 @@ renderer changes, check the relevant items:
   moving between monitors relays out once;
 - moderation-mode buttons in a narrow split wrap, with continuation lines
   indented past them;
+- reply-context rows at Compact, Normal and Cozy density and at font scale
+  0.5 and 2.0: the reply line sits closer to its own message than to the one
+  above, and clicking it still jumps to the parent;
 - message deletions and chat clears with the same channel open in two
   splits, one of them hidden.
 
@@ -392,7 +398,9 @@ renderer changes, check the relevant items:
   `sections::release_host_editor_state` and `release_hidden_page_inputs`
   (`src/components/settings/sections/mod.rs`): the first runs when a settings
   surface closes, the second releases the inputs of pages that are no longer
-  on screen.
+  on screen. Colour editors release their per-host state through
+  `widgets::release_color_editors_for_host`, called next to
+  `release_host_editor_state`.
 
 ## Guard scripts
 
