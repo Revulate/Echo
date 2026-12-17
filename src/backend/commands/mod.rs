@@ -228,6 +228,8 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
         argument_completion: CommandArgumentCompletion::PredictionOutcome
     ),
     command_spec!("copy", "Copy text to the clipboard", usage: "/copy <text>"),
+    command_spec!("crossban", "Ban a user in several channels you moderate", usage: "/crossban <user>", argument_completion: CommandArgumentCompletion::User),
+    command_spec!("crossunban", "Unban a user in several channels you moderate", usage: "/crossunban <user>", argument_completion: CommandArgumentCompletion::User),
     command_spec!("debug-args", "Display the arguments Echo was launched with"),
     command_spec!("debug-disable-logfile", "Disable runtime file logging"),
     command_spec!("debug-enable-logfile", "Enable runtime file logging", usage: "/debug-enable-logfile <path-to-logfile>"),
@@ -291,6 +293,7 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
     command_spec!("slow", "Enable slow mode", usage: "/slow <seconds>", argument_completion: CommandArgumentCompletion::Values(SLOW_COMMAND_VALUES)),
     command_spec!("slowoff", "Disable slow mode"),
     command_spec!("so", "Alias for /shoutout", usage: "/so <user>", argument_completion: CommandArgumentCompletion::User),
+    command_spec!("streaminfo", "Edit this channel's stream info"),
     command_spec!("streamlink", "Open the current or specified stream in Streamlink", usage: "/streamlink [channel]", argument_completion: CommandArgumentCompletion::Channel),
     command_spec!("subscribers", "Enable subscribers-only mode"),
     command_spec!("subscribersoff", "Disable subscribers-only"),
