@@ -90,7 +90,7 @@ fn merged_feed_signature(
     hide_whispers.hash(&mut hasher);
     backend::streamer_mode::should_hide_mod_actions().hash(&mut hasher);
     backend::streamer_mode::should_hide_automod_terms().hash(&mut hasher);
-    backend::settings::get_theme_settings_version().hash(&mut hasher);
+    colors::render_key().hash(&mut hasher);
     unread_mentions.len().hash(&mut hasher);
 
     mentions.len().hash(&mut hasher);
@@ -175,7 +175,10 @@ fn merged_activity_items(
             sender_color: if hide_mentions {
                 colors::text_secondary()
             } else {
-                parse_optional_hex_or(&message.color, colors::text_primary())
+                colors::normalize_user_color(parse_optional_hex_or(
+                    &message.color,
+                    colors::text_primary(),
+                ))
             },
             preview: mention_preview(message, hide_mentions),
             timestamp: message.timestamp,
@@ -246,33 +249,31 @@ pub fn render_combined_activity_content<
         .w_full()
         .flex()
         .flex_col()
-        .child(
-            div()
-                .h(px(34.0))
-                .w_full()
-                .px_3()
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(colors::border_subtle())
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(colors::text_muted())
-                        .child(if unread_count > 0 {
-                            format!("{unread_count} unread")
-                        } else if item_count > 0 {
-                            "All caught up".to_string()
-                        } else {
-                            "Inbox".to_string()
-                        }),
-                )
-                .when(unread_count > 0 || item_count > 0, |toolbar| {
-                    toolbar.child(
+        .when(unread_count > 0 || item_count > 0, |feed| {
+            feed.child(
+                div()
+                    .h(px(34.0))
+                    .w_full()
+                    .px_3()
+                    .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(colors::border_subtle())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(colors::text_muted())
+                            .child(if unread_count > 0 {
+                                format!("{unread_count} unread")
+                            } else {
+                                "All caught up".to_string()
+                            }),
+                    )
+                    .child(
                         div()
                             .flex_shrink_0()
                             .flex()
@@ -330,9 +331,9 @@ pub fn render_combined_activity_content<
                                         ),
                                 )
                             }),
-                    )
-                }),
-        )
+                    ),
+            )
+        })
         .child(if item_count == 0 {
             render_empty_feed().into_any_element()
         } else {
@@ -351,6 +352,8 @@ pub fn render_combined_activity_content<
         })
 }
 
+const EMPTY_FEED_ICON_PX: f32 = 28.0;
+
 fn render_empty_feed() -> impl IntoElement {
     div()
         .flex_1()
@@ -364,7 +367,12 @@ fn render_empty_feed() -> impl IntoElement {
                 .flex_col()
                 .items_center()
                 .gap_2()
-                .child(div().text_3xl().text_color(colors::text_muted()).child("◎"))
+                .child(
+                    svg()
+                        .path("icons/inbox.svg")
+                        .size(px(EMPTY_FEED_ICON_PX))
+                        .text_color(colors::text_muted()),
+                )
                 .child(
                     div()
                         .text_sm()
@@ -640,7 +648,7 @@ impl FeedRow {
                                                 .bg(colors::accent().opacity(0.16))
                                                 .text_size(px(FontSize::XS))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(colors::accent())
+                                                .text_color(colors::accent_text())
                                                 .child(status),
                                         )
                                     }),
@@ -669,6 +677,8 @@ impl FeedRow {
     }
 }
 
+const DISMISS_ICON_PX: f32 = 12.0;
+
 fn dismiss_button(
     id: String,
     row_group: SharedString,
@@ -688,23 +698,17 @@ fn dismiss_button(
         .cursor_pointer()
         .opacity(0.0)
         .group_hover(row_group, |style| style.opacity(1.0))
+        // Buttons never take focus from a pointer press, so this is keyboard focus.
+        .focus(|style| style.opacity(1.0))
         .hover(|style| style.bg(colors::hover_surface()))
         .flex()
         .items_center()
         .justify_center()
-        .on_activate(move |_event, _window, cx| on_dismiss(cx))
+        .on_accessible_activate(move |_event, _window, cx| on_dismiss(cx))
         .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(colors::text_muted())
-                .child(crate::icons::CLOSE_GLYPH),
-        )
-        .child(
-            div()
-                .absolute()
-                .opacity(0.0)
-                .text_size(px(1.0))
-                .child(label),
+            svg()
+                .path("icons/x.svg")
+                .size(px(DISMISS_ICON_PX))
+                .text_color(colors::text_muted()),
         )
 }

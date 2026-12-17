@@ -88,7 +88,7 @@ pub fn render_activity_sidebar<
                                     .bg(colors::accent().opacity(0.16))
                                     .text_size(px(FontSize::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors::accent())
+                                    .text_color(colors::accent_text())
                                     .child(capped_count_label(total_unread)),
                             )
                         }),
@@ -284,7 +284,7 @@ fn render_activity_tab<T: 'static>(
                             .text_size(px(FontSize::XS))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if active {
-                                colors::accent()
+                                colors::accent_text()
                             } else {
                                 colors::text_secondary()
                             })

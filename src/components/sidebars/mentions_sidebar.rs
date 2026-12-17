@@ -168,7 +168,10 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                     let sender_color = if hide_mention_content {
                         colors::text_secondary()
                     } else {
-                        parse_optional_hex_or(&color, colors::text_primary())
+                        colors::normalize_user_color(parse_optional_hex_or(
+                            &color,
+                            colors::text_primary(),
+                        ))
                     };
                     let preview = mention_preview_text(msg, hide_mention_content);
 
