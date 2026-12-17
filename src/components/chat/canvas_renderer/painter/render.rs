@@ -1,6 +1,7 @@
 //! CanvasMessageList GPUI render implementation.
 
 use super::*;
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 
 impl Render for CanvasMessageList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -882,18 +883,17 @@ impl CanvasMessageList {
             return None;
         }
         let last_read_id = self.message_state.last_read_id.as_ref()?;
-        let index = self.get_message_index(last_read_id.as_ref())? + 1;
-        if index > self.message_model.height_tree.len() {
-            return None;
-        }
+        let last_read_index = self.get_message_index(last_read_id.as_ref())?;
         let new_messages_index = self
             .message_state
             .new_message_boundary_id
             .as_ref()
             .and_then(|id| self.get_message_index(id.as_ref()));
-        if new_messages_index == Some(index) {
-            return None;
-        }
+        let index = last_read_divider_index(
+            last_read_index,
+            self.message_model.height_tree.len(),
+            new_messages_index,
+        )?;
         self.render_boundary_divider(index, scroll_offset, "Last read")
     }
 
@@ -907,29 +907,61 @@ impl CanvasMessageList {
         if !(viewport_y >= -12.0 && viewport_y <= self.viewport_height + 12.0) {
             return None;
         }
+        let line_color = colors::accent_transparent(0.72);
 
         Some(
             div()
                 .absolute()
-                .left(px(12.0))
-                .right(px(12.0))
-                .top(px((viewport_y - 9.0).max(0.0)))
+                .left(px(Spacing::MD))
+                .right(px(Spacing::MD))
+                .top(px(viewport_y - 9.0))
                 .flex()
                 .items_center()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::accent_text())
-                .child(div().h(px(1.0)).flex_1().bg(colors::accent().opacity(0.72)))
+                .child(div().h(px(Spacing::HAIRLINE)).flex_1().bg(line_color))
                 .child(
                     div()
-                        .px(px(6.0))
-                        .rounded(px(8.0))
+                        .px(px(Spacing::XS_PLUS))
+                        .rounded(Radii::lg())
                         .bg(colors::bg_void())
                         .border_1()
-                        .border_color(colors::accent().opacity(0.72))
+                        .border_color(line_color)
                         .child(label),
                 )
-                .child(div().h(px(1.0)).flex_1().bg(colors::accent().opacity(0.72)))
+                .child(div().h(px(Spacing::HAIRLINE)).flex_1().bg(line_color))
                 .into_any_element(),
         )
+    }
+}
+
+/// Row the "Last read" divider sits above: the one after the last-read
+/// message. There is none when nothing has arrived since, and the divider
+/// yields when "New messages" already marks that row.
+fn last_read_divider_index(
+    last_read_index: usize,
+    row_count: usize,
+    new_messages_index: Option<usize>,
+) -> Option<usize> {
+    let index = last_read_index + 1;
+    (index < row_count && new_messages_index != Some(index)).then_some(index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::last_read_divider_index;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn last_read_divider_needs_a_following_row() {
+        assert_eq!(last_read_divider_index(4, 5, None), None);
+        assert_eq!(last_read_divider_index(3, 5, None), Some(4));
+        assert_eq!(last_read_divider_index(0, 1, None), None);
+    }
+
+    #[test]
+    fn last_read_divider_yields_to_new_messages_divider() {
+        assert_eq!(last_read_divider_index(2, 5, Some(3)), None);
+        assert_eq!(last_read_divider_index(2, 5, Some(4)), Some(3));
     }
 }
