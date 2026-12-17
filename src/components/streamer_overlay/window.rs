@@ -5,7 +5,7 @@
 use crate::backend::{self, ChatMessage};
 use crate::components::ui::{Retarget, SingletonWindow};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use crate::utils::persist_window_bounds;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -516,14 +516,14 @@ impl Render for StreamerOverlay {
                         .opacity(self.opacity)
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .child(self.channel_label.clone()),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(format!("{} msgs", self.rows.len())),
                         ),
@@ -557,7 +557,7 @@ fn render_overlay_row(row: &OverlayRow) -> impl IntoElement + use<> {
         .gap_1()
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(user_color)
                 .flex_shrink_0()
@@ -565,7 +565,7 @@ fn render_overlay_row(row: &OverlayRow) -> impl IntoElement + use<> {
         )
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_primary())
                 .flex_1()
                 .overflow_hidden()

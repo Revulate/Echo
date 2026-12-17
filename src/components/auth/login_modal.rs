@@ -146,7 +146,7 @@ fn render_loading_state<T: 'static>(
         .gap_4()
         .child(
             div()
-                .text_lg()
+                .text_size(px(FontSize::XL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .child("Connecting to Twitch…"),
@@ -181,14 +181,14 @@ fn render_device_code_state<T: 'static>(
                 .gap_1()
                 .child(
                     div()
-                        .text_xl()
+                        .text_size(px(FontSize::XXL))
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors::text_primary())
                         .child("Log in with Twitch"),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_muted())
                         .child("Enter the code below on the Twitch website"),
                 ),
@@ -202,7 +202,7 @@ fn render_device_code_state<T: 'static>(
                 .gap_2()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .child("Visit this URL:"),
                 )
@@ -224,7 +224,7 @@ fn render_device_code_state<T: 'static>(
                         })
                         .child(
                             div()
-                                .text_base()
+                                .text_size(px(FontSize::LG))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::accent_text())
                                 .child(verification_uri.clone()),
@@ -240,7 +240,7 @@ fn render_device_code_state<T: 'static>(
                 .gap_3()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .child("Enter this code:"),
                 )
@@ -298,7 +298,7 @@ fn render_device_code_state<T: 'static>(
                 .child(render_spinner_small())
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child("Waiting for authorization…"),
                 ),
@@ -322,14 +322,14 @@ fn render_error_state<T: 'static>(
         .gap_4()
         .child(
             div()
-                .text_lg()
+                .text_size(px(FontSize::XL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::error())
                 .child("Couldn't log in"),
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_secondary())
                 .text_align(gpui::TextAlign::Center)
                 .child(error),
@@ -383,14 +383,14 @@ fn render_success_state<T: 'static>(
         )
         .child(
             div()
-                .text_lg()
+                .text_size(px(FontSize::XL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .child("Welcome!"),
         )
         .child(
             div()
-                .text_base()
+                .text_size(px(FontSize::LG))
                 .text_color(colors::text_secondary())
                 .child(format!("Logged in as {}", display_name)),
         )

@@ -7,7 +7,7 @@ use crate::backend::{self, ChatMessage};
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Input, InputEvent, InputState};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::{format_date_time, parse_user_color_opt};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -639,7 +639,7 @@ impl SearchModal {
                     div()
                         .max_w(px(120.0))
                         .mr_1()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .overflow_hidden()
                         .child(channel.to_string()),
@@ -650,7 +650,7 @@ impl SearchModal {
                     .id("docked-search-query-input")
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .child(if let Some(input) = query_input.as_ref() {
                         Input::new(input)
                             .accessibility_label("Search messages")
@@ -667,7 +667,7 @@ impl SearchModal {
                         .py_1()
                         .rounded(Radii::sm())
                         .cursor_pointer()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_muted())
                         .hover(|style| style.bg(colors::bg_hover()))
                         .on_activate(cx.listener(|this, _, window, cx| {
@@ -686,7 +686,7 @@ impl SearchModal {
                     .rounded(Radii::sm())
                     .cursor_pointer()
                     .bg(colors::accent())
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_primary())
                     .hover(|style| {
@@ -711,7 +711,7 @@ impl SearchModal {
                     row.child(
                         div()
                             .min_w(px(38.0))
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(status),
                     )
@@ -725,7 +725,7 @@ impl SearchModal {
                         .py_1()
                         .rounded(Radii::sm())
                         .cursor_pointer()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .hover(|style| style.bg(colors::bg_hover()))
                         .on_activate(cx.listener(|this, _, _window, cx| {
@@ -742,7 +742,7 @@ impl SearchModal {
                         .py_1()
                         .rounded(Radii::sm())
                         .cursor_pointer()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .hover(|style| style.bg(colors::bg_hover()))
                         .on_activate(cx.listener(|this, _, _window, cx| {
@@ -760,7 +760,7 @@ impl SearchModal {
                     .py_1()
                     .rounded(Radii::sm())
                     .cursor_pointer()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_secondary())
                     .hover(|style| style.bg(colors::bg_hover()))
                     .on_activate(cx.listener(|this, _, _window, cx| {
@@ -787,7 +787,7 @@ impl SearchModal {
                     .py_1()
                     .rounded(Radii::sm())
                     .cursor_pointer()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_muted())
                     .hover(|style| style.bg(colors::bg_hover()))
                     .on_activate(cx.listener(|this, _, window, cx| {
@@ -944,7 +944,7 @@ impl SearchModal {
                     .role(Role::Heading)
                     .aria_level(1)
                     .aria_label("Search messages")
-                    .text_lg()
+                    .text_size(px(FontSize::XL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_primary())
                     .child("Search Messages"),
@@ -964,7 +964,7 @@ impl SearchModal {
                                 .px_2()
                                 .py_1()
                                 .rounded(Radii::sm())
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .text_color(colors::text_secondary())
                                 .hover(|s| s.bg(colors::bg_hover()))
                                 .on_activate(cx.listener(|this, _, _window, cx| {
@@ -1028,15 +1028,19 @@ impl SearchModal {
             .py_3()
             .flex()
             .gap_2()
-            .child(div().id("search-query-input").flex_1().text_sm().child(
-                if let Some(input) = query_input.as_ref() {
-                    Input::new(input)
-                        .accessibility_label("Search messages")
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
-                },
-            ))
+            .child(
+                div()
+                    .id("search-query-input")
+                    .flex_1()
+                    .text_size(px(FontSize::MD))
+                    .child(if let Some(input) = query_input.as_ref() {
+                        Input::new(input)
+                            .accessibility_label("Search messages")
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
+            )
             .when(has_query, |el| {
                 el.child(
                     div()
@@ -1066,7 +1070,7 @@ impl SearchModal {
                         })
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::text_secondary())
                                 .child("Clear"),
@@ -1100,7 +1104,7 @@ impl SearchModal {
                     })
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors::text_primary())
                             .child("Search"),
@@ -1198,7 +1202,7 @@ impl SearchModal {
                             )
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .text_color(colors::text_secondary())
                                     .child("Regex"),
                             ),
@@ -1247,7 +1251,7 @@ impl SearchModal {
                             )
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .text_color(colors::text_secondary())
                                     .child("Case"),
                             ),
@@ -1273,7 +1277,7 @@ impl SearchModal {
                                 colors::bg_surface()
                             })
                             .hover(|s| s.border_color(colors::accent()))
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if filters_panel_open {
                                 colors::text_primary()
@@ -1297,7 +1301,7 @@ impl SearchModal {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .text_color(colors::text_secondary())
                                     .child("Channel:"),
                             )
@@ -1342,7 +1346,7 @@ impl SearchModal {
                                             colors::bg_surface()
                                         })
                                         .hover(|s| s.border_color(colors::accent()))
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .text_color(if is_active {
                                             colors::text_primary()
                                         } else {
@@ -1382,7 +1386,7 @@ impl SearchModal {
                     .aria_selected(current.is_none())
                     .px_2()
                     .py_1()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .rounded(Radii::sm())
                     .cursor_pointer()
                     .bg(if current.is_none() {
@@ -1409,7 +1413,7 @@ impl SearchModal {
                     .aria_selected(is_selected)
                     .px_2()
                     .py_1()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .rounded(Radii::sm())
                     .cursor_pointer()
                     .bg(if is_selected {
@@ -1530,27 +1534,27 @@ impl SearchModal {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(row.channel_label.clone()),
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(row.user_color.unwrap_or_else(colors::text_primary))
                             .child(row.display_name.clone()),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(row.timestamp.clone()),
                     ),
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_secondary())
                     .child(row.preview.clone()),
             )
@@ -1573,7 +1577,7 @@ impl SearchModal {
             .border_color(colors::border())
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_muted())
                     .child(format!(
                         "{} results, page {} of {}",
@@ -1595,7 +1599,7 @@ impl SearchModal {
                             .rounded(Radii::sm())
                             .cursor_pointer()
                             .bg(colors::bg_surface())
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .text_color(if current_page > 0 {
                                 colors::text_primary()
                             } else {
@@ -1624,7 +1628,7 @@ impl SearchModal {
                             .rounded(Radii::sm())
                             .cursor_pointer()
                             .bg(colors::bg_surface())
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .text_color(if current_page + 1 < total_pages {
                                 colors::text_primary()
                             } else {

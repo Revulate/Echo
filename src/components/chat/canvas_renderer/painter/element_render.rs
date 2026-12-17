@@ -5,6 +5,7 @@ use super::element_widgets::{
     render_embed_preview, render_inline_box, render_reply_indicator, render_upload_preview,
 };
 use super::*;
+use crate::theme::tokens::FontSize;
 use gpui::prelude::FluentBuilder;
 use smallvec::SmallVec;
 
@@ -369,7 +370,11 @@ fn render_text_segment(
                 || (w[0].color.l - w[1].color.l).abs() > 0.01
         });
 
-    let mut text_div = div().absolute().left(px(x)).top(px(y)).text_sm();
+    let mut text_div = div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .text_size(px(FontSize::MD));
 
     if is_bold {
         text_div = text_div.font_weight(FontWeight::SEMIBOLD);

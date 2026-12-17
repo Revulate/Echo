@@ -1,6 +1,7 @@
 //! Advanced › Configuration: settings file actions and the import panel.
 
 use super::*;
+use crate::theme::tokens::FontSize;
 
 pub(super) fn render_configuration_actions<T: 'static>(
     settings_path: std::path::PathBuf,
@@ -289,7 +290,7 @@ fn render_settings_import_panel<T: 'static>(
         .gap_2()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors::text_primary())
                 .child("Settings snapshot"),
@@ -360,7 +361,7 @@ fn render_settings_import_panel<T: 'static>(
                 .when_some(editor.status, |row, status| {
                     row.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if status_is_error {
                                 colors::signal_red()
                             } else {
@@ -437,7 +438,7 @@ fn render_backups_group<T: 'static>(
     if backups.is_empty() {
         rows = rows.child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child("No backups found yet. Backups are created automatically before imports or manually here."),
         );
@@ -467,7 +468,7 @@ fn render_backups_group<T: 'static>(
                             .flex_col()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .font_family(
                                         echo_chat_render::text_run_intern::mono_font_family(),
                                     )
@@ -477,7 +478,7 @@ fn render_backups_group<T: 'static>(
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_muted())
                                     .child(format!("{kb} KB")),
                             ),
@@ -539,7 +540,7 @@ fn render_backups_group<T: 'static>(
             .when_some(status, |col, (msg, is_error)| {
                 col.child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(if is_error {
                             colors::signal_red()
                         } else {
@@ -646,7 +647,7 @@ fn render_watching_and_connection_group<T: 'static>(
             .when_some(watching_error, |col, err| {
                 col.child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::signal_red())
                         .child(format!("Registration error: {err}")),
                 )
@@ -743,7 +744,7 @@ fn render_recent_messages_url_group<T: 'static>(
             .gap_2()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_secondary())
                     .child("Override the base URL used to fetch recent channel history (leave empty for default Zonian/Robotty)."),
             )

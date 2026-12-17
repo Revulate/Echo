@@ -11,7 +11,7 @@
 use crate::cache::inspector_image::{InspectorImage, InspectorLoadError};
 use crate::components::ui::{Retarget, SingletonWindow};
 use crate::theme::colors;
-use crate::theme::tokens::Spacing;
+use crate::theme::tokens::{FontSize, Spacing};
 use echo_media_cache::full_resolution::{self, FullResolutionError};
 use gpui::*;
 use std::sync::Arc;
@@ -254,7 +254,7 @@ impl Render for MediaInspector {
         let status_text = |text: SharedString| {
             div()
                 .text_color(colors::text_secondary())
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .child(text)
                 .into_any_element()
         };
@@ -325,7 +325,7 @@ impl Render for MediaInspector {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(caption.clone()),
                         )

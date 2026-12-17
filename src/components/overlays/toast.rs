@@ -14,7 +14,7 @@ use crate::components::ui::ButtonExt;
 use crate::icons::CLOSE_GLYPH;
 use crate::theme::{
     colors,
-    tokens::{Radii, RadiiPixels, Spacing},
+    tokens::{FontSize, Radii, RadiiPixels, Spacing},
 };
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -221,7 +221,7 @@ fn render_toast(toast: &Toast, cx: &mut Context<ToastManager>) -> impl IntoEleme
                         .bg(bg_tint)
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(icon_color)
                                 .child(icon),
@@ -236,7 +236,7 @@ fn render_toast(toast: &Toast, cx: &mut Context<ToastManager>) -> impl IntoEleme
                         .gap_1()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::text_primary())
                                 .whitespace_normal()
@@ -245,7 +245,7 @@ fn render_toast(toast: &Toast, cx: &mut Context<ToastManager>) -> impl IntoEleme
                         .when_some(detail, |el, detail_text| {
                             el.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_secondary())
                                     .line_clamp(4)
                                     .child(detail_text),
@@ -273,7 +273,7 @@ fn render_action_button(
         .py(px(Spacing::XS))
         .rounded(Radii::sm())
         .cursor_pointer()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(colors::accent_text())
         .bg(colors::accent().opacity(0.1))
@@ -309,7 +309,7 @@ fn render_close_button(toast_id: u64, cx: &mut Context<ToastManager>) -> impl In
         }))
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_muted())
                 .child(CLOSE_GLYPH),
         )

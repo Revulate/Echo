@@ -11,7 +11,7 @@ use crate::components::settings::widgets::{
     settings_group_contents, settings_select, settings_subheading, settings_summary_disclosure,
 };
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -596,7 +596,7 @@ pub fn render_chat_emotes_more<T: 'static>(
                                             } else {
                                                 colors::bg_surface()
                                             })
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .text_color(if is_enabled {
                                                 colors::text_primary()
                                             } else {
@@ -673,7 +673,7 @@ pub fn render_chat_emotes_more<T: 'static>(
                             .gap_1()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(colors::text_secondary())
                                     .child(format!("Hidden 7TV paints ({})", hidden_paints.len())),
@@ -691,7 +691,7 @@ pub fn render_chat_emotes_more<T: 'static>(
                                     .bg(colors::bg_surface())
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .text_color(colors::text_secondary())
                                             .child(paint_id.clone()),
                                     )
@@ -803,7 +803,7 @@ fn render_emote_rule_row<T: 'static>(
             .bg(colors::bg_surface())
             .border_1()
             .border_color(colors::border())
-            .text_xs()
+            .text_size(px(FontSize::SM))
             .text_color(colors::text_secondary())
             .child(label)
     };
@@ -831,7 +831,7 @@ fn render_emote_rule_row<T: 'static>(
                 .child(
                     div()
                         .min_w_0()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .whitespace_normal()
                         .text_color(if active {
@@ -890,7 +890,7 @@ fn render_emote_rule_flag<T: 'static>(
         ))
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_secondary())
                 .child(caption),
         )

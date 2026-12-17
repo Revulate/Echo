@@ -13,7 +13,7 @@ use crate::backend::channel_tools::{
 use crate::backend::ui_actions::ChannelToolsRequest;
 use crate::components::ui::input::{Input, InputState};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveTool {
@@ -622,7 +622,7 @@ impl Render for ChannelToolsModal {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .child(heading),
@@ -635,7 +635,7 @@ impl Render for ChannelToolsModal {
                                     .py_0p5()
                                     .rounded(Radii::sm())
                                     .hover(|s| s.bg(colors::bg_hover()))
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .text_color(colors::text_muted())
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -655,7 +655,7 @@ impl Render for ChannelToolsModal {
                                 .border_1()
                                 .border_color(colors::error().opacity(0.5))
                                 .bg(colors::error().opacity(0.14))
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::error())
                                 .child(err),
                         )
@@ -671,7 +671,7 @@ impl Render for ChannelToolsModal {
                                 .border_1()
                                 .border_color(colors::success().opacity(0.5))
                                 .bg(colors::success().opacity(0.14))
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::success())
                                 .child(msg),
                         )
@@ -749,7 +749,7 @@ impl ChannelToolsModal {
                                     } else {
                                         colors::bg_surface()
                                     })
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_primary())
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -794,7 +794,7 @@ impl ChannelToolsModal {
                     .child(checkbox_box(branded))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child("Branded content"),
                     ),
@@ -918,7 +918,7 @@ impl ChannelToolsModal {
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child(format!(
                                 "Selected {} of {} moderated channel(s)",
@@ -971,7 +971,7 @@ impl ChannelToolsModal {
                         el.child(
                             div()
                                 .p_2()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(if busy {
                                     "Loading moderated channels..."
@@ -1005,7 +1005,7 @@ impl ChannelToolsModal {
                             .child(checkbox_box(checked))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_primary())
                                     .child(format!("#{}", ch.broadcaster_login)),
                             )
@@ -1044,7 +1044,7 @@ impl ChannelToolsModal {
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child(format!(
                                 "{} unfulfilled redemption(s)",
@@ -1065,7 +1065,7 @@ impl ChannelToolsModal {
                         .p_4()
                         .rounded(Radii::sm())
                         .bg(colors::bg_surface())
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(if busy {
                             "Loading unfulfilled redemptions..."
@@ -1092,7 +1092,7 @@ impl ChannelToolsModal {
                     .gap_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(colors::text_primary())
                             .child(format!(
@@ -1103,7 +1103,7 @@ impl ChannelToolsModal {
                     .when(!item.user_input.trim().is_empty(), |el| {
                         el.child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_secondary())
                                 .child(item.user_input.clone()),
                         )
@@ -1200,7 +1200,7 @@ impl ChannelToolsModal {
                                     } else {
                                         colors::bg_surface()
                                     })
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_primary())
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -1286,7 +1286,7 @@ impl ChannelToolsModal {
 
 fn field_label(label: &'static str) -> Div {
     div()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(colors::text_secondary())
         .child(label)
@@ -1319,7 +1319,7 @@ fn checkbox_box(checked: bool) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::text_primary())
         .child(if checked { "✓" } else { "" })
 }
@@ -1339,7 +1339,7 @@ fn action_btn(
         .border_1()
         .border_color(accent.opacity(0.45))
         .bg(accent.opacity(0.14))
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(accent)
         .child(label.into());

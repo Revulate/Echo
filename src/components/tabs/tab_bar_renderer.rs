@@ -1470,7 +1470,7 @@ impl TabBarRenderer {
                                 cx.notify();
                             }),
                         )
-                        .child(div().text_xs().child("<")),
+                        .child(div().text_size(px(FontSize::SM)).child("<")),
                 )
             })
             .child(
@@ -1607,7 +1607,7 @@ impl TabBarRenderer {
                                 cx.notify();
                             }),
                         )
-                        .child(div().text_xs().child(">")),
+                        .child(div().text_size(px(FontSize::SM)).child(">")),
                 )
             })
     }

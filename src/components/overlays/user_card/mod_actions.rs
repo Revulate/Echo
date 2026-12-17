@@ -9,7 +9,7 @@ use crate::components::ui::input::{
 };
 use crate::components::ui::{Button, ButtonSize, ButtonVariant};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::Arc;
@@ -171,7 +171,7 @@ impl UserCard {
                     .flex()
                     .items_center()
                     .gap_0p5()
-                    .p(px(2.0))
+                    .p(px(Spacing::XXS))
                     .rounded(Radii::sm())
                     .bg(colors::bg_surface())
                     .border_1()
@@ -269,7 +269,7 @@ fn render_warn_prompt(input: Entity<InputState>, cx: &mut Context<UserCard>) -> 
             .child(
                 div()
                     .flex_1()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_primary())
                     .child(
                         Input::new(&input)

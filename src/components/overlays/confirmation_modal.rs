@@ -15,7 +15,7 @@ use super::traits::OverlayPointerIsolation;
 use crate::components::ui::{FocusNext, FocusPrev, PressToClick};
 use crate::theme::{
     colors,
-    tokens::{Radii, RadiiPixels, Spacing},
+    tokens::{FontSize, Radii, RadiiPixels, Spacing},
 };
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -259,7 +259,7 @@ impl Render for ConfirmationModal {
                                         .bg(colors::error().opacity(0.15))
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_size(px(FontSize::MD))
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(colors::error())
                                                 .child("!"),
@@ -269,7 +269,7 @@ impl Render for ConfirmationModal {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_base()
+                                    .text_size(px(FontSize::LG))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if is_destructive {
                                         colors::error()
@@ -283,7 +283,7 @@ impl Render for ConfirmationModal {
                     .child(
                         div().px(px(Spacing::LG)).py(px(Spacing::SM)).child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .text_color(colors::text_secondary())
                                 .whitespace_normal()
                                 .child(message),
@@ -361,7 +361,7 @@ fn render_button_styled(label: &str, is_destructive: bool, is_focused: bool) -> 
         .min_w(px(80.0))
         .rounded(Radii::md())
         .cursor_pointer()
-        .text_sm()
+        .text_size(px(FontSize::MD))
         .font_weight(FontWeight::MEDIUM)
         .text_color(text_color)
         .max_w_full()

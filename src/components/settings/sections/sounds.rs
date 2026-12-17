@@ -14,7 +14,7 @@ use crate::components::settings::widgets::{
 };
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::cell::Cell;
@@ -395,7 +395,7 @@ fn render_live_notification_delay_row<T: 'static>(
                 div()
                     .w(px(72.0))
                     .text_center()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_primary())
                     .child(format!("{value}s")),
@@ -481,7 +481,7 @@ fn render_step_button<T: 'static, F: Fn(&mut Context<T>) + 'static>(
         .justify_center()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_secondary())
                 .child(label),
         )
@@ -565,7 +565,7 @@ fn render_master_sound_row<T: 'static>(
                             .w(px(40.0))
                             .flex_shrink_0()
                             .text_right()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child(format!("{volume_percent}%")),
                     ),
@@ -906,14 +906,14 @@ fn render_muted_channels_settings<T: 'static>(
                     .gap(px(Spacing::SM))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child("New channel mutes silence sounds and desktop notifications. Existing sound-only mutes stay sound-only until you choose Mute desktop too. Activity and visual highlights remain visible."),
                     )
                     .when(!has_muted_channels, |body| {
                         body.child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .text_color(colors::text_secondary())
                                 .child("No channels are muted. Use channel notification hotkeys to add channels here."),
                         )
@@ -969,14 +969,14 @@ fn render_muted_channel_row<T: 'static>(
                 .gap_1()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors::text_primary())
                         .child(channel.to_string()),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(if desktop_muted {
                             "Sounds and desktop notifications are muted."
@@ -1107,7 +1107,7 @@ fn render_sound_event_row<T: 'static>(
                             .w(px(40.0))
                             .flex_shrink_0()
                             .text_right()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child(format!("{volume_percent}%")),
                     ),

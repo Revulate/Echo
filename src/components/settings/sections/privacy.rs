@@ -19,6 +19,7 @@ use crate::components::settings::widgets::{
     settings_disclosure_with_layout, settings_group, settings_group_contents,
 };
 use crate::theme::colors;
+use crate::theme::tokens::FontSize;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -309,7 +310,7 @@ fn render_streamer_mode_control<T: 'static>(
                 }))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(if is_active {
                             colors::success()
                         } else {
@@ -321,7 +322,7 @@ fn render_streamer_mode_control<T: 'static>(
                     row.child(
                         div()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .text_ellipsis()
                             .child(detail),

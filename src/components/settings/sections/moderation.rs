@@ -16,7 +16,7 @@ use crate::components::settings::widgets::{
     settings_subheading, settings_summary_disclosure,
 };
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::LazyLock;
@@ -646,7 +646,7 @@ fn render_moderation_buttons_body<T: 'static>(
                 .child(
                     div()
                         .max_w(px(640.0))
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .whitespace_normal()
                         .child("Add commands shown on user cards. Message variables are substituted when available."),
@@ -687,7 +687,7 @@ fn render_editor<T: 'static>(
         .gap_2()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .child(if editing { "Edit button" } else { "Add button" }),
@@ -716,7 +716,7 @@ fn render_editor<T: 'static>(
                     ))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child("Destructive"),
                     ),
@@ -844,7 +844,7 @@ fn render_button_row<T: 'static>(
                 .justify_center()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if button.is_destructive {
                             colors::signal_red()
@@ -868,7 +868,7 @@ fn render_button_row<T: 'static>(
                 .flex_col()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .whitespace_normal()
                         .text_color(colors::text_primary())
@@ -954,14 +954,14 @@ fn render_variable_row(name: &'static str, description: &'static str) -> impl In
             div()
                 .flex_shrink_0()
                 .font_family(echo_chat_render::text_run_intern::mono_font_family())
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_primary())
                 .child(name),
         )
         .child(
             div()
                 .min_w_0()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_secondary())
                 .whitespace_normal()
                 .child(description),

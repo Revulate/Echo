@@ -39,7 +39,7 @@ fn render_device_code_content(uri: &str, code: &str) -> AnyElement {
         .gap_3()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_secondary())
                 .text_align(gpui::TextAlign::Center)
                 .child("Open Twitch in your browser, then enter this code:"),
@@ -85,7 +85,7 @@ fn render_error_content(error: &str) -> AnyElement {
         .gap_2()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::error())
                 .text_align(gpui::TextAlign::Center)
                 .child(error_msg),
@@ -114,7 +114,7 @@ fn render_loading_content() -> AnyElement {
         .gap_2()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_secondary())
                 .child("Connecting…"),
         )

@@ -19,6 +19,7 @@ use crate::components::ui::input::{Enter, Escape};
 use crate::components::ui::{FocusNext, FocusPrev, Retarget, SingletonWindow};
 use crate::state::SplitId;
 use crate::theme::colors;
+use crate::theme::tokens::FontSize;
 use benchmark_driver::BenchPickerSweepState;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -866,7 +867,7 @@ impl EmotePickerPopout {
             .gap_2()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_primary())
                     .child(format!("Emotes - {}", self.grid.core.channel)),

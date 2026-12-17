@@ -51,8 +51,9 @@ use crate::components::settings::settings_navigation::{
 use crate::components::settings::settings_page::SettingsPage;
 use crate::components::settings::widgets::{button, settings_group, settings_group_contents};
 use crate::theme::colors;
+use crate::theme::tokens::FontSize;
 use gpui::prelude::FluentBuilder;
-use gpui::{AnyElement, Context, Div, Entity, EntityId, ParentElement, Styled, Window, div};
+use gpui::{AnyElement, Context, Div, Entity, EntityId, ParentElement, Styled, Window, div, px};
 
 const fn combine_settings<const N: usize>(
     groups: &[&[SettingDescriptor]],
@@ -493,7 +494,7 @@ pub(super) fn render_editor_footer<T: 'static>(
     .when_some(status, |row, status| {
         row.child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(if editor_needs_review {
                     colors::error()
                 } else {

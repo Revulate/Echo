@@ -13,7 +13,7 @@ use crate::components::overlays::text_tooltip_on_hover;
 use crate::components::overlays::traits::OverlayPointerIsolation;
 use crate::components::ui::{Button, ButtonExt, ButtonVariant, ChipSize, ChipTone, chip};
 use crate::theme::colors;
-use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes, Spacing};
 use crate::utils::{copy_text, parse_hex_color_opt, truncate_text};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -646,7 +646,7 @@ impl UserCard {
                                     .id("user-card-copy-name")
                                     .role(Role::Button)
                                     .aria_label("Copy username")
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(user_color)
                                     .cursor_pointer()
@@ -683,7 +683,7 @@ impl UserCard {
                                     .id("user-card-copy-login")
                                     .role(Role::Button)
                                     .aria_label("Copy login")
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_muted())
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(colors::text_secondary()))
@@ -703,7 +703,7 @@ impl UserCard {
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .text_color(colors::text_muted())
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(colors::text_secondary()))
@@ -733,14 +733,14 @@ impl UserCard {
                                 .flex_none()
                                 .flex()
                                 .flex_col()
-                                .gap(px(4.0))
-                                .pt(px(2.0))
+                                .gap(px(Spacing::XS))
+                                .pt(px(Spacing::XXS))
                                 .child(
                                     div()
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap(px(4.0))
+                                        .gap(px(Spacing::XS))
                                         .children(
                                             meta_lines
                                                 .iter()
@@ -770,7 +770,7 @@ impl UserCard {
                                             .flex_none()
                                             .line_height(px(16.0))
                                             .line_clamp(2)
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .text_color(colors::text_muted())
                                             .when_some(bio, |el, bio| el.child(bio))
                                             .when_some(bio_tooltip, |el, bio| {
@@ -782,10 +782,10 @@ impl UserCard {
                                             .when(bio_loading, |el| {
                                                 el.child(
                                                     div()
-                                                        .mt(px(6.0))
+                                                        .mt(px(Spacing::XS_PLUS))
                                                         .h(px(4.0))
                                                         .w_full()
-                                                        .rounded(px(2.0))
+                                                        .rounded(px(Radii::XS))
                                                         .bg(colors::bg_hover()),
                                                 )
                                             }),
@@ -828,7 +828,7 @@ impl UserCard {
                             }))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .text_color(colors::text_secondary())
                                     .child(crate::icons::CLOSE_GLYPH),
                             ),
@@ -1249,13 +1249,13 @@ fn render_metadata_status_row(row: MetadataStatusRow) -> impl IntoElement {
         .gap_2()
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(row.label),
         )
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
                 .overflow_hidden()
@@ -1269,7 +1269,7 @@ fn render_inline_warning(message: &str) -> impl IntoElement + use<> {
         .py_1p5()
         .rounded(Radii::sm())
         .bg(colors::warning().opacity(0.1))
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::warning())
         .child(message.to_string())
 }
@@ -1279,7 +1279,7 @@ pub(super) fn render_streamer_mode_placeholder(message: &'static str) -> impl In
         .p_3()
         .rounded(Radii::sm())
         .bg(colors::bg_surface())
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::text_secondary())
         .text_center()
         .child(message)
@@ -1351,7 +1351,7 @@ fn render_user_card_avatar(
     } else {
         base.child(
             div()
-                .text_xl()
+                .text_size(px(FontSize::XXL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(user_color)
                 .child(

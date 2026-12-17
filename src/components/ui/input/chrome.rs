@@ -4,7 +4,7 @@
 //! visually consistent without forcing them onto a single state machine.
 
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -46,7 +46,7 @@ pub fn inline_text_with_cursor(
         })
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(if is_placeholder {
                     colors::text_muted()
                 } else {

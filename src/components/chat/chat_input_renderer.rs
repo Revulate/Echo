@@ -881,7 +881,7 @@ impl ChatInputRenderer {
                                 .px_2()
                                 .py_1()
                                 .rounded(Radii::sm())
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .text_color(colors::text_primary())
                                 .cursor_pointer()
                                 .when(index == selected_index, |row| row.bg(colors::bg_hover()))
@@ -905,7 +905,7 @@ impl ChatInputRenderer {
                 .child(
                     div()
                         .px_2()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child("↑/↓ choose · Enter select · Esc cancel"),
                 )
@@ -4891,7 +4891,12 @@ impl ChatInputRenderer {
                 .justify_center()
                 .rounded(Radii::md())
                 .bg(colors::accent_transparent(0.08))
-                .child(div().text_sm().text_color(colors::accent_text()).child("@"))
+                .child(
+                    div()
+                        .text_size(px(FontSize::MD))
+                        .text_color(colors::accent_text())
+                        .child("@"),
+                )
                 .into_any_element()
         } else {
             div().into_any_element()
@@ -5041,7 +5046,7 @@ impl ChatInputRenderer {
                     div()
                         .ml(px(Spacing::XS))
                         .px(px(Spacing::XS))
-                        .py(px(1.0))
+                        .py(px(Spacing::HAIRLINE))
                         .flex_shrink_0()
                         .rounded(Radii::xs())
                         .bg(colors::bg_surface())

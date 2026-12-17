@@ -8,7 +8,7 @@ use crate::backend::irc::get_user_color;
 use crate::backend::slots::{ResolvedSlot, SlotResolver};
 use crate::cache::loader as image_cache;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use crate::utils::{format_message_timestamp, parse_user_color_opt};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -162,7 +162,7 @@ impl UserCard {
                     .child(
                         div().flex().items_center().gap_1p5().child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::text_primary())
                                 .child("Recent messages"),
@@ -175,7 +175,7 @@ impl UserCard {
                                 .py_0p5()
                                 .rounded(Radii::xl())
                                 .bg(colors::bg_hover())
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_secondary())
                                 .child(messages_count.to_string()),
                         )
@@ -202,7 +202,7 @@ impl UserCard {
                             el.child(
                                 div()
                                     .p_3()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_secondary())
                                     .text_center()
                                     .child("No messages found"),
@@ -287,7 +287,7 @@ fn render_rich_message_row(
         .flex_wrap()
         .items_center()
         .gap_x(px(Spacing::XS))
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .when(is_system, |el| el.italic());
 
     for part in &row.parts {
@@ -356,7 +356,7 @@ fn render_rich_message_row(
                 div()
                     .w(px(52.0))
                     .flex_none()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child(timestamp),
             )
@@ -379,7 +379,7 @@ fn render_rich_message_row(
                             .rounded(Radii::xs())
                             .bg(colors::bg_elevated())
                             .hover(|s| s.bg(colors::warning().opacity(0.22)))
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -401,7 +401,7 @@ fn render_rich_message_row(
                             .rounded(Radii::xs())
                             .bg(colors::bg_elevated())
                             .hover(|s| s.bg(colors::warning().opacity(0.22)))
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::warning())
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -425,7 +425,7 @@ fn render_rich_message_row(
                             .rounded(Radii::xs())
                             .bg(colors::bg_elevated())
                             .hover(|s| s.bg(colors::error().opacity(0.22)))
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::error())
                             .on_mouse_down(
                                 MouseButton::Left,

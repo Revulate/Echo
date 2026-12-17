@@ -4,7 +4,7 @@ use crate::backend::bridge::{CommandAuthBlock, WhisperComposeBlock};
 use crate::backend::{self, WhisperThread};
 use crate::components::ui::{ButtonExt, EmptyState, PressToClick};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::format_sidebar_timestamp;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -63,7 +63,7 @@ fn render_whispers_toolbar<T: 'static, F: Fn(&mut Context<T>) + 'static>(
                 .overflow_hidden()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .whitespace_nowrap()
                         .text_ellipsis()
@@ -93,7 +93,7 @@ fn render_whispers_toolbar<T: 'static, F: Fn(&mut Context<T>) + 'static>(
                         })
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::accent_text())
                                 .child("Open split"),
@@ -120,7 +120,7 @@ fn render_whispers_toolbar<T: 'static, F: Fn(&mut Context<T>) + 'static>(
                             }))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_secondary())
                                     .child("Mark all read"),
                             ),
@@ -162,14 +162,14 @@ fn render_whispers_compose_status(reason: &WhisperComposeBlock) -> impl IntoElem
                 .gap_1()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors::warning())
                         .child(compact_whisper_compose_reason(reason)),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_secondary())
                         .child("Reply actions use the active authenticated chat input."),
                 ),
@@ -264,7 +264,7 @@ fn render_whispers_list(
                                         .justify_between()
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_size(px(FontSize::MD))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(colors::text_primary())
                                                 .child(visible_username),
@@ -277,7 +277,7 @@ fn render_whispers_list(
                                                 .when(!timestamp.is_empty(), |s| {
                                                     s.child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_size(px(FontSize::SM))
                                                             .text_color(colors::text_muted())
                                                             .child(timestamp),
                                                     )
@@ -291,7 +291,7 @@ fn render_whispers_list(
                                                             .bg(colors::accent())
                                                             .child(
                                                                 div()
-                                                                    .text_xs()
+                                                                    .text_size(px(FontSize::SM))
                                                                     .font_weight(FontWeight::BOLD)
                                                                     .text_color(colors::text_on_accent_contrast())
                                                                     .child(format!("{unread}")),
@@ -302,7 +302,7 @@ fn render_whispers_list(
                                 )
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_size(px(FontSize::MD))
                                         .text_color(colors::text_secondary())
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -359,7 +359,7 @@ fn render_whisper_row_actions(
                     })
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors::accent_text())
                             .child("Reply"),
@@ -385,7 +385,7 @@ fn render_whisper_row_actions(
                     })
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child("Mark read"),
                     ),

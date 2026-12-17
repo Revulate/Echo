@@ -20,7 +20,7 @@ use crate::components::ui::input::{
 };
 use crate::state::{SplitId, VersionRegistry};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::format_message_timestamp;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -1089,7 +1089,7 @@ impl ThreadViewer {
                     .gap_2()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(colors::text_primary())
                             .child("Thread"),
@@ -1100,13 +1100,13 @@ impl ThreadViewer {
                             .py_0p5()
                             .rounded(Radii::xl())
                             .bg(colors::bg_hover())
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child(format!("{} messages", msg_count)),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(channel.to_string()),
                     ),
@@ -1133,7 +1133,7 @@ impl ThreadViewer {
                     }))
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .text_color(colors::text_secondary())
                             .child(crate::icons::CLOSE_GLYPH),
                     ),
@@ -1149,7 +1149,7 @@ impl ThreadViewer {
                 .justify_center()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_muted())
                         .child("No messages in thread"),
                 )
@@ -1195,7 +1195,7 @@ impl ThreadViewer {
             .border_color(colors::border_subtle())
             .flex()
             .items_center()
-            .text_sm()
+            .text_size(px(FontSize::MD))
             .text_color(colors::text_primary())
             .child(completion_bar)
             .child(
@@ -1260,7 +1260,7 @@ impl ThreadViewer {
                 row.child(
                     div()
                         .max_w(px(150.0))
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .truncate()
                         .child(reason),
@@ -1295,7 +1295,7 @@ impl ThreadViewer {
                     }))
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if send_blocked {
                                 colors::text_muted()
@@ -1350,7 +1350,7 @@ impl ThreadViewer {
                     .px_3()
                     .flex()
                     .items_center()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child(status),
             );
@@ -1412,7 +1412,7 @@ impl ThreadViewer {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_secondary())
                     .child(if is_mention { "@" } else { ":" })
                     .into_any_element()
@@ -1421,7 +1421,7 @@ impl ThreadViewer {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_primary())
                     .truncate()
                     .child(text),
@@ -1429,7 +1429,7 @@ impl ThreadViewer {
             .when_some(provider, |row, provider| {
                 row.child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(provider),
                 )
@@ -1549,7 +1549,7 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
         .when_some(msg.reply.as_ref(), |el, reply| {
             el.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child(format!("↩ Replying to @{}", reply.parent_display_name)),
             )
@@ -1562,7 +1562,7 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
                 .child(
                     div()
                         .id(SharedString::from(format!("thread-msg-user-{idx}")))
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(user_color)
                         .cursor_pointer()
@@ -1604,7 +1604,7 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
                 .when_some(timestamp, |row, timestamp| {
                     row.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(timestamp),
                     )
@@ -1616,7 +1616,7 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
                             .py_0p5()
                             .rounded(Radii::full())
                             .bg(colors::bg_hover())
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child("Deleted"),
                     )
@@ -1628,7 +1628,7 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
                             .ml_auto()
                             .px_1()
                             .rounded(Radii::sm())
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted().opacity(0.0))
                             .group_hover(row_group, |style| style.text_color(colors::text_muted()))
                             .hover(|style| style.bg(colors::bg_hover()))
@@ -1667,7 +1667,12 @@ fn render_slot_content(
 
     let resolver = SlotResolver::new(channel);
     let display_rules = backend::settings::emote_display_rules_snapshot();
-    let mut content = div().flex().flex_wrap().items_center().gap_0().text_sm();
+    let mut content = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_0()
+        .text_size(px(FontSize::MD));
 
     for (slot_idx, slot) in slots.iter().enumerate() {
         let resolved = resolver.resolve(slot);

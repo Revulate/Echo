@@ -2,6 +2,7 @@
 //! pattern, and its transient editing state.
 
 use super::*;
+use crate::theme::tokens::FontSize;
 
 /// Transient, settings-only state for the timestamp token builder.
 ///
@@ -355,7 +356,7 @@ pub(super) fn render_timestamp_builder<T: 'static>(
         .when_some(status, |el, message| {
             el.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(if status_is_error {
                         colors::error()
                     } else {
@@ -381,7 +382,7 @@ fn render_timestamp_preview(preview: &str) -> impl IntoElement + use<> {
         .gap_2()
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child("Preview"),
         )
@@ -393,7 +394,7 @@ fn render_timestamp_preview(preview: &str) -> impl IntoElement + use<> {
                 .bg(colors::bg_surface())
                 .border_1()
                 .border_color(colors::border())
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors::text_primary())
                 .child(preview.to_string()),
@@ -521,7 +522,7 @@ fn render_timestamp_chips<T: 'static>(
                 })
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_primary())
                         .child(token.chip_label()),
                 )
@@ -555,7 +556,7 @@ fn render_timestamp_chip_action<T: 'static, F: Fn(&mut Context<T>) + 'static>(
         .h(px(20.0))
         .rounded(Radii::sm())
         .cursor_pointer()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::text_muted())
         .hover(|s| {
             s.bg(colors::hover_surface())
@@ -679,7 +680,7 @@ fn render_timestamp_token_properties<T: 'static>(
                 .into_any_element()
         }
         TimestampToken::Minute | TimestampToken::Second => div()
-            .text_xs()
+            .text_size(px(FontSize::SM))
             .text_color(colors::text_muted())
             .child("This piece has no options.")
             .into_any_element(),
@@ -697,7 +698,7 @@ fn render_timestamp_token_properties<T: 'static>(
         .border_color(colors::border())
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(format!("{} options", tokens[index].accessible_name())),
         )
@@ -765,7 +766,7 @@ fn render_timestamp_add_menu<T: 'static>(
                 .border_color(colors::border())
                 .cursor_pointer()
                 .hover(|s| s.bg(colors::bg_hover()))
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::interactive_foreground())
                 .tab_index(0)
                 .on_accessible_activate(cx.listener(move |_this, _event, _window, cx| {
@@ -828,7 +829,7 @@ fn render_timestamp_add_menu<T: 'static>(
                             .gap_1()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(colors::text_secondary())
                                     .child("Custom separator"),
@@ -892,7 +893,7 @@ fn render_timestamp_add_group<T: 'static>(
         .gap_1()
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_secondary())
                 .child(title.to_string()),
@@ -927,7 +928,7 @@ fn render_timestamp_add_group<T: 'static>(
                             .bg(colors::bg_elevated())
                             .border_1()
                             .border_color(colors::border())
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if disabled {
                                 colors::text_muted()
                             } else {

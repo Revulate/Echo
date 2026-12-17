@@ -24,6 +24,7 @@ use crate::cache::loader as image_cache;
 use crate::emote_renderer;
 use crate::managers::frame_rate_controller;
 use crate::theme::colors;
+use crate::theme::tokens::{FontSize, Radii, Spacing};
 
 use super::layout::{
     CanvasMessageLayout, EmbedPlatform, HitboxKind, ImagePaintCommand, LayoutSegment, OverlayEmote,
@@ -404,7 +405,7 @@ impl CanvasMessageList {
                 .top(px(button_y))
                 .w(px(24.0))
                 .h(px(24.0))
-                .rounded(px(4.0))
+                .rounded(px(Radii::SM))
                 .bg(colors::bg_hover())
                 .border_1()
                 .border_color(colors::border())
@@ -441,7 +442,7 @@ impl CanvasMessageList {
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_secondary())
                         .child("↩"),
                 )
@@ -464,12 +465,12 @@ impl CanvasMessageList {
             .id(ElementId::Name("chat-jump-to-live".into()))
             .h(px(28.0))
             .when(compact, |pill| pill.w(px(28.0)))
-            .when(!compact, |pill| pill.px(px(12.0)))
+            .when(!compact, |pill| pill.px(px(Spacing::MD)))
             .rounded(px(14.0))
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(6.0))
+            .gap(px(Spacing::XS_PLUS))
             .bg(colors::bg_elevated().opacity(0.96))
             .border_1()
             .border_color(colors::accent().opacity(0.65))
@@ -487,7 +488,7 @@ impl CanvasMessageList {
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_primary())
                     .child(label),
@@ -561,16 +562,16 @@ fn render_pause_indicator() -> AnyElement {
         .absolute()
         .right(px(12.0))
         .bottom(px(12.0))
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(4.0))
+        .px(px(Spacing::SM))
+        .py(px(Spacing::XS))
+        .rounded(px(Radii::SM))
         .bg(colors::bg_elevated().opacity(0.92))
         .border_1()
         .border_color(colors::accent_transparent(0.28))
         .shadow_sm()
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors::accent_hover())
                 .child("Paused"),

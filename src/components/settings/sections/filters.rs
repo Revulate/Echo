@@ -16,7 +16,7 @@ use crate::components::settings::widgets::{
     settings_summary_disclosure,
 };
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::LazyLock;
@@ -317,7 +317,7 @@ fn render_filter_rules_body<T: 'static>(
                 .child(
                     div()
                         .max_w(px(640.0))
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .child(
                             "Create rules to hide, allow, highlight, or replace matched chat messages.",
@@ -567,7 +567,7 @@ fn render_blocked_users_body<T: 'static>(
                     div()
                         .min_w_0()
                         .flex_1()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .whitespace_normal()
                         .text_color(if is_error {
                             colors::signal_red()
@@ -589,7 +589,7 @@ fn render_blocked_users_body<T: 'static>(
         .child(render_blocked_user_list(users, hide_user_details, cx))
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child("Use /block <username> in chat to add a user; changes are applied to this list immediately."),
         )
@@ -671,7 +671,7 @@ fn render_blocked_user_list<T: 'static>(
                 .gap_3()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(format!(
                             "Showing {}-{} of {} (page {} of {})",
@@ -737,7 +737,7 @@ fn render_blocked_user_list<T: 'static>(
                 .child(
                     div()
                         .min_w_0()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_primary())
                         .child(identity),
                 )
@@ -796,7 +796,7 @@ fn render_editor<T: 'static>(
         .gap_2()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .child(if editing { "Edit rule" } else { "Add rule" }),
@@ -896,7 +896,7 @@ fn render_editor<T: 'static>(
                 .when_some(editor.status, |row, status| {
                     row.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if editor.status_is_error || editor_needs_review {
                                 colors::signal_red()
                             } else {
@@ -939,7 +939,7 @@ fn render_replace_controls<T: 'static>(
         .child(
             div()
                 .max_w(px(640.0))
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(
                     "Replace mode rewrites matched text in the message. The pattern is matched \
@@ -1042,7 +1042,7 @@ fn render_filter_rule<T: 'static>(
                 .gap_1()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .text_color(if is_enabled {
                             colors::text_primary()
@@ -1062,7 +1062,7 @@ fn render_filter_rule<T: 'static>(
                                 .py(px(Spacing::XXS))
                                 .rounded(Radii::sm())
                                 .bg(action_color.opacity(0.2))
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(action_color)
                                 .child(action_label),
                         )
@@ -1070,7 +1070,7 @@ fn render_filter_rule<T: 'static>(
                             row.child(
                                 div()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_muted())
                                     .child(if replacement_preview.is_empty() {
                                         "\u{2192} (removed)".to_string()

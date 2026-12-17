@@ -14,7 +14,7 @@ use crate::components::ui::input::{
     Escape, Input, InputEvent, InputState, normalize_single_line_text,
 };
 use crate::theme::colors;
-use crate::theme::tokens::Spacing;
+use crate::theme::tokens::{FontSize, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::cell::RefCell;
@@ -271,7 +271,7 @@ pub fn render_proxy_section<T: 'static>(
                         .when_some(status, |body, status| {
                             body.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(if status_is_error { colors::error() } else { colors::text_muted() })
                                     .child(status),
                             )
@@ -279,24 +279,24 @@ pub fn render_proxy_section<T: 'static>(
                         .when(pending_manual_enable_for_owner(&editor, owner), |body| {
                             body.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_secondary())
                                     .child("Manual mode will turn on when you save this URL."),
                             )
                         })
                         .when_some(routing_error, |body, message| {
-                            body.child(div().text_xs().text_color(colors::error()).child(message))
+                            body.child(div().text_size(px(FontSize::SM)).text_color(colors::error()).child(message))
                         })
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child("Supported schemes: http://, https://, socks5://, socks5h://."),
                         )
                         .child(
                             div()
                                 .max_w(px(640.0))
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child("This proxy is used for HTTP clients plus proxy-aware WebSocket and IRC connections, including HTTPS CONNECT tunnels."),
                         ),

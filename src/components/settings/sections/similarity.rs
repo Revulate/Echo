@@ -14,7 +14,7 @@ use crate::components::settings::widgets::{
 };
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
-use crate::theme::tokens::RadiiPixels;
+use crate::theme::tokens::{FontSize, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::{cell::RefCell, sync::LazyLock};
@@ -365,7 +365,7 @@ fn render_threshold_row<T: 'static>(
                             .bg(crate::theme::colors::bg_surface())
                             .border_1()
                             .border_color(crate::theme::colors::border())
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .text_color(crate::theme::colors::text_muted())
                             .child(editor.text)
                             .into_any_element()
@@ -374,7 +374,7 @@ fn render_threshold_row<T: 'static>(
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(crate::theme::colors::text_secondary())
                     .child(percent_text(threshold)),
             )
@@ -491,7 +491,7 @@ fn render_number_row<T: 'static>(
                 div()
                     .min_w(px(64.0))
                     .text_center()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(crate::theme::colors::text_primary())
                     .child(format!("{value} {unit}")),
             )
@@ -553,7 +553,7 @@ fn compact_control_button<T: 'static>(
         .border_1()
         .border_color(crate::theme::colors::border())
         .cursor_pointer()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(crate::theme::colors::interactive_foreground())
         .child(label.to_string())
         .on_accessible_activate_if(

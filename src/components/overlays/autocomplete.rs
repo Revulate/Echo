@@ -1221,7 +1221,7 @@ fn render_suggestion_item(
                 .overflow_hidden()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_weight(if is_selected {
                             FontWeight::MEDIUM
                         } else {
@@ -1241,7 +1241,7 @@ fn render_suggestion_item(
                 .when_some(subtitle, |s, sub| {
                     s.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .overflow_hidden()
                             .text_ellipsis()
@@ -1309,7 +1309,7 @@ fn render_suggestion_icon(
             .flex()
             .items_center()
             .justify_center()
-            .text_sm()
+            .text_size(px(FontSize::MD))
             .text_color(text_color)
             .child(icon)
     }

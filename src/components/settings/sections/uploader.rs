@@ -16,7 +16,7 @@ use crate::components::ui::PressToClick;
 use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
 use crate::components::ui::menu::{MenuAction, MenuKeyboard, MenuNav, menu_item, menu_panel};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::cell::Cell;
@@ -1780,7 +1780,7 @@ fn render_custom_provider_editor<T: 'static>(
         .gap(px(Spacing::LG))
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_secondary())
                 .child("These are the active request and response fields. Presets fill them; editing them makes the provider Custom."),
         )
@@ -1795,7 +1795,7 @@ fn render_custom_provider_editor<T: 'static>(
                 .child(setting_target(UPLOADER_REQUEST_URL, render_labeled_text_box(UPLOADER_REQUEST_URL, UploaderField::RequestUrl, &inputs.request_url, cx)))
                 .child(setting_target(UPLOADER_FORM_FIELD, render_labeled_text_box(UPLOADER_FORM_FIELD, UploaderField::FormField, &inputs.form_field, cx)))
                 .child(setting_target(UPLOADER_EXTRA_HEADERS, render_labeled_text_box(UPLOADER_EXTRA_HEADERS, UploaderField::ExtraHeaders, &inputs.extra_headers, cx)))
-                .child(div().text_xs().text_color(colors::text_secondary()).child("Separate headers with semicolons: Name: value ; Next: value."))
+                .child(div().text_size(px(FontSize::SM)).text_color(colors::text_secondary()).child("Separate headers with semicolons: Name: value ; Next: value."))
                 .child(setting_target(UPLOADER_MAX_BYTES, render_labeled_text_box(UPLOADER_MAX_BYTES, UploaderField::MaxBytes, &inputs.max_upload_bytes, cx))),
         ))
         .child(settings_subtopic(
@@ -1808,7 +1808,7 @@ fn render_custom_provider_editor<T: 'static>(
                 .gap(px(Spacing::SM))
                 .child(setting_target(UPLOADER_IMAGE_LINK, render_labeled_text_box(UPLOADER_IMAGE_LINK, UploaderField::ImageLink, &inputs.image_link_template, cx)))
                 .child(setting_target(UPLOADER_DELETION_LINK, render_labeled_text_box(UPLOADER_DELETION_LINK, UploaderField::DeletionLink, &inputs.deletion_link_template, cx)))
-                .child(div().text_xs().text_color(colors::text_secondary()).child("Map JSON with placeholders such as {data.url} or {files.0.url}. A blank image mapping accepts a raw JSON string URL.")),
+                .child(div().text_size(px(FontSize::SM)).text_color(colors::text_secondary()).child("Map JSON with placeholders such as {data.url} or {files.0.url}. A blank image mapping accepts a raw JSON string URL.")),
         ))
         .child(setting_target(UPLOADER_SAVE, render_action_row(inputs, cx)))
         .child(settings_subtopic(
@@ -1820,7 +1820,7 @@ fn render_custom_provider_editor<T: 'static>(
                 .flex()
                 .flex_col()
                 .gap(px(Spacing::SM))
-                .child(div().text_xs().text_color(colors::text_secondary()).child("Portable presets use ShareX-style JSON. Exported headers may contain secrets."))
+                .child(div().text_size(px(FontSize::SM)).text_color(colors::text_secondary()).child("Portable presets use ShareX-style JSON. Exported headers may contain secrets."))
                 .child(render_preset_actions(inputs, cx)),
         ))
 }
@@ -1846,7 +1846,7 @@ fn render_upload_history<T: 'static>(cx: &mut Context<T>) -> AnyElement {
                 .gap_2()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(format!(
                             "{count} local record{} · newest first · maximum {}",
@@ -1912,7 +1912,7 @@ fn render_upload_history_entry<T: 'static>(
                 .justify_center()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors::text_muted())
                         .child(if is_image { "IMAGE" } else { "FILE" }),
@@ -1945,7 +1945,7 @@ fn render_upload_history_entry<T: 'static>(
                         .child(
                             div()
                                 .min_w_0()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::text_primary())
                                 .truncate()
@@ -1954,20 +1954,20 @@ fn render_upload_history_entry<T: 'static>(
                         .child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(timestamp),
                         ),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(format!("{} · #{}", entry.provider, entry.channel)),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::link())
                         .truncate()
                         .child(entry.image_url.clone()),
@@ -2517,7 +2517,7 @@ fn render_status(status: UploaderStatus) -> impl IntoElement {
         } else {
             colors::bg_surface()
         })
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(if status.is_error {
             colors::error()
         } else {
@@ -2614,7 +2614,7 @@ fn render_button<T: 'static, F: Fn(&mut Window, &mut Context<T>) + 'static>(
         .cursor_pointer()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if primary {
                     colors::text_on_accent_contrast()

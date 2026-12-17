@@ -8,7 +8,7 @@ use crate::components::auth::render_profile_avatar;
 use crate::components::ui::ButtonExt;
 use crate::components::ui::menu::{MenuAction, MenuNav, menu_item};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -147,7 +147,7 @@ fn render_account_item_inline(
             .overflow_hidden()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_primary())
                     .text_ellipsis()
                     .overflow_hidden()
@@ -155,7 +155,7 @@ fn render_account_item_inline(
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(if needs_reauth {
                         colors::error()
                     } else {
@@ -169,7 +169,7 @@ fn render_account_item_inline(
     .when(is_active && !needs_reauth, |el| {
         el.child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::accent_text())
                 .child(SharedString::from("✓")),
         )
@@ -181,7 +181,7 @@ fn render_account_item_inline(
                 .py_0p5()
                 .rounded(Radii::full())
                 .bg(colors::error().opacity(0.12))
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::error())
                 .child("Re-authenticate"),
         )
@@ -217,7 +217,7 @@ fn render_account_item_inline(
             })
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::error())
                     .child(crate::icons::CLOSE_GLYPH),
             ),
@@ -246,7 +246,7 @@ fn render_add_account_button_inline(
                 .justify_center()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors::accent_text())
                         .child("+"),
@@ -254,7 +254,7 @@ fn render_add_account_button_inline(
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors::accent_text())
                 .child("Add Account"),
@@ -286,7 +286,7 @@ fn render_reauth_button_inline(
             .justify_center()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::BOLD)
                     .text_color(warning)
                     .child("!"),
@@ -300,14 +300,14 @@ fn render_reauth_button_inline(
             .gap_0p5()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_primary())
                     .child("Re-authenticate"),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child("Reconnect the active Twitch account"),
             ),
@@ -339,7 +339,7 @@ fn render_anonymous_mode_inline(
             .justify_center()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_muted())
                     .child(SharedString::from("👻")),
             ),
@@ -347,14 +347,14 @@ fn render_anonymous_mode_inline(
     .child(
         div()
             .flex_1()
-            .text_sm()
+            .text_size(px(FontSize::MD))
             .text_color(colors::text_primary())
             .child("Anonymous"),
     )
     .when(anonymous_mode, |el| {
         el.child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::accent_text())
                 .child(SharedString::from("✓")),
         )

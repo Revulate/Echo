@@ -451,10 +451,12 @@ touching the area it guards; those with a self-test take `-SelfTest`
   `gpui::test` shadowing guard ([LINUX_DEVELOPMENT.md](LINUX_DEVELOPMENT.md)).
   Run by every Linux test mode.
 - `scripts/check-ui-literals.ps1` (self-test): a ratchet on literal colors,
-  spacing, radii and text sizes in `src/components`; counts may only fall
-  below `scripts/ui-literals-baseline.txt`. Use `theme::colors` and
-  `theme::tokens` instead, and rerun with `-UpdateBaseline` after removing
-  literals.
+  spacing, radii and text sizes in `src/components`, and on GPUI's rem-based
+  text helpers (`.text_xs()`, `.text_sm()` and the rest) anywhere in `src`;
+  counts may only fall below `scripts/ui-literals-baseline.txt`. Use
+  `theme::colors` and `theme::tokens` instead (text sizes are
+  `.text_size(px(FontSize::..))`: the helpers resolve against a 16px rem, not
+  the token scale), and rerun with `-UpdateBaseline` after removing literals.
 - `scripts/check-gpui-cursor-state.ps1`: compiles the GPUI fork's Windows cursor
   handlers against stubbed Win32 boundaries
   ([GPUI_FORK.md](GPUI_FORK.md), cursor ownership). Run it after changing that

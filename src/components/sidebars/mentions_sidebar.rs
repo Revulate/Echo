@@ -3,7 +3,7 @@
 use crate::backend::{self, ChatMessage};
 use crate::components::ui::{ButtonExt, EmptyState, PressToClick};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::{format_sidebar_timestamp, parse_optional_hex_or};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -68,14 +68,14 @@ fn render_mentions_toolbar<T: 'static, F: Fn(&mut Context<T>) + 'static>(
                 .gap_2()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child("Highlights from every open channel"),
                 )
                 .when(count == 100, |row| {
                     row.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child("Latest 100"),
                     )
@@ -102,7 +102,7 @@ fn render_mentions_toolbar<T: 'static, F: Fn(&mut Context<T>) + 'static>(
                     }))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child("Clear"),
                     ),
@@ -228,7 +228,7 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                                                     div()
                                                         .min_w_0()
                                                         .truncate()
-                                                        .text_xs()
+                                                        .text_size(px(FontSize::SM))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(if is_unread {
                                                             sender_color
@@ -240,7 +240,7 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
-                                                        .text_xs()
+                                                        .text_size(px(FontSize::SM))
                                                         .text_color(colors::text_muted())
                                                         .child(visible_channel),
                                                 ),
@@ -249,7 +249,7 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                                             s.child(
                                                 div()
                                                     .flex_shrink_0()
-                                                    .text_xs()
+                                                    .text_size(px(FontSize::SM))
                                                     .text_color(colors::text_muted())
                                                     .child(timestamp),
                                             )
@@ -257,7 +257,7 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .text_color(if is_unread {
                                             colors::text_primary()
                                         } else {

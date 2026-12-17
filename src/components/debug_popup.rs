@@ -3,6 +3,7 @@
 use crate::components::settings::render_debug_section_live;
 use crate::components::ui::{Retarget, SingletonWindow};
 use crate::theme::colors;
+use crate::theme::tokens::FontSize;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::time::Duration;
@@ -225,7 +226,7 @@ impl Render for DebugPopup {
                     .gap_1()
                     .child(
                         div()
-                            .text_base()
+                            .text_size(px(FontSize::LG))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(colors::text_primary())
                             .child("Debug"),
@@ -233,7 +234,7 @@ impl Render for DebugPopup {
                     .when(!self.context_label.is_empty(), |el| {
                         el.child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(self.context_label.clone()),
                         )

@@ -1026,7 +1026,7 @@ impl EmotePicker {
                     }))
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .text_color(colors::text_secondary())
                             .child(crate::icons::CLOSE_GLYPH),
                     ),

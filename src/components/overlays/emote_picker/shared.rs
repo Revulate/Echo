@@ -308,14 +308,14 @@ pub(super) fn render_load_more_warning<V: 'static>(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors::warning())
                                 .child("!"),
                         )
                         .child(
                             div()
-                                .text_base()
+                                .text_size(px(FontSize::LG))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .child("Load more emotes"),
@@ -325,7 +325,7 @@ pub(super) fn render_load_more_warning<V: 'static>(
                     div()
                         .px_4()
                         .py_2()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .child(
                             "Loading all emotes may take up significant resources while the picker is open. Are you sure?",
@@ -377,7 +377,7 @@ pub(super) fn render_load_more_warning<V: 'static>(
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .text_color(colors::text_secondary())
                                 .child("Do not show this warning again"),
                         ),
@@ -405,7 +405,7 @@ pub(super) fn render_load_more_warning<V: 'static>(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::text_primary())
                                 .on_picker_activate(
@@ -431,7 +431,7 @@ pub(super) fn render_load_more_warning<V: 'static>(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::text_on_accent_contrast())
                                 .on_picker_activate(

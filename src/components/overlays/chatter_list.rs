@@ -18,7 +18,7 @@ use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
 use crate::icons::CLOSE_GLYPH;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::Arc;
@@ -439,7 +439,7 @@ impl Render for ChatterList {
                     .justify_between()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(colors::text_primary())
                             .child(format!("{} ({})", labels.title, total)),
@@ -457,7 +457,7 @@ impl Render for ChatterList {
                                     .bg(colors::bg_surface())
                                     .border_1()
                                     .border_color(colors::border_subtle())
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_secondary())
                                     .child(source_label),
                             )
@@ -470,7 +470,7 @@ impl Render for ChatterList {
                                     .bg(colors::bg_surface())
                                     .border_1()
                                     .border_color(colors::border())
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(if self.state.is_loading {
                                         colors::text_muted()
                                     } else {
@@ -511,7 +511,7 @@ impl Render for ChatterList {
                                     .items_center()
                                     .justify_center()
                                     .rounded(Radii::sm())
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_muted())
                                     .cursor_pointer()
                                     .hover(|s| s.bg(colors::hover_surface()))
@@ -541,7 +541,7 @@ impl Render for ChatterList {
                             .border_1()
                             .border_color(colors::border())
                             .child(
-                                div().flex_1().min_w_0().text_xs().child(
+                                div().flex_1().min_w_0().text_size(px(FontSize::SM)).child(
                                     Input::new(&search_input)
                                         .appearance(false)
                                         .accessibility_label("Filter chatters")
@@ -563,7 +563,7 @@ impl Render for ChatterList {
                                         }))
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(px(FontSize::SM))
                                                 .text_color(colors::text_secondary())
                                                 .child("Clear"),
                                         ),
@@ -583,7 +583,7 @@ impl Render for ChatterList {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child("Sort"),
                     )
@@ -614,7 +614,7 @@ impl Render for ChatterList {
                     .py_1()
                     .border_b_1()
                     .border_color(colors::border_subtle())
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_secondary())
                     .child(status_text),
             )
@@ -624,7 +624,7 @@ impl Render for ChatterList {
                     .flex_1()
                     .px_3()
                     .py_3()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child(if search_query.is_empty() {
                         labels.empty
@@ -696,7 +696,7 @@ fn render_chatter_row(
         .items_start()
         .justify_between()
         .gap_2()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::text_primary())
         .when(!hide_chatter_details, |row| {
             row.cursor_pointer().hover(|s| s.bg(colors::bg_hover()))
@@ -856,7 +856,7 @@ fn sort_button(
         .on_click(on_click)
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(if active {
                     colors::accent_text()
                 } else {

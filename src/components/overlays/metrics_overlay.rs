@@ -10,7 +10,7 @@
 use crate::backend::metrics::{EmoteStageRow, METRICS};
 use crate::cache::loader::stats;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::*;
 use std::time::{Duration, Instant};
 
@@ -527,7 +527,7 @@ impl Render for MetricsOverlay {
             .overflow_x_hidden()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_primary())
                     .child("Performance"),
@@ -542,7 +542,7 @@ impl Render for MetricsOverlay {
             .child(div().h(px(1.0)).bg(colors::border()))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_primary())
                     .child("Top Splits"),
@@ -556,7 +556,7 @@ impl Render for MetricsOverlay {
             .child(div().h(px(1.0)).bg(colors::border()))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_primary())
                     .child("Notify Sources"),
@@ -570,7 +570,7 @@ impl Render for MetricsOverlay {
             .child(div().h(px(1.0)).bg(colors::border()))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_primary())
                     .child("Picker Stages"),
@@ -584,7 +584,7 @@ impl Render for MetricsOverlay {
             .child(div().h(px(1.0)).bg(colors::border()))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_primary())
                     .child("Canvas Stages"),
@@ -608,13 +608,13 @@ fn render_metric_row(row: &MetricRow) -> Div {
         .justify_between()
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(row.label.clone()),
         )
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(row.color)
                 .child(row.value.clone()),

@@ -7,7 +7,7 @@ use crate::backend::followed_live::{self, FollowedLiveStatus, FollowedLiveStream
 use crate::components::ui::input::{Input, InputEvent, InputState};
 use crate::components::ui::{Retarget, SingletonWindow};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::Arc;
@@ -221,7 +221,7 @@ impl Render for FollowedChannelsWindow {
             list = list.child(
                 div()
                     .p_4()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_muted())
                     .child(note),
             );
@@ -272,7 +272,7 @@ impl Render for FollowedChannelsWindow {
                                         )
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_size(px(FontSize::MD))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(colors::text_primary())
                                                 .child(display),
@@ -280,7 +280,7 @@ impl Render for FollowedChannelsWindow {
                                         .when(login_differs, |row| {
                                             row.child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(FontSize::SM))
                                                     .text_color(colors::text_muted())
                                                     .child(format!("({})", stream.login)),
                                             )
@@ -288,7 +288,7 @@ impl Render for FollowedChannelsWindow {
                                         .when_some(viewers_str, |row, viewers| {
                                             row.child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(FontSize::SM))
                                                     .text_color(colors::signal_red())
                                                     .child(viewers),
                                             )
@@ -296,7 +296,7 @@ impl Render for FollowedChannelsWindow {
                                         .when_some(uptime_str, |row, uptime| {
                                             row.child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(FontSize::SM))
                                                     .text_color(colors::text_muted())
                                                     .child(uptime),
                                             )
@@ -305,7 +305,7 @@ impl Render for FollowedChannelsWindow {
                                 .when(!stream.category.is_empty(), |col| {
                                     col.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .text_color(colors::accent_text())
                                             .truncate()
                                             .child(stream.category.clone()),
@@ -314,7 +314,7 @@ impl Render for FollowedChannelsWindow {
                                 .when(!stream.title.is_empty(), |col| {
                                     col.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .text_color(colors::text_secondary())
                                             .truncate()
                                             .child(stream.title.clone()),
@@ -339,7 +339,7 @@ impl Render for FollowedChannelsWindow {
                                         .bg(colors::accent().opacity(0.18))
                                         .hover(|s| s.bg(colors::accent().opacity(0.3)))
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .text_color(colors::accent_text())
                                         .child("Open")
                                         .on_click(move |_, _, _| {
@@ -362,7 +362,7 @@ impl Render for FollowedChannelsWindow {
                                         .bg(colors::bg_elevated())
                                         .hover(|s| s.bg(colors::bg_hover()))
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .text_color(colors::text_primary())
                                         .child("Popup")
                                         .on_click(move |_, _, _| {
@@ -385,7 +385,7 @@ impl Render for FollowedChannelsWindow {
                                         .bg(colors::bg_elevated())
                                         .hover(|s| s.bg(colors::bg_hover()))
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .text_color(colors::text_muted())
                                         .child("Web")
                                         .on_click(move |_, _, _| {
@@ -427,7 +427,7 @@ impl Render for FollowedChannelsWindow {
                             .border_color(colors::border())
                             .hover(|s| s.bg(colors::bg_hover()))
                             .cursor_pointer()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_primary())
                             .child("Refresh")
                             .on_click(cx.listener(|this, _, _, cx| {

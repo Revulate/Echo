@@ -6,7 +6,7 @@ use crate::backend;
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Input, InputEvent, InputState, apply_standard_input_chrome};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::time::Duration;
@@ -210,7 +210,7 @@ impl UserCard {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_muted())
                     .child("Note:"),
@@ -218,7 +218,7 @@ impl UserCard {
             .child(
                 div()
                     .flex_1()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_primary())
                     .child(
                         Input::new(input)
@@ -231,7 +231,7 @@ impl UserCard {
         } else {
             div()
                 .flex_1()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child("Loading note editor…")
                 .into_any_element()
@@ -258,7 +258,7 @@ impl UserCard {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors::accent_text())
                         .hover(|style| style.bg(colors::accent_transparent(0.12)))

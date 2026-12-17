@@ -17,7 +17,7 @@ use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
 use crate::state::SplitId;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use echo_core::quick_switch::{QuickSwitchCandidate, rank_channels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -473,7 +473,7 @@ impl QuickSwitcher {
                     .px_3()
                     .pt_2()
                     .pb_1()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_muted())
                     .child("Live now")
@@ -578,7 +578,7 @@ impl QuickSwitcher {
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .text_sm()
+                                                .text_size(px(FontSize::MD))
                                                 .text_color(if is_selected {
                                                     colors::accent_text()
                                                 } else {
@@ -590,7 +590,7 @@ impl QuickSwitcher {
                                             el.child(
                                                 div()
                                                     .flex_shrink_0()
-                                                    .text_xs()
+                                                    .text_size(px(FontSize::SM))
                                                     .text_color(colors::text_muted())
                                                     .child(stream.login.clone()),
                                             )
@@ -599,7 +599,7 @@ impl QuickSwitcher {
                                 .when(!summary.is_empty(), |el| {
                                     el.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .truncate()
                                             .text_color(colors::text_muted())
                                             .child(summary),
@@ -610,7 +610,7 @@ impl QuickSwitcher {
                             el.child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_muted())
                                     .child(open_hint),
                             )
@@ -618,7 +618,7 @@ impl QuickSwitcher {
                         .children(stats.map(|stats| {
                             div()
                                 .flex_shrink_0()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_secondary())
                                 .child(stats)
                         }))
@@ -631,7 +631,7 @@ impl QuickSwitcher {
                     .w_full()
                     .px_3()
                     .py_1()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child(more)
                     .into_any_element(),
@@ -645,7 +645,7 @@ impl QuickSwitcher {
                     .w_full()
                     .px_3()
                     .py_2()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_secondary())
                     .child(notice)
                     .into_any_element(),
@@ -774,7 +774,7 @@ impl Render for QuickSwitcher {
                             .border_b_1()
                             .border_color(colors::border())
                             .child(
-                                div().w_full().text_sm().child(
+                                div().w_full().text_size(px(FontSize::MD)).child(
                                     Input::new(&search_input)
                                         .accessibility_label(if self.is_live_only() {
                                             "Search live followed channels"
@@ -800,7 +800,7 @@ impl Render for QuickSwitcher {
                                     div()
                                         .w_full()
                                         .p_4()
-                                        .text_sm()
+                                        .text_size(px(FontSize::MD))
                                         .text_color(colors::text_secondary())
                                         .child("No channels found")
                                         .into_any_element(),
@@ -902,7 +902,7 @@ impl Render for QuickSwitcher {
                                                     .gap_0p5()
                                                     .child(
                                                         div()
-                                                            .text_sm()
+                                                            .text_size(px(FontSize::MD))
                                                             .text_color(if is_selected {
                                                                 colors::accent_text()
                                                             } else {
@@ -912,7 +912,7 @@ impl Render for QuickSwitcher {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_size(px(FontSize::SM))
                                                             .text_color(colors::text_muted())
                                                             .child(item.location_label.clone()),
                                                     ),
@@ -924,7 +924,7 @@ impl Render for QuickSwitcher {
                                                         .py_0p5()
                                                         .rounded_full()
                                                         .bg(colors::mention_border().opacity(0.2))
-                                                        .text_xs()
+                                                        .text_size(px(FontSize::SM))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(colors::mention_border())
                                                         .child(capped_count_label(

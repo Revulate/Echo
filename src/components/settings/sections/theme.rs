@@ -11,7 +11,7 @@ use crate::components::settings::widgets::{
     settings_disclosure, settings_group, settings_select, slider,
 };
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Sizes, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::path::Path;
@@ -589,7 +589,7 @@ fn render_preview_shell(label: &'static str, messages: Vec<AnyElement>) -> impl 
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .child("#echo"),
@@ -597,7 +597,7 @@ fn render_preview_shell(label: &'static str, messages: Vec<AnyElement>) -> impl 
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(label),
                 ),
@@ -1257,7 +1257,7 @@ fn intensity_slider<T: 'static, F: Fn(f32, &mut Context<T>) + Clone + 'static>(
         .child(
             div()
                 .flex_shrink_0()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_primary())
                 .child(format!("{}%", (value * 100.0).round() as i32)),
         )
@@ -1408,7 +1408,13 @@ fn render_theme_preset_cards<T: 'static>(
                                 .flex_col()
                                 .justify_center()
                                 .gap(px(3.0))
-                                .child(div().h(px(4.0)).w(px(34.0)).rounded(px(2.0)).bg(accent))
+                                .child(
+                                    div()
+                                        .h(px(4.0))
+                                        .w(px(34.0))
+                                        .rounded(px(Radii::XS))
+                                        .bg(accent),
+                                )
                                 .child(
                                     div()
                                         .h(px(3.0))
@@ -1444,7 +1450,7 @@ fn render_theme_preset_cards<T: 'static>(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(px(FontSize::XS))
                                         .text_color(colors::text_muted())
                                         .child(card.subtitle),
                                 ),
@@ -1678,7 +1684,7 @@ fn render_theme_file_controls<T: 'static>(
             div()
                 .w_full()
                 .min_w_0()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_secondary())
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -1826,7 +1832,7 @@ fn render_system_theme_controls<T: 'static>(
             "System theme status",
             Some("Echo follows the current desktop theme preference"),
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_secondary())
                 .child(get_system_theme_status()),
         ))
@@ -1834,7 +1840,7 @@ fn render_system_theme_controls<T: 'static>(
             "Last resolved OS theme",
             Some("Updated automatically while Echo is running"),
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_secondary())
                 .child(get_system_theme_resolution()),
         ))
@@ -2112,7 +2118,7 @@ pub fn render_chat_message_display_options<T: 'static>(
                     .pb_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child("Color cycle mode:"),
                     )
@@ -2135,7 +2141,7 @@ pub fn render_chat_message_display_options<T: 'static>(
                             } else {
                                 colors::bg_surface()
                             })
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if active {
                                 colors::text_primary()
                             } else {

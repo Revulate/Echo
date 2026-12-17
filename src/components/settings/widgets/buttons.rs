@@ -9,7 +9,7 @@ use super::focus::settings_action_with_focus_return;
 use super::is_activation_key;
 use crate::components::ui::PressToClick;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::*;
 use std::rc::Rc;
 
@@ -85,7 +85,7 @@ pub fn setting_reset_with_window<T: 'static>(
     })
     .flex_shrink_0()
     .px(px(Spacing::XS_PLUS))
-    .py(px(2.0))
+    .py(px(Spacing::XXS))
     .rounded(Radii::sm())
     .bg(chip_fill)
     .text_color(chip_fg)
@@ -175,7 +175,7 @@ pub fn button_keyed<T: 'static, F: Fn(&mut Context<T>) + 'static, I: Into<Shared
             style.bg(colors::bg_hover())
         }
     })
-    .text_xs()
+    .text_size(px(FontSize::SM))
     .font_weight(FontWeight::SEMIBOLD)
     .text_color(if primary {
         colors::text_on_accent_contrast()

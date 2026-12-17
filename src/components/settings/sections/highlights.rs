@@ -31,7 +31,7 @@ use crate::components::settings::widgets::{
 };
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::LazyLock;
@@ -894,7 +894,7 @@ fn render_highlights_priority_group<T: 'static>(
                         .child(
                             div()
                                 .w(px(22.0))
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                 .text_color(colors::text_muted())
                                 .child(format!("#{}", idx + 1)),
@@ -911,7 +911,7 @@ fn render_highlights_priority_group<T: 'static>(
                         ))
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .when(item_modified, |el| el.italic())
                                 .text_color(if enabled {
                                     colors::text_primary()
@@ -976,7 +976,7 @@ fn render_highlights_priority_group<T: 'static>(
                         .gap_2()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_secondary())
                                 .child(
                                     "Top items win when multiple highlights match. Modified items appear in italics.",
@@ -1333,7 +1333,7 @@ fn render_highlights_rules_body<T: 'static>(
                 .child(
                     div()
                         .max_w(px(640.0))
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .child(
                             "Manage phrase, user, badge, and filter-expression highlight rules with optional sound files, alerts, mentions, and custom color overrides.",
@@ -1358,7 +1358,7 @@ fn render_highlights_rules_body<T: 'static>(
                 .gap_4()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .child(
                             "Prevent selected usernames or patterns from triggering highlights.",
@@ -1586,7 +1586,7 @@ fn render_highlight_tester<T: 'static>(
                 .child(
                     div()
                         .max_w(px(640.0))
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .child(
                             "Type a sample message to see what live chat would do with it. Samples are only evaluated: they never reach chat, history or Activity. Not simulated: replies, cheers, first messages, returning chatters, Elevated/Hype Chat, similar-message hiding and dimming, blocked senders, and sub-month filters.",
@@ -1688,7 +1688,7 @@ fn highlight_tester_field(label: &'static str, field: AnyElement) -> impl IntoEl
         .gap_1()
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(label),
         )
@@ -1769,11 +1769,12 @@ fn render_highlight_test_result<T: 'static>(
             outcome.alert_note,
         ))
         .child(highlight_test_line("Why", why, why_detail))
-        .children(
-            notes
-                .into_iter()
-                .map(|note| div().text_xs().text_color(colors::text_muted()).child(note)),
-        )
+        .children(notes.into_iter().map(|note| {
+            div()
+                .text_size(px(FontSize::SM))
+                .text_color(colors::text_muted())
+                .child(note)
+        }))
 }
 
 fn highlight_test_line(label: &'static str, value: String, note: Option<String>) -> Div {
@@ -1788,7 +1789,7 @@ fn highlight_test_line(label: &'static str, value: String, note: Option<String>)
             div()
                 .flex_none()
                 .w(px(104.0))
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(label),
         )
@@ -1801,14 +1802,14 @@ fn highlight_test_line(label: &'static str, value: String, note: Option<String>)
                 .gap(px(Spacing::XXS))
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_primary())
                         .child(value),
                 )
                 .when_some(note, |column, note| {
                     column.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child(note),
                     )
@@ -1833,7 +1834,7 @@ fn render_highlight_rule_editor<T: 'static>(
         .gap_2()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .child(if editing {
@@ -1872,7 +1873,7 @@ fn render_highlight_rule_editor<T: 'static>(
         .when(editor.target == HighlightRuleTarget::Filter, |col| {
             col.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child("Enter a filter expression (e.g. author.sub && message.length > 80)."),
             )
@@ -1889,7 +1890,7 @@ fn render_highlight_rule_editor<T: 'static>(
                 .gap_1()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child("Optional message tint override"),
                 )
@@ -2050,7 +2051,7 @@ fn render_highlight_rule_editor<T: 'static>(
                 .when_some(editor.status, |row, status| {
                     row.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if editor.status_is_error || editor_needs_review {
                                 colors::signal_red()
                             } else {
@@ -2131,7 +2132,7 @@ fn render_highlight_rule_row<T: 'static>(
                         .gap_2()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                 .text_color(if rule.enabled {
                                     colors::text_primary()
@@ -2154,7 +2155,7 @@ fn render_highlight_rule_row<T: 'static>(
                         .when_some(rule.color.clone(), |row, color| {
                             row.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .font_family(
                                         echo_chat_render::text_run_intern::mono_font_family(),
                                     )
@@ -2416,7 +2417,7 @@ fn render_highlight_row<T: 'static>(
         .flex()
         .items_start()
         .gap_2()
-        .child(div().pt(px(10.0)).child(labelled_toggle(
+        .child(div().pt(px(Spacing::SM_PLUS)).child(labelled_toggle(
             SharedString::from(format!("highlight-enable-{key}")),
             descriptor.label,
             enabled,
@@ -2569,7 +2570,7 @@ fn render_highlight_blacklist_editor<T: 'static>(
         .gap_2()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .child(if editing {
@@ -2649,7 +2650,7 @@ fn render_highlight_blacklist_editor<T: 'static>(
                 .when_some(editor.status, |row, status| {
                     row.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if editor.status_is_error || editor_needs_review {
                                 colors::signal_red()
                             } else {
@@ -2720,7 +2721,7 @@ fn render_highlight_blacklist_row<T: 'static>(
                 .gap_1()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .text_color(if user.enabled {
                             colors::text_primary()
@@ -2876,7 +2877,7 @@ fn render_highlight_toggle_chip<T: 'static, F: Fn(&mut Context<T>) + 'static>(
         .child(render_highlight_blacklist_small_toggle(is_on))
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if is_on {
                     colors::accent()
@@ -2901,7 +2902,7 @@ fn render_highlight_blacklist_mode_chip(label: &'static str, active: bool) -> im
         } else {
             colors::bg_elevated()
         })
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(if active {
             colors::accent()
         } else {

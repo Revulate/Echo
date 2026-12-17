@@ -30,7 +30,7 @@ use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
 use crate::components::ui::menu::menu_panel;
 use crate::components::ui::{ButtonExt, button_hover};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::{
@@ -1876,7 +1876,7 @@ fn render_authenticated_account<T: 'static>(
                     div()
                         .min_w_0()
                         .max_w(px(136.0))
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_primary())
                         .text_ellipsis()
                         .child(display_name),
@@ -1920,7 +1920,7 @@ fn render_login_prompt_readonly<T: 'static>(
             "Twitch account",
             Some("You are not logged in. Use the main window to connect your Twitch account."),
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_secondary())
                 .child("Unavailable"),
             false,
@@ -2027,7 +2027,7 @@ fn render_accounts_list<T: 'static>(
                         .justify_center()
                         .child(
                             div()
-                                .text_base()
+                                .text_size(px(FontSize::LG))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors::accent_text())
                                 .child("+"),
@@ -2035,7 +2035,7 @@ fn render_accounts_list<T: 'static>(
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors::accent_text())
                         .child("Add Account"),
@@ -2109,7 +2109,7 @@ fn render_account_item<T: 'static>(
                         .gap_2()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::text_primary())
                                 .text_ellipsis()
@@ -2128,7 +2128,7 @@ fn render_account_item<T: 'static>(
                                         c.a = 0.15;
                                         c
                                     })
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(if needs_reauth {
                                         colors::error()
                                     } else {
@@ -2144,7 +2144,7 @@ fn render_account_item<T: 'static>(
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(if needs_reauth {
                             colors::error()
                         } else {
@@ -2200,7 +2200,7 @@ fn render_account_item<T: 'static>(
                     })
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if needs_reauth {
                                 colors::error()
                             } else {
@@ -2247,7 +2247,12 @@ fn render_account_item<T: 'static>(
                         display_name: display_name_for_remove_accessible.clone(),
                     });
                 })
-                .child(div().text_xs().text_color(colors::error()).child("Remove")),
+                .child(
+                    div()
+                        .text_size(px(FontSize::SM))
+                        .text_color(colors::error())
+                        .child("Remove"),
+                ),
         )
 }
 
@@ -3140,7 +3145,7 @@ fn render_links_surface<T: 'static>(
                                 body.when(!custom_browser, |body| {
                                     body.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .text_color(colors::text_muted())
                                             .child("Applies when using a different browser."),
                                     )
@@ -3248,7 +3253,7 @@ fn render_browser_editor<T: 'static>(
                 .when_some(editor.draft.browser_status.clone(), |body, status| {
                     body.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if editor.draft.browser_status_is_error {
                                 colors::signal_red()
                             } else {
@@ -3376,7 +3381,7 @@ fn render_players_surface<T: 'static>(
                                 body.when(streamlink_quality != StreamlinkQuality::Custom, |body| {
                                     body.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .text_color(colors::text_muted())
                                             .child("Applies when Streamlink quality is Custom."),
                                     )
@@ -3487,7 +3492,7 @@ fn render_player_text_editor<T: 'static>(
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_secondary())
                         .child(help),
                 )
@@ -3547,7 +3552,7 @@ fn render_player_text_editor<T: 'static>(
                 .when_some(status, |body, status| {
                     body.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if status_is_error {
                                 colors::signal_red()
                             } else {
@@ -3778,7 +3783,7 @@ fn reset_player_path_editor_field(field: PlayerPathField) {
 
 fn render_player_path_editor_recovery_status() -> impl IntoElement {
     div()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::signal_red())
         .child(
             "Player/path drafts were reset after an internal editor error. Review or edit them before saving.",

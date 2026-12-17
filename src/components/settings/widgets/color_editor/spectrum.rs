@@ -179,8 +179,8 @@ pub(super) fn color_spectrum_plane<
     .child(div().absolute().inset_0().bg(hue_color))
     .child(div().absolute().inset_0().bg(linear_gradient(
         90.0,
-        linear_color_stop(hsla(0.0, 0.0, 1.0, 1.0), 0.0),
-        linear_color_stop(hsla(0.0, 0.0, 1.0, 0.0), 1.0),
+        linear_color_stop(colors::white_alpha(1.0), 0.0),
+        linear_color_stop(colors::white_alpha(0.0), 1.0),
     )))
     .child(div().absolute().inset_0().bg(linear_gradient(
         180.0,
@@ -197,7 +197,7 @@ pub(super) fn color_spectrum_plane<
             .size(px(COLOR_PLANE_CURSOR_SIZE))
             .rounded_full()
             .border_2()
-            .border_color(hsla(0.0, 0.0, 1.0, 0.95))
+            .border_color(colors::white_alpha(0.95))
             .bg(hsla(0.0, 0.0, 0.0, 0.18))
             .shadow_sm(),
     )

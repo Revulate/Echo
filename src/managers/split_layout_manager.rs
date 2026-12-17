@@ -9,6 +9,7 @@
 //! - Hit testing and bounds tracking
 
 use crate::state::{AddSplitDirection, DragDropState, DropZone, SplitNode, SplitOrientation};
+use crate::theme::tokens::FontSize;
 use gpui::*;
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
@@ -1232,14 +1233,14 @@ impl SplitLayoutManager {
             .gap_1()
             .child(
                 div()
-                    .text_xl()
+                    .text_size(px(FontSize::XXL))
                     .font_weight(FontWeight::BOLD)
                     .text_color(accent)
                     .child(arrow),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_on_accent_contrast())
                     .bg(accent.opacity(0.85))
@@ -1302,7 +1303,7 @@ impl SplitLayoutManager {
             .justify_center()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_primary())
                     .child(channel.to_string()),

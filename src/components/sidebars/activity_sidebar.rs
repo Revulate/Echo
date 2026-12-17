@@ -4,7 +4,7 @@ use crate::components::common::count_label::capped_count_label;
 use crate::components::ui::{ButtonExt, ChipTone, count_pill};
 use crate::state::ActivitySection;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::rc::Rc;
@@ -72,7 +72,7 @@ pub fn render_activity_sidebar<
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .child("Activity"),
@@ -108,7 +108,7 @@ pub fn render_activity_sidebar<
                         }))
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .text_color(colors::text_secondary())
                                 .child(crate::icons::CLOSE_GLYPH),
                         ),
@@ -230,7 +230,7 @@ fn render_activity_tab<T: 'static>(
             div()
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {

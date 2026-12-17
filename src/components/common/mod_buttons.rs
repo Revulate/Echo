@@ -5,7 +5,7 @@
 
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::*;
 
 /// Style configuration for mod action buttons
@@ -94,7 +94,7 @@ where
         .justify_center()
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_color)
                 .child(label.to_string()),

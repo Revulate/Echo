@@ -21,7 +21,7 @@ use crate::components::settings::widgets::{
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Input, InputEvent, InputState, normalize_single_line_text};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::cell::RefCell;
@@ -727,7 +727,7 @@ fn capture_error_notice(message: String) -> impl IntoElement {
         .bg(colors::warning().opacity(0.12))
         .border_1()
         .border_color(colors::warning())
-        .text_sm()
+        .text_size(px(FontSize::MD))
         .font_weight(FontWeight::MEDIUM)
         .text_color(colors::warning())
         .child(message)
@@ -821,7 +821,7 @@ fn render_shortcut_filter_row<T: 'static>(
                 .flex_shrink_0()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_secondary())
                         .child("Modified only"),
                 )
@@ -1260,7 +1260,7 @@ fn render_hotkey_row<T: 'static>(
                 .gap_1()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors::text_primary())
                         .child(descriptor.label),
@@ -1268,7 +1268,7 @@ fn render_hotkey_row<T: 'static>(
                 .when_some(conflict_detail, |row, detail| {
                     row.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors::warning())
                             .child(detail),
@@ -1289,7 +1289,7 @@ fn render_hotkey_row<T: 'static>(
                             .py_1()
                             .rounded(Radii::sm())
                             .bg(colors::warning().opacity(0.16))
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors::warning())
                             .child(if is_typing_key {
@@ -1373,7 +1373,7 @@ fn render_hotkey_row<T: 'static>(
                         .justify_center()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if is_capturing {
                                     colors::text_on_accent_contrast()
@@ -1454,7 +1454,7 @@ fn render_custom_hotkeys_section<T: 'static>(
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().max_w(px(640.0)).text_xs().text_color(colors::text_secondary()).child("Bind a command or chat payload to the active split. Variables: {input.text}, {channel}, {user}, {time}"))
+        .child(div().max_w(px(640.0)).text_size(px(FontSize::SM)).text_color(colors::text_secondary()).child("Bind a command or chat payload to the active split. Variables: {input.text}, {channel}, {user}, {time}"))
         .child(render_custom_hotkey_editor(
             editor,
             editor_generation,
@@ -1492,7 +1492,7 @@ fn render_custom_hotkeys_section<T: 'static>(
         .when(editing, |section| {
             section.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child("Editing keeps the current binding unless you change it below."),
             )
@@ -1568,7 +1568,7 @@ fn render_custom_hotkey_editor<T: 'static>(
                 .when_some(editor.status, |row, status| {
                     row.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if editor_needs_review {
                                 colors::error()
                             } else {
@@ -1629,7 +1629,7 @@ fn render_custom_hotkey_capture<T: 'static>(
         .gap_2()
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_secondary())
                 .child("Shortcut"),
         )
@@ -1676,7 +1676,7 @@ fn render_custom_hotkey_capture<T: 'static>(
                 })
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if is_capturing {
                             colors::text_on_accent_contrast()
@@ -1848,7 +1848,7 @@ fn render_custom_hotkey_row<T: 'static>(
                 .gap_2()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors::text_primary())
                         .child(action.name.clone()),
@@ -1857,7 +1857,7 @@ fn render_custom_hotkey_row<T: 'static>(
                     div().min_w_0().flex_1().flex().items_center().child(
                         div()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .text_ellipsis()
                             .overflow_hidden()
@@ -1867,7 +1867,7 @@ fn render_custom_hotkey_row<T: 'static>(
                 .when_some(conflict_detail, |row, detail| {
                     row.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors::warning())
                             .child(detail),
@@ -1888,7 +1888,7 @@ fn render_custom_hotkey_row<T: 'static>(
                             .py_1()
                             .rounded(Radii::sm())
                             .bg(colors::warning().opacity(0.16))
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors::warning())
                             .child(if is_typing_key {
@@ -1971,7 +1971,7 @@ fn render_custom_hotkey_row<T: 'static>(
                         .justify_center()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if is_capturing {
                                     colors::text_on_accent_contrast()
@@ -2081,7 +2081,7 @@ fn render_editor_button<T: 'static, F: Fn(&mut Context<T>) + 'static>(
         } else {
             colors::border()
         })
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(if primary {
             colors::text_on_accent_contrast()
@@ -2551,7 +2551,7 @@ fn render_reset_all_button<T: 'static>(cx: &mut Context<T>) -> impl IntoElement 
             })
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_secondary())
                     .child(HOTKEYS_RESET_ALL.label),

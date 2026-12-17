@@ -629,14 +629,14 @@ fn render_empty_chat_notice(
                 .gap_1()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_muted())
                         .text_center()
                         .child(text),
                 )
                 .children(hint.map(|hint| {
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .text_center()
                         .child(hint)

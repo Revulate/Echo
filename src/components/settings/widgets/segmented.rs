@@ -5,7 +5,7 @@ use super::focus::keyboard_control;
 use super::select::SelectOption;
 use crate::components::ui::PressToClick;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -81,8 +81,8 @@ pub fn select_buttons<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'stat
     .flex()
     .flex_wrap()
     .items_center()
-    .gap(px(2.0))
-    .p(px(2.0))
+    .gap(px(Spacing::XXS))
+    .p(px(Spacing::XXS))
     .rounded(Radii::md())
     .bg(colors::bg_plate())
     .border_1()

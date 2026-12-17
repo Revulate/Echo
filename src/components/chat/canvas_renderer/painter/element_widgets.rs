@@ -3,6 +3,7 @@
 use super::*;
 
 use crate::components::chat::canvas_renderer::layout;
+use crate::theme::tokens::{FontSize, Radii, Spacing};
 
 #[inline]
 pub(super) fn render_inline_box(
@@ -21,7 +22,7 @@ pub(super) fn render_inline_box(
         .top(px(y))
         .w(px(width))
         .h(px(height))
-        .rounded(px(2.0))
+        .rounded(px(Radii::XS))
         .bg(bg_color)
         .flex()
         .items_center()
@@ -78,10 +79,10 @@ pub(super) fn render_reply_indicator(
         .w(px(width.max(0.0)))
         .flex()
         .flex_row()
-        .gap(px(8.0))
+        .gap(px(Spacing::SM))
         .overflow_hidden()
         .whitespace_nowrap()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .child(
             div()
                 .flex_shrink_0()
@@ -146,7 +147,7 @@ pub(super) fn render_upload_preview(
         .w(px(thumbnail_width))
         .h(px(thumbnail_height))
         .flex_shrink_0()
-        .rounded(px(4.0))
+        .rounded(px(Radii::SM))
         .overflow_hidden()
         .bg(theme_colors::bg_surface());
 
@@ -169,12 +170,12 @@ pub(super) fn render_upload_preview(
         .top(px(y))
         .w(px(width))
         .h(px(height))
-        .rounded(px(4.0))
+        .rounded(px(Radii::SM))
         .bg(theme_colors::bg_elevated())
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(Spacing::SM))
         .id("upload-preview")
         .role(accesskit::Role::Image)
         .aria_label("Uploaded image preview")
@@ -184,7 +185,7 @@ pub(super) fn render_upload_preview(
             div()
                 .min_w(px(0.0))
                 .overflow_hidden()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme_colors::text_primary())
                 .child("Uploaded image"),
@@ -257,7 +258,7 @@ pub(super) fn render_embed_preview(
                 .child(
                     div()
                         .text_color(theme_colors::text_secondary())
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .child("Loading…"),
                 ),
         );
@@ -285,7 +286,7 @@ pub(super) fn render_embed_preview(
             );
 
             let mut thumb_container = div()
-                .rounded(px(4.0))
+                .rounded(px(Radii::SM))
                 .overflow_hidden()
                 .flex_shrink_0()
                 .relative();
@@ -323,11 +324,11 @@ pub(super) fn render_embed_preview(
                         .absolute()
                         .bottom(px(4.0))
                         .right(px(4.0))
-                        .px(px(4.0))
-                        .py(px(2.0))
+                        .px(px(Spacing::XS))
+                        .py(px(Spacing::XXS))
                         .bg(hsla(0.0, 0.0, 0.0, 0.8))
                         .rounded(px(3.0))
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(white())
                         .child(d.to_string()),
@@ -365,7 +366,7 @@ pub(super) fn render_embed_preview(
 
         text_section = text_section.child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .line_height(px(14.0))
                 .text_color(theme_colors::text_muted())
                 .font_weight(FontWeight::SEMIBOLD)
@@ -375,7 +376,7 @@ pub(super) fn render_embed_preview(
         if let Some(t) = title.filter(|_| geometry.title_lines > 0) {
             text_section = text_section.child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme_colors::text_primary())
                     .line_height(px(18.0))
@@ -387,7 +388,7 @@ pub(super) fn render_embed_preview(
         if let Some(d) = description.filter(|_| geometry.description_lines > 0) {
             text_section = text_section.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(theme_colors::text_secondary())
                     .line_height(px(16.0))
                     .line_clamp(geometry.description_lines as usize)
@@ -398,7 +399,7 @@ pub(super) fn render_embed_preview(
         if let Some(s) = subtitle.filter(|_| geometry.subtitle_lines > 0) {
             text_section = text_section.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(theme_colors::text_secondary())
                     .line_height(px(16.0))
                     .line_clamp(geometry.subtitle_lines as usize)

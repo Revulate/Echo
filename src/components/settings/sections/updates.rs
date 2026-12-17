@@ -10,6 +10,7 @@ use crate::components::settings::widgets::{
     settings_defaults, settings_group, settings_group_contents, settings_summary_disclosure,
 };
 use crate::theme::colors;
+use crate::theme::tokens::FontSize;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -203,7 +204,7 @@ fn render_update_details(snapshot: &updates::UpdateSnapshot) -> impl IntoElement
         .gap_3()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(status_color)
                 .child(status),
@@ -211,7 +212,7 @@ fn render_update_details(snapshot: &updates::UpdateSnapshot) -> impl IntoElement
         .when_some(snapshot.published_at.clone(), |el, published_at| {
             el.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child(format!("Published {published_at}")),
             )
@@ -219,7 +220,7 @@ fn render_update_details(snapshot: &updates::UpdateSnapshot) -> impl IntoElement
         .when_some(snapshot.detail.clone(), |el, detail| {
             el.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .whitespace_normal()
                     .text_color(colors::text_secondary())
                     .child(detail),
@@ -235,14 +236,14 @@ fn render_update_details(snapshot: &updates::UpdateSnapshot) -> impl IntoElement
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(colors::text_secondary())
                             .child("WHAT'S NEW"),
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .whitespace_normal()
                             .text_color(colors::text_primary())
                             .child(changelog),

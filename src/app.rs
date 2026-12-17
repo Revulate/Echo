@@ -31,7 +31,7 @@ use crate::state::{
     is_placeholder,
 };
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 pub(crate) use crate::utils::apply_main_window_always_on_top;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -6832,7 +6832,7 @@ impl EchoApp {
             }))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::BOLD)
                     .text_color(colors::text_on_accent_contrast())
                     .child(icon),
@@ -6888,7 +6888,7 @@ impl EchoApp {
             .when(!draggable, |handle| handle.opacity(0.4))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::BOLD)
                     .text_color(colors::text_primary())
                     .child("✥"),

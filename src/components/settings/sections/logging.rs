@@ -15,7 +15,7 @@ use crate::components::ui::ButtonExt;
 use crate::components::ui::PressToClick;
 use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::cell::RefCell;
@@ -1531,7 +1531,7 @@ fn render_deleted_limit_row<T: 'static>(
                     .justify_center()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .text_color(colors::text_secondary())
                             .child("-"),
                     ),
@@ -1540,7 +1540,7 @@ fn render_deleted_limit_row<T: 'static>(
                 div()
                     .w(px(64.0))
                     .text_center()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_primary())
                     .child(value.to_string()),
@@ -1587,7 +1587,7 @@ fn render_deleted_limit_row<T: 'static>(
                     .justify_center()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .text_color(colors::text_secondary())
                             .child("+"),
                     ),
@@ -1651,14 +1651,14 @@ fn render_latest_log_preview_for_host<T: 'static>(
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_size(px(FontSize::MD))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(colors::text_primary())
                                         .child("Latest log preview"),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .text_color(colors::text_muted())
                                         .child(status),
                                 ),
@@ -1715,7 +1715,7 @@ fn render_latest_log_preview_for_host<T: 'static>(
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .text_color(colors::text_muted())
                         .text_ellipsis()
@@ -1740,7 +1740,7 @@ fn render_latest_log_preview_for_host<T: 'static>(
                         .border_1()
                         .border_color(colors::border())
                         .overflow_y_scroll()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .line_height(relative(1.35))
                         .text_color(if is_empty {
@@ -1766,14 +1766,14 @@ fn render_latest_log_preview_for_host<T: 'static>(
             .gap_1()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_primary())
                     .child("Latest log preview"),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child(error),
             )
@@ -1817,13 +1817,13 @@ fn render_latest_log_search_controls<T: 'static>(
                         .gap_1()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .text_color(colors::text_primary())
                                 .child("Search readable logs"),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(
                                     "Type locally in this field. Ctrl+V pastes, Backspace deletes, Esc unfocuses.",
@@ -1896,7 +1896,7 @@ fn render_latest_log_search_controls<T: 'static>(
         .when(scan_pending, |el| {
             el.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child("Scanning readable logs…"),
             )
@@ -1910,12 +1910,12 @@ fn render_latest_log_search_controls<T: 'static>(
             }
             Some(LoggingSearchResultsView::Latest(Err(error)))
             | Some(LoggingSearchResultsView::Global(Err(error))) => div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(error)
                 .into_any_element(),
             None => div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(match search_scope {
                     LoggingSearchScope::Latest => {
@@ -2003,13 +2003,13 @@ fn render_log_search_results<T: 'static>(
                         .gap_1()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(status),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(results.path.display().to_string()),
                         ),
@@ -2106,7 +2106,7 @@ fn render_log_search_results<T: 'static>(
                 .when(results.matches.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child("No matches in the newest readable log scan."),
                     )
@@ -2149,7 +2149,7 @@ fn render_log_search_results<T: 'static>(
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if is_selected {
                                             colors::accent()
@@ -2168,7 +2168,7 @@ fn render_log_search_results<T: 'static>(
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                         .text_color(colors::text_secondary())
                                         .child(entry.line),
@@ -2238,7 +2238,7 @@ fn render_global_log_search_results<T: 'static>(
                         .gap_1()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(status_parts.join(" · ")),
                         ),
@@ -2365,7 +2365,7 @@ fn render_global_log_search_results<T: 'static>(
                 .when(results.matches.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child("No matches in the global readable log scan."),
                     )
@@ -2409,7 +2409,7 @@ fn render_global_log_search_results<T: 'static>(
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if is_selected {
                                             colors::accent()
@@ -2424,7 +2424,7 @@ fn render_global_log_search_results<T: 'static>(
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                         .text_color(colors::text_muted())
                                         .text_ellipsis()
@@ -2432,7 +2432,7 @@ fn render_global_log_search_results<T: 'static>(
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                         .text_color(colors::text_secondary())
                                         .child(entry.line),
@@ -2509,7 +2509,7 @@ fn render_scope_button<T: 'static, F: Fn(&mut Context<T>) + 'static>(
         })
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text)
                 .child(label.to_string()),

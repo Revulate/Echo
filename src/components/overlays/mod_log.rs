@@ -11,6 +11,7 @@ use crate::components::common::mod_buttons::{ModButtonStyle, render_mod_button};
 use crate::components::common::moderation_policy;
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
+use crate::theme::tokens::FontSize;
 use crate::utils::format_time_24h_sec;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -219,14 +220,14 @@ impl Render for ModLogViewer {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_lg()
+                                    .text_size(px(FontSize::XL))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .child("Mod Log"),
                             )
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .text_color(colors::text_secondary())
                                     .child(format!("{} actions", filtered.len())),
                             ),
@@ -314,7 +315,7 @@ impl Render for ModLogViewer {
                                 list.child(
                                     div()
                                         .py_4()
-                                        .text_sm()
+                                        .text_size(px(FontSize::MD))
                                         .text_color(colors::text_muted())
                                         .child(if actions.is_empty() {
                                             "No moderation actions yet"
@@ -345,7 +346,7 @@ impl Render for ModLogViewer {
                                     .py_1()
                                     .rounded_md()
                                     .bg(colors::bg_plate())
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .text_color(colors::text_secondary())
                                     .cursor_pointer()
                                     .hover(|s| s.bg(colors::hover_surface()))
@@ -363,7 +364,7 @@ impl Render for ModLogViewer {
                                     .py_1()
                                     .rounded_md()
                                     .bg(colors::accent())
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .text_color(colors::text_on_accent_contrast())
                                     .cursor_pointer()
                                     .hover(|s| s.bg(colors::accent_hover()))
@@ -407,7 +408,7 @@ fn render_filter_button(label: &'static str, is_active: bool, color: Hsla) -> St
         .bg(bg)
         .border_1()
         .border_color(border_color)
-        .text_sm()
+        .text_size(px(FontSize::MD))
         .text_color(color)
         .cursor_pointer()
         .hover(|s| s.bg(colors::hover_surface()))
@@ -491,7 +492,7 @@ fn render_mod_action(index: usize, action: &ModAction) -> impl IntoElement + use
                 .py_1()
                 .rounded_md()
                 .bg(color.opacity(0.2))
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::BOLD)
                 .text_color(color)
                 .child(icon),
@@ -515,14 +516,14 @@ fn render_mod_action(index: usize, action: &ModAction) -> impl IntoElement + use
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .text_color(colors::text_secondary())
                                 .child(label),
                         ),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_tertiary())
                         .child(details),
                 )
@@ -530,7 +531,7 @@ fn render_mod_action(index: usize, action: &ModAction) -> impl IntoElement + use
                     div()
                         .flex()
                         .gap_2()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(channel)
                         .child(timestamp_str),

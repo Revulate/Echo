@@ -17,7 +17,7 @@ use crate::components::settings::{
 use crate::components::ui::{ButtonExt, button_hover};
 use crate::state::TabState;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use echo_core::chatterino_import::layout_channel_key;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -222,20 +222,20 @@ impl EchoApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_primary())
                     .child("Found your Chatterino setup."),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_secondary())
                     .child("Bring over your tabs, highlights and more?"),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child(import::NOT_IMPORTED_NOTE),
             )
@@ -289,7 +289,7 @@ fn welcome_button(id: &'static str, label: &'static str, primary: bool) -> State
         .py(px(Spacing::XS))
         .rounded(Radii::sm())
         .cursor_pointer()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .font_weight(FontWeight::MEDIUM)
         .when(primary, |button| {
             button

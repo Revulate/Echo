@@ -4,7 +4,7 @@ use super::SettingsMetrics;
 use super::focus::keyboard_control;
 use crate::components::ui::PressToClick;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -263,7 +263,7 @@ pub fn slider<
             }))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::BOLD)
                     .text_color(colors::interactive_foreground())
                     .child("\u{2212}"),
@@ -386,7 +386,7 @@ pub fn slider<
             }))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::BOLD)
                     .text_color(colors::interactive_foreground())
                     .child("+"),

@@ -15,7 +15,7 @@ use crate::components::settings::widgets::{
 };
 use crate::components::ui::PressToClick;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::LazyLock;
@@ -197,7 +197,7 @@ fn render_nicknames_body<T: 'static>(
                 .child(
                     div()
                         .max_w(px(640.0))
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(
                             "Rename users locally. A Twitch user ID targets one account exactly; \
@@ -232,7 +232,7 @@ fn render_editor<T: 'static>(
         .gap_2()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .child(if editing {
@@ -340,7 +340,7 @@ fn render_rule_row<T: 'static>(
                     .child(
                         div()
                             .min_w_0()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .font_family(echo_chat_render::text_run_intern::mono_font_family())
                             .whitespace_normal()
                             .text_color(if rule.enabled {
@@ -391,7 +391,7 @@ fn render_chip(label: impl Into<SharedString>) -> impl IntoElement {
         .bg(colors::bg_surface())
         .border_1()
         .border_color(colors::border())
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::text_secondary())
         .child(label.into())
 }
@@ -433,7 +433,7 @@ fn render_flag_toggle<T: 'static, F: Fn(&mut NicknameEditorState) + 'static>(
                     update_editor(|editor| on_toggle(editor));
                     cx.notify();
                 }))
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_secondary())
                 .child(label),
         )

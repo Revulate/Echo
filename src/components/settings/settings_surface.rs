@@ -47,7 +47,7 @@ use crate::components::ui::input::{
 use crate::config;
 use crate::theme::{
     colors,
-    tokens::{Radii, RadiiPixels, Spacing},
+    tokens::{FontSize, Radii, RadiiPixels, Spacing},
 };
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -1934,7 +1934,7 @@ fn render_modified_overview<T: SettingsSurfaceHost>(cx: &mut Context<T>) -> AnyE
                             .child(
                                 div()
                                     .px(px(Spacing::XS_PLUS))
-                                    .py(px(1.0))
+                                    .py(px(Spacing::HAIRLINE))
                                     .rounded(Radii::sm())
                                     .bg(colors::bg_plate())
                                     .border_1()
@@ -1953,7 +1953,7 @@ fn render_modified_overview<T: SettingsSurfaceHost>(cx: &mut Context<T>) -> AnyE
                             .child(
                                 div()
                                     .px(px(Spacing::SM))
-                                    .py(px(2.0))
+                                    .py(px(Spacing::XXS))
                                     .rounded(Radii::sm())
                                     .bg(colors::bg_plate())
                                     .border_1()
@@ -2032,7 +2032,7 @@ fn render_popout_window_controls<T: SettingsSurfaceHost>(cx: &mut Context<T>) ->
                 .on_press_click(|_, window, _| window.minimize_window())
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_primary())
                         .child("—"),
                 ),
@@ -2085,7 +2085,7 @@ fn render_popout_window_controls<T: SettingsSurfaceHost>(cx: &mut Context<T>) ->
                     host.request_close(window, cx);
                     cx.stop_propagation();
                 }))
-                .child(div().text_sm().child("×")),
+                .child(div().text_size(px(FontSize::MD)).child("×")),
         )
 }
 

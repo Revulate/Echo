@@ -3,6 +3,7 @@
 //! user has seen as read.
 
 use super::*;
+use crate::theme::tokens::FontSize;
 
 fn is_automod_notification_event(event: &backend::TwitchEvent) -> bool {
     matches!(
@@ -120,7 +121,7 @@ fn accent_action_button(
         .on_activate(move |_event, _window, _cx| on_click())
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(accent)
                 .child(label),
@@ -409,7 +410,7 @@ impl EchoApp {
                     .gap_3()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(colors::text_primary())
                             .child(title),
@@ -419,7 +420,7 @@ impl EchoApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(div().max_w(px(120.0)).truncate().child(channel))
                             .when(!timestamp.is_empty(), |s| {
@@ -456,7 +457,7 @@ impl EchoApp {
                                     }))
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(colors::text_muted())
                                             .child(crate::icons::CLOSE_GLYPH),
@@ -467,7 +468,7 @@ impl EchoApp {
             .child(
                 div()
                     .pt_1()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_secondary())
                     .child(body),
             )
@@ -548,12 +549,12 @@ impl EchoApp {
                                     .py_0p5()
                                     .rounded(Radii::xs())
                                     .bg(colors::warning().opacity(0.16))
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::warning())
                                     .child(badge),
                             )
                             .children(flagged_spans.into_iter().map(|span| {
-                                let base = div().px_1().rounded(Radii::xs()).text_xs();
+                                let base = div().px_1().rounded(Radii::xs()).text_size(px(FontSize::SM));
                                 match highlight_style {
                                     backend::settings::AutomodMatchHighlightStyle::Outline => base
                                         .border_1()
@@ -593,13 +594,13 @@ impl EchoApp {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_muted())
                                     .child("Recent sender messages:"),
                             )
                             .children(recent_context.into_iter().map(|line| {
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_secondary())
                                     .truncate()
                                     .child(line)
@@ -736,7 +737,7 @@ impl EchoApp {
                 .justify_center()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_muted())
                         .child(empty_text),
                 )
@@ -777,7 +778,7 @@ impl EchoApp {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(description),
                     )
@@ -786,7 +787,7 @@ impl EchoApp {
                             div()
                                 .id("clear-activity-events")
                                 .flex_shrink_0()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .cursor_pointer()
                                 .hover(|style| style.text_color(colors::text_secondary()))

@@ -21,7 +21,7 @@ use crate::components::overlays::global_tooltip::clear_global_tooltip_if_source_
 use crate::components::overlays::image_ready::{ImageReadyConsumer, take_image_ready};
 use crate::components::ui::input::{Input, InputEvent, InputState, apply_standard_input_chrome};
 use crate::theme::colors;
-use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::Arc;
@@ -806,7 +806,7 @@ pub(super) fn render_provider_filter_bar<S: PickerShell>(
                         })
                         .cursor_pointer()
                         .hover(|s| s.bg(colors::bg_hover()))
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .font_weight(if active {
                             FontWeight::MEDIUM
                         } else {
@@ -826,7 +826,7 @@ pub(super) fn render_provider_filter_bar<S: PickerShell>(
         .child(
             div()
                 .flex_shrink_0()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(format!("{total_shown}")),
         )
@@ -861,7 +861,7 @@ pub(super) fn render_inspector_footer<S: PickerShell>(this: &S) -> impl IntoElem
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors::text_primary())
                     .child(emote.name.to_string()),
@@ -870,12 +870,12 @@ pub(super) fn render_inspector_footer<S: PickerShell>(this: &S) -> impl IntoElem
                 div()
                     .flex_shrink_0()
                     .px_1p5()
-                    .py(px(1.0))
+                    .py(px(Spacing::HAIRLINE))
                     .rounded(Radii::xs())
                     .bg(colors::bg_elevated())
                     .border_1()
                     .border_color(colors::border_subtle())
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_secondary())
                     .child(provider),
             )
@@ -884,7 +884,7 @@ pub(super) fn render_inspector_footer<S: PickerShell>(this: &S) -> impl IntoElem
         div()
             .flex_1()
             .min_w_0()
-            .text_xs()
+            .text_size(px(FontSize::SM))
             .text_color(colors::text_muted())
             .child("Hover an emote to inspect")
             .into_any_element()
@@ -907,7 +907,7 @@ pub(super) fn render_inspector_footer<S: PickerShell>(this: &S) -> impl IntoElem
         .child(
             div()
                 .flex_shrink_0()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child("Shift+Click keeps open"),
         )
@@ -1255,7 +1255,7 @@ pub(super) fn render_tab_bar<S: PickerShell>(this: &mut S, cx: &mut Context<S>) 
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .whitespace_nowrap()
                                 .text_color(if is_selected {
                                     colors::text_primary()
@@ -1309,7 +1309,7 @@ pub(super) fn render_search_field<S: PickerShell>(
         .child(search_icon())
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .text_color(colors::text_muted())
                 .child("Search emotes…"),
         )
@@ -1337,7 +1337,7 @@ pub(super) fn render_search_field<S: PickerShell>(
             .flex_1()
             .flex()
             .items_center()
-            .text_sm()
+            .text_size(px(FontSize::MD))
             .text_color(colors::text_primary())
             .child(
                 Input::new(search_input)
@@ -1385,7 +1385,7 @@ pub(super) fn render_clear_search_button<S: PickerShell>(
             }))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_secondary())
                     .child(crate::icons::CLOSE_GLYPH),
             ),

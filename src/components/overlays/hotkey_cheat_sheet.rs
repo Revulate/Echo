@@ -181,10 +181,10 @@ fn render_header(cx: &mut Context<HotkeyCheatSheet>) -> impl IntoElement + use<>
                 .flex()
                 .items_center()
                 .gap(px(Spacing::SM))
-                .child(div().text_base().child("⌨"))
+                .child(div().text_size(px(FontSize::LG)).child("⌨"))
                 .child(
                     div()
-                        .text_base()
+                        .text_size(px(FontSize::LG))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors::text_primary())
                         .child("Keyboard shortcuts"),
@@ -249,10 +249,10 @@ fn render_category(category: HotkeyCategory) -> impl IntoElement {
                 .items_center()
                 .gap(px(Spacing::SM))
                 .pt(px(Spacing::SM))
-                .child(div().text_sm().child(category.icon()))
+                .child(div().text_size(px(FontSize::MD)).child(category.icon()))
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors::text_secondary())
                         .child(category.label()),
@@ -316,7 +316,7 @@ fn render_binding_row(
                 .gap(px(Spacing::XXS))
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .text_color(colors::text_primary())
                         .text_ellipsis()
                         .overflow_hidden()
@@ -325,7 +325,7 @@ fn render_binding_row(
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .text_ellipsis()
                         .overflow_hidden()
@@ -348,7 +348,7 @@ fn render_key_badge(binding: &str, is_set: bool) -> impl IntoElement + use<> {
         } else {
             colors::bg_hover()
         })
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if is_set {
             colors::accent_text()
@@ -369,7 +369,7 @@ pub fn keyboard_hint(key: &str) -> impl IntoElement + use<> {
         .bg(colors::bg_elevated())
         .border_1()
         .border_color(colors::border())
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(colors::text_muted())
         .child(key.to_string())

@@ -14,7 +14,7 @@ use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Input, InputEvent, InputState};
 use crate::state::{AppState, SplitId};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::persist_window_bounds;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -736,7 +736,7 @@ impl Render for ChannelPopup {
                                     } else {
                                         colors::text_on_accent_contrast()
                                     })
-                                    .text_sm()
+                                    .text_size(px(FontSize::MD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Send")
                                     .on_activate(cx.listener(|this, _event, window, cx| {
@@ -758,7 +758,7 @@ impl Render for ChannelPopup {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .text_color(colors::text_muted())
                                         .truncate()
                                         .child(reason),
@@ -770,7 +770,7 @@ impl Render for ChannelPopup {
                                             .id("channel-popup-try-again")
                                             .flex_shrink_0()
                                             .px_1()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .text_color(colors::text_muted())
                                             .cursor_pointer()
                                             .hover(|button| {

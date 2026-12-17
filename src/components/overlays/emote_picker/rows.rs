@@ -153,7 +153,7 @@ pub(super) fn render_grid<S: PickerShell>(this: &mut S, cx: &mut Context<S>) -> 
             .child(glyph)
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_muted())
                     .child("Loading emotes…"),
             )
@@ -363,7 +363,7 @@ impl<S: PickerShell> RowContext<S> {
                             .text_color(icon_color)
                             .into_any_element(),
                         None => div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .text_color(icon_color)
                             .child(header.icon.clone())
                             .into_any_element(),
@@ -371,14 +371,14 @@ impl<S: PickerShell> RowContext<S> {
                     .child(
                         div()
                             .flex_1()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors::text_primary())
                             .child(header.name.clone()),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(header.count_str.clone()),
                     );
@@ -396,7 +396,7 @@ impl<S: PickerShell> RowContext<S> {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(format!("Showing {} of {}", shown, total)),
                     )
@@ -414,7 +414,7 @@ impl<S: PickerShell> RowContext<S> {
                             .bg(colors::bg_surface())
                             .hover(|s| s.bg(colors::bg_hover()))
                             .cursor_pointer()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors::text_primary())
                             .on_picker_activate(move |_, window, _| {
@@ -511,7 +511,7 @@ impl<S: PickerShell> RowContext<S> {
                 .items_center()
                 .justify_center()
                 .px_1()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .child(
                     div()

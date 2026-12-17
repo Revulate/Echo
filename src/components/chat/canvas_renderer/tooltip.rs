@@ -13,6 +13,7 @@ use super::layout::{
 };
 use crate::backend::irc::get_user_color;
 use crate::theme::colors;
+use crate::theme::tokens::{FontSize, Radii, Spacing};
 
 /// Panel padding, the emote-name row, and the two gaps around it. Keep this
 /// conservative because GPUI resolves `text_xs` line height above its font size.
@@ -370,7 +371,7 @@ fn tooltip_preview_header(
 ) -> Div {
     tooltip_panel_col(max_w)
         .items_center()
-        .gap(px(4.0))
+        .gap(px(Spacing::XS))
         .child(
             div()
                 .w(px(preview_w))
@@ -378,8 +379,8 @@ fn tooltip_preview_header(
                 .flex()
                 .items_center()
                 .justify_center()
-                .pt(px(2.0))
-                .pb(px(1.0))
+                .pt(px(Spacing::XXS))
+                .pb(px(Spacing::HAIRLINE))
                 .child(tooltip_image_with_cached_placeholder(
                     image_id,
                     url,
@@ -389,7 +390,7 @@ fn tooltip_preview_header(
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(px(FontSize::BASE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .text_center()
@@ -404,20 +405,25 @@ fn render_layered_emote_tooltip(emotes: &[LayeredTooltipEmote]) -> AnyElement {
         return render_emote_tooltip(&single.name, &single.url, single.meta.as_deref());
     }
 
-    let mut container = tooltip_panel_col(px(360.0)).gap(px(6.0));
+    let mut container = tooltip_panel_col(px(360.0)).gap(px(Spacing::XS_PLUS));
 
     let visible = visible_layered_tooltip_emotes(emotes);
     for emote in visible {
         let detail = emote.meta.as_ref().map(|meta| meta.source_label.clone());
 
-        let mut text_col = div().min_w_0().flex().flex_col().gap(px(1.0)).child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors::text_primary())
-                .max_w(px(240.0))
-                .child(emote.name.clone()),
-        );
+        let mut text_col = div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(Spacing::HAIRLINE))
+            .child(
+                div()
+                    .text_size(px(FontSize::MD))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors::text_primary())
+                    .max_w(px(240.0))
+                    .child(emote.name.clone()),
+            );
         if let Some(detail) = detail {
             text_col = text_col.child(render_meta_line_left(&detail));
         }
@@ -496,8 +502,8 @@ fn render_emote_tooltip_meta(meta: &EmoteTooltipMeta) -> AnyElement {
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(1.0))
-        .pt(px(2.0))
+        .gap(px(Spacing::HAIRLINE))
+        .pt(px(Spacing::XXS))
         .child(render_meta_line_center(&meta.source_label, 280.0));
     if let Some(creator) = meta.creator_name.as_ref() {
         col = col.child(render_meta_line_center(&format!("By: {}", creator), 280.0));
@@ -555,7 +561,7 @@ fn tooltip_image_with_cached_placeholder(
         let placeholder = || {
             div()
                 .size_full()
-                .rounded(px(4.0))
+                .rounded(px(Radii::SM))
                 .bg(colors::bg_elevated())
                 .into_any_element()
         };
@@ -596,7 +602,7 @@ fn tooltip_image_with_cached_placeholder(
         }
         return div()
             .size_full()
-            .rounded(px(4.0))
+            .rounded(px(Radii::SM))
             .bg(colors::bg_elevated())
             .into_any_element();
     }
@@ -687,7 +693,7 @@ fn estimated_emote_meta_line_count(meta: &EmoteTooltipMeta) -> usize {
 
 fn render_meta_line_left(text: &str) -> AnyElement {
     div()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::text_primary().opacity(0.84))
         .max_w(px(280.0))
         .child(SharedString::from(text))
@@ -696,7 +702,7 @@ fn render_meta_line_left(text: &str) -> AnyElement {
 
 fn render_meta_line_center(text: &str, max_w: f32) -> AnyElement {
     div()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::text_primary().opacity(0.86))
         .max_w(px(max_w))
         .text_center()
@@ -710,10 +716,10 @@ fn tooltip_shell(max_w: Pixels) -> Div {
         .bg(colors::bg_void().opacity(0.84))
         .border_1()
         .border_color(colors::text_primary().opacity(0.16))
-        .rounded(px(4.0))
+        .rounded(px(Radii::SM))
         .shadow_lg()
-        .px(px(8.0))
-        .py(px(6.0))
+        .px(px(Spacing::SM))
+        .py(px(Spacing::XS_PLUS))
 }
 
 fn tooltip_panel_col(max_w: Pixels) -> Div {
@@ -730,7 +736,7 @@ fn render_username_tooltip(display_name: &str, login: &str, color: Option<Hsla>)
                 .gap_1()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_color)
                         .max_w(px(220.0))
@@ -738,7 +744,7 @@ fn render_username_tooltip(display_name: &str, login: &str, color: Option<Hsla>)
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_secondary())
                         .max_w(px(220.0))
                         .child(format!("@{}", login)),
@@ -779,7 +785,7 @@ fn render_url_tooltip(url: &str, display_text: Option<&str>) -> AnyElement {
     {
         panel = panel.child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .max_w(px(400.0))
@@ -797,7 +803,7 @@ fn render_url_tooltip(url: &str, display_text: Option<&str>) -> AnyElement {
                 div()
                     .w(px(320.0))
                     .max_h(px(180.0))
-                    .rounded(px(4.0))
+                    .rounded(px(Radii::SM))
                     .overflow_hidden()
                     .flex()
                     .items_center()
@@ -821,7 +827,7 @@ fn render_url_tooltip(url: &str, display_text: Option<&str>) -> AnyElement {
         });
         panel = panel.child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .max_w(px(400.0))
@@ -860,7 +866,7 @@ fn render_url_tooltip(url: &str, display_text: Option<&str>) -> AnyElement {
     panel
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::link())
                 .max_w(px(400.0))
                 .child(SharedString::from(url)),
@@ -874,7 +880,7 @@ fn render_emoji_tooltip(emoji: &str) -> AnyElement {
         .items_center()
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .child(SharedString::from(emoji)),
@@ -895,13 +901,13 @@ fn render_reply_tooltip(parent_display_name: &str, parent_preview: Option<&str>)
             .gap_1()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_muted())
                     .child("Replying to"),
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(parent_color)
                     .child(format!("@{}", parent_display_name)),
@@ -911,7 +917,7 @@ fn render_reply_tooltip(parent_display_name: &str, parent_preview: Option<&str>)
     if let Some(preview) = parent_preview {
         tooltip = tooltip.child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_secondary())
                 .max_w(px(280.0))
                 .child(SharedString::from(preview)),
@@ -921,7 +927,7 @@ fn render_reply_tooltip(parent_display_name: &str, parent_preview: Option<&str>)
     tooltip
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(colors::text_muted())
                 .mt_1()
                 .child("Click to jump • Right-click for thread"),

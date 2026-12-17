@@ -16,6 +16,7 @@ use crate::components::settings::widgets::{
 };
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
+use crate::theme::tokens::FontSize;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::cell::RefCell;
@@ -212,7 +213,7 @@ fn quiet_line(text: impl Into<SharedString>) -> Div {
     div()
         .w_full()
         .min_w_0()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .text_color(colors::text_muted())
         .child(text.into())
 }
@@ -325,7 +326,7 @@ fn render_status(state: &ImportPanelState) -> Option<Stateful<Div>> {
             .aria_label(SharedString::from(status.message.clone()))
             .w_full()
             .min_w_0()
-            .text_xs()
+            .text_size(px(FontSize::SM))
             .text_color(if status.is_error {
                 colors::signal_red()
             } else {
@@ -434,7 +435,7 @@ fn render_preview<T: 'static>(
                                 "chatterino-import-skipped-{index}"
                             )))
                             .role(Role::ListItem)
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
                             .child(line)
                     },
@@ -442,7 +443,7 @@ fn render_preview<T: 'static>(
                 .when(hidden > 0, |list| {
                     list.child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(format!("…and {hidden} more")),
                     )

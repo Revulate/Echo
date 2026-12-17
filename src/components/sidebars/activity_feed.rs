@@ -266,7 +266,7 @@ pub fn render_combined_activity_content<
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(if unread_count > 0 {
                                 format!("{unread_count} unread")
@@ -300,7 +300,7 @@ pub fn render_combined_activity_content<
                                         }))
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(px(FontSize::SM))
                                                 .text_color(colors::text_secondary())
                                                 .child("Mark all read"),
                                         ),
@@ -326,7 +326,7 @@ pub fn render_combined_activity_content<
                                         }))
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(px(FontSize::SM))
                                                 .text_color(colors::text_secondary())
                                                 .child("Clear all"),
                                         ),
@@ -595,7 +595,7 @@ impl FeedRow {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(if unread {
                                                 title_color
@@ -607,7 +607,7 @@ impl FeedRow {
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_xs()
+                                            .text_size(px(FontSize::SM))
                                             .text_color(colors::text_muted())
                                             .child(context),
                                     )
@@ -628,7 +628,7 @@ impl FeedRow {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .text_color(colors::text_muted())
                                     .child(timestamp),
                             ),
@@ -637,7 +637,7 @@ impl FeedRow {
                         div()
                             .w_full()
                             .truncate()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(if unread {
                                 colors::text_primary()
                             } else {

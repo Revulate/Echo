@@ -632,7 +632,7 @@ fn render_stream_header_tooltip(
     panel = panel
         .child(
             div()
-                .text_sm()
+                .text_size(px(FontSize::MD))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .text_center()
@@ -641,7 +641,7 @@ fn render_stream_header_tooltip(
         )
         .child(
             div()
-                .text_xs()
+                .text_size(px(FontSize::SM))
                 .text_color(if live {
                     colors::signal_red()
                 } else {
@@ -663,7 +663,7 @@ fn render_stream_header_tooltip(
         {
             panel = panel.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_secondary())
                     .text_center()
                     .child(game.to_string()),
@@ -697,7 +697,7 @@ fn render_stream_header_tooltip(
             };
             panel = panel.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_primary().opacity(0.88))
                     .text_center()
                     .child(status),

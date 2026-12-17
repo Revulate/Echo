@@ -17,7 +17,7 @@ use crate::components::ui::input::{
     Escape, Input, InputEvent, InputState, normalize_single_line_text,
 };
 use crate::theme::colors;
-use crate::theme::tokens::Spacing;
+use crate::theme::tokens::{FontSize, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::cell::RefCell;
@@ -534,7 +534,7 @@ fn render_custom_command_list<T: 'static>(
         .when(commands.is_empty(), |el| {
             el.child(
                 div()
-                    .text_sm()
+                    .text_size(px(FontSize::MD))
                     .text_color(colors::text_secondary())
                     .child("No custom commands configured."),
             )
@@ -604,7 +604,7 @@ fn render_command_row<T: 'static>(
                 .gap(px(Spacing::SM))
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FontSize::MD))
                         .flex_shrink_0()
                         .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .text_color(if command.enabled {
@@ -617,7 +617,7 @@ fn render_command_row<T: 'static>(
                 .child(
                     div()
                         .min_w_0()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_secondary())
                         .overflow_hidden()
                         .text_ellipsis()
@@ -757,7 +757,7 @@ fn render_import_export<T: 'static>(
         .when_some(editor.import_export_status, |body, status| {
             body.child(
                 div()
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_secondary())
                     .child(status),
             )

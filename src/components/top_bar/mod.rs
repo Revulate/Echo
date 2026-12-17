@@ -1023,7 +1023,7 @@ fn render_window_controls() -> impl IntoElement + use<> {
                 .on_press_click(|_, window, _| window.minimize_window())
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_primary())
                         .child("—"),
                 ),
@@ -1266,7 +1266,7 @@ pub fn render_account_dropdown(
                 .child(
                     dropdown_header_style().child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(colors::text_primary())
                             .child("Accounts"),
@@ -1335,14 +1335,14 @@ fn render_account_status_banner(
                     .gap_1()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(FontSize::MD))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors::text_primary())
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(detail),
                     ),

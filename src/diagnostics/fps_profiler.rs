@@ -38,6 +38,7 @@
 //! - `ECHO_JANK_THRESHOLD=20` - Set jank threshold in ms (default: 16.67)
 
 use crate::backend::lock_utils::RwLockExt;
+use crate::theme::tokens::FontSize;
 use std::collections::VecDeque;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1315,26 +1316,36 @@ pub fn render_fps_overlay() -> impl IntoElement {
                         .gap_2()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(fps_color)
                                 .child(format!("{:.0} FPS", stats.fps)),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(rgba(0xAAAAAAFF))
                                 .child(format!("{:.1}ms", stats.avg_ms)),
                         ),
                 )
-                .child(div().text_xs().text_color(rgba(0x888888FF)).child(format!(
-                    "p95: {:.1}ms | jank: {:.0}%",
-                    stats.p95_ms, stats.jank_percent
-                )))
-                .child(div().text_xs().text_color(rgba(0x888888FF)).child(format!(
-                    "allocs: {} / {} bytes",
-                    stats.allocation_stats.alloc_count, stats.allocation_stats.alloc_bytes
-                ))),
+                .child(
+                    div()
+                        .text_size(px(FontSize::SM))
+                        .text_color(rgba(0x888888FF))
+                        .child(format!(
+                            "p95: {:.1}ms | jank: {:.0}%",
+                            stats.p95_ms, stats.jank_percent
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(FontSize::SM))
+                        .text_color(rgba(0x888888FF))
+                        .child(format!(
+                            "allocs: {} / {} bytes",
+                            stats.allocation_stats.alloc_count, stats.allocation_stats.alloc_bytes
+                        )),
+                ),
         )
 }
 

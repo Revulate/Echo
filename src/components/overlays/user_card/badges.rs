@@ -6,7 +6,7 @@ use crate::backend::cosmetics_core::SevenTvBadge;
 use crate::cache::loader as image_cache;
 use crate::components::overlays::text_tooltip_on_hover;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use echo_core::badge_key::badge_display_name;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -43,7 +43,7 @@ pub(super) fn render_badge(badge_key: &str, channel: &str) -> impl IntoElement +
             .flex()
             .items_center()
             .justify_center()
-            .text_xs()
+            .text_size(px(FontSize::SM))
             .on_hover(text_tooltip_on_hover(
                 source_id.clone(),
                 tooltip_text.clone(),

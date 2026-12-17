@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-Ratchet: literal colors, spacing, radii and text sizes in src/components may
-only decrease against scripts/ui-literals-baseline.txt.
+Ratchet: literal colors, spacing, radii and text sizes in src/components, and
+GPUI's rem-based text helpers anywhere in src, may only decrease against
+scripts/ui-literals-baseline.txt.
 #>
 [CmdletBinding()]
 param(
@@ -11,13 +12,16 @@ param(
 
 # Ratchet for literal colors, spacing, radii, and text sizes in src/components.
 # UI code should use theme::colors and theme::tokens; each category's count may
-# only go down. After removing literals, rerun with -UpdateBaseline to lock the
+# only go down. `text_helper` counts GPUI's `.text_xs()` family across all of
+# src: those resolve against a 16px rem (12/14/16/18/20px), not the FontSize
+# scale, so text sizes are written `.text_size(px(FontSize::..))`. After removing literals, rerun with -UpdateBaseline to lock the
 # lower count in.
 
 $ErrorActionPreference = "Stop"
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $componentsRoot = Join-Path $repositoryRoot "src/components"
+$sourceRoot = Join-Path $repositoryRoot "src"
 $baselinePath = Join-Path $PSScriptRoot "ui-literals-baseline.txt"
 
 $categories = [ordered]@{
@@ -26,11 +30,22 @@ $categories = [ordered]@{
     radius    = '\.rounded(_[a-z]+)?\(\s*px\(\s*[0-9]'
     text_size = '\.text_size\(\s*px\(\s*[0-9]'
 }
+$sourceWideCategories = [ordered]@{
+    text_helper = '\.text_(xs|sm|base|lg|xl|2xl|3xl)\(\)'
+}
 
 function Measure-Literals([string]$source) {
     $counts = [ordered]@{}
     foreach ($name in $categories.Keys) {
         $counts[$name] = [regex]::Matches($source, $categories[$name]).Count
+    }
+    $counts
+}
+
+function Measure-SourceWide([string]$source) {
+    $counts = [ordered]@{}
+    foreach ($name in $sourceWideCategories.Keys) {
+        $counts[$name] = [regex]::Matches($source, $sourceWideCategories[$name]).Count
     }
     $counts
 }
@@ -47,7 +62,7 @@ function Read-Baseline([string]$path) {
 
 function Compare-Counts($current, $baseline) {
     $regressions = @()
-    foreach ($name in $categories.Keys) {
+    foreach ($name in $current.Keys) {
         if (-not $baseline.ContainsKey($name)) {
             $regressions += "$name (missing from baseline)"
         } elseif ($current[$name] -gt $baseline[$name]) {
@@ -88,6 +103,15 @@ div().bg(colors::backdrop()).text_color(colors::white_alpha(0.5)).border_color(t
     if ($regressions.Count -ne 2) {
         throw "Self-test: expected an increased and a missing category, got: $($regressions -join ', ')"
     }
+    $helperFixture = 'div().text_xs().child(div().text_sm()).child(div().text_base().text_2xl())'
+    $helperCounts = Measure-SourceWide $helperFixture
+    if ($helperCounts['text_helper'] -ne 4) {
+        throw "Self-test: text_helper matched $($helperCounts['text_helper']) helper call(s), expected 4."
+    }
+    $helperCounts = Measure-SourceWide $tokenFixture
+    if ($helperCounts['text_helper'] -ne 0) {
+        throw "Self-test: text_helper flagged a token text size."
+    }
 }
 
 $totals = [ordered]@{}
@@ -97,11 +121,17 @@ Get-ChildItem -LiteralPath $componentsRoot -Recurse -File -Filter "*.rs" | ForEa
     foreach ($name in $categories.Keys) { $totals[$name] += $counts[$name] }
 }
 
-$summary = ($categories.Keys | ForEach-Object { "$_=$($totals[$_])" }) -join ", "
+foreach ($name in $sourceWideCategories.Keys) { $totals[$name] = 0 }
+Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Filter "*.rs" | ForEach-Object {
+    $counts = Measure-SourceWide ([IO.File]::ReadAllText($_.FullName))
+    foreach ($name in $sourceWideCategories.Keys) { $totals[$name] += $counts[$name] }
+}
+
+$summary = ($totals.Keys | ForEach-Object { "$_=$($totals[$_])" }) -join ", "
 
 if ($UpdateBaseline) {
     $lines = @("# Literal UI styling counts in src/components; see scripts/check-ui-literals.ps1.")
-    $lines += $categories.Keys | ForEach-Object { "$_=$($totals[$_])" }
+    $lines += $totals.Keys | ForEach-Object { "$_=$($totals[$_])" }
     Set-Content -LiteralPath $baselinePath -Value $lines -Encoding utf8NoBOM
     Write-Host "Baseline updated: $summary"
     return
@@ -116,7 +146,7 @@ if ($regressions.Count -gt 0) {
     throw "Literal UI styling increased in src/components (use theme::colors / theme::tokens): $($regressions -join ', ')"
 }
 
-$lowered = @($categories.Keys | Where-Object { $totals[$_] -lt $baseline[$_] })
+$lowered = @($totals.Keys | Where-Object { $totals[$_] -lt $baseline[$_] })
 if ($lowered.Count -gt 0) {
     Write-Host "Counts dropped for $($lowered -join ', '); rerun with -UpdateBaseline to lock them in."
 }

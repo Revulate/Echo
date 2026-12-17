@@ -10,7 +10,7 @@ use crate::components::ui::{Button, ButtonExt, ButtonSize, ButtonVariant};
 use crate::managers::input_manager::{ChannelSuggestion, ChooserLiveRows, PlaceholderInput};
 use crate::state::{SplitId, SplitNode};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::collections::HashSet;
@@ -340,7 +340,7 @@ fn chooser_group_header(label: &'static str) -> Div {
         .flex_shrink_0()
         .px_3()
         .pt_1()
-        .text_xs()
+        .text_size(px(FontSize::SM))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(colors::text_muted())
         .child(label)
@@ -572,7 +572,7 @@ pub fn render_placeholder_pane(
                         .gap_3()
                         .child(
                             div()
-                                .text_base()
+                                .text_size(px(FontSize::LG))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .child("Choose a channel for this split"),
@@ -605,7 +605,7 @@ pub fn render_placeholder_pane(
                         .children(helper.map(|(text, color)| {
                             div()
                                 .mt(px(-Spacing::XS_PLUS))
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_color(color)
                                 .child(text)
                         }))
@@ -642,7 +642,7 @@ pub fn render_placeholder_pane(
                                 .child(
                                     div()
                                         .px_3()
-                                        .text_xs()
+                                        .text_size(px(FontSize::SM))
                                         .text_color(colors::text_muted())
                                         .child(notice),
                                 )
@@ -820,7 +820,7 @@ fn render_chooser_suggestions(
                     .children(list.more_hint.clone().map(|more| {
                         div()
                             .px_3()
-                            .text_xs()
+                            .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(more)
                     })),
@@ -853,7 +853,7 @@ fn render_recent_suggestion(
         .px_3()
         .py_1()
         .rounded(Radii::md())
-        .text_sm()
+        .text_size(px(FontSize::MD))
         .text_color(colors::text_secondary())
         .cursor_pointer()
         .when(is_selected, |row| {
@@ -952,7 +952,7 @@ fn render_live_suggestion(
                         .flex_col()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .truncate()
                                 .text_color(if is_selected {
                                     colors::text_primary()
@@ -964,7 +964,7 @@ fn render_live_suggestion(
                         .when(!stream.category.trim().is_empty(), |text| {
                             text.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FontSize::SM))
                                     .truncate()
                                     .text_color(colors::text_muted())
                                     .child(stream.category.trim().to_string()),
@@ -974,7 +974,7 @@ fn render_live_suggestion(
                 .children(viewers.map(|viewers| {
                     div()
                         .flex_shrink_0()
-                        .text_xs()
+                        .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(viewers)
                 })),
@@ -996,7 +996,7 @@ fn render_live_suggestion(
                     .border_1()
                     .border_color(colors::border())
                     .rounded(Radii::md())
-                    .text_xs()
+                    .text_size(px(FontSize::SM))
                     .text_color(colors::text_secondary())
                     .cursor_pointer()
                     .hover(|button| button.bg(colors::bg_hover()))
@@ -1142,21 +1142,21 @@ pub fn render_watching_pane(
                         .gap_2()
                         .child(
                             div()
-                                .text_base()
+                                .text_size(px(FontSize::LG))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .child(heading),
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FontSize::MD))
                                 .text_center()
                                 .text_color(colors::text_secondary())
                                 .child(detail),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_center()
                                 .text_color(colors::text_muted())
                                 .child(
@@ -1165,7 +1165,7 @@ pub fn render_watching_pane(
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_center()
                                 .text_color(colors::text_muted())
                                 .child(
@@ -1175,7 +1175,7 @@ pub fn render_watching_pane(
                         .children(integration_error.map(|error| {
                             div()
                                 .mt_2()
-                                .text_xs()
+                                .text_size(px(FontSize::SM))
                                 .text_center()
                                 .text_color(colors::warning())
                                 .child(format!("Extension setup: {error}"))
