@@ -21,7 +21,7 @@ use crate::components::overlays::global_tooltip::clear_global_tooltip_if_source_
 use crate::components::overlays::image_ready::{ImageReadyConsumer, take_image_ready};
 use crate::components::ui::input::{Input, InputEvent, InputState, apply_standard_input_chrome};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::Arc;
@@ -1243,14 +1243,15 @@ pub(super) fn render_tab_bar<S: PickerShell>(this: &mut S, cx: &mut Context<S>) 
                         .items_center()
                         .gap_1()
                         .child(
-                            div()
-                                .text_sm()
+                            svg()
+                                .path(tab.icon())
+                                .size(px(FontSize::MD))
+                                .flex_none()
                                 .text_color(if is_selected {
                                     colors::accent_text()
                                 } else {
                                     colors::text_muted()
-                                })
-                                .child(tab.icon()),
+                                }),
                         )
                         .child(
                             div()
@@ -1266,6 +1267,14 @@ pub(super) fn render_tab_bar<S: PickerShell>(this: &mut S, cx: &mut Context<S>) 
                         )
                 })),
         )
+}
+
+fn search_icon() -> Svg {
+    svg()
+        .path("icons/search.svg")
+        .size(px(FontSize::MD))
+        .flex_none()
+        .text_color(colors::text_muted())
 }
 
 /// Search-row element ids of one picker surface.
@@ -1297,7 +1306,7 @@ pub(super) fn render_search_field<S: PickerShell>(
                 .px_1(),
             false,
         )
-        .child(div().text_sm().text_color(colors::text_muted()).child("⌕"))
+        .child(search_icon())
         .child(
             div()
                 .text_sm()
@@ -1322,7 +1331,7 @@ pub(super) fn render_search_field<S: PickerShell>(
             }),
         is_focused,
     )
-    .child(div().text_sm().text_color(colors::text_muted()).child("⌕"))
+    .child(search_icon())
     .child(
         div()
             .flex_1()

@@ -92,6 +92,10 @@ mod backend {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum EmojiStyle {
             Twemoji,
+            #[allow(dead_code)]
+            Noto,
+            #[allow(dead_code)]
+            Native,
         }
 
         pub fn get_emoji_style() -> EmojiStyle {

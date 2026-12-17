@@ -19,7 +19,7 @@ use crate::components::overlays::global_tooltip::{
 };
 use crate::components::ui::{ButtonExt, PressToClick};
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::ops::Range;
@@ -51,15 +51,6 @@ pub(super) enum HoverRepaint {
     RefreshWindow,
 }
 
-/// Styling of the name placeholder drawn while a cell's image is not ready.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlaceholderStyle {
-    /// Clip the name to the image box.
-    Clipped,
-    /// Pad the name horizontally.
-    Padded,
-}
-
 /// Grid presentation that differs between the picker surfaces.
 pub(super) struct GridStyle {
     pub(super) ids: GridElementIds,
@@ -68,7 +59,6 @@ pub(super) struct GridStyle {
     pub(super) highlight_special_headers: bool,
     /// Show an icon above the empty-state message.
     pub(super) empty_state_icon: bool,
-    pub(super) placeholder: PlaceholderStyle,
     pub(super) hover_repaint: HoverRepaint,
     /// Publish a viewport range even when it holds no emote cell (such as
     /// `uniform_list`'s single-row measuring pass).
@@ -136,10 +126,10 @@ pub(super) fn render_grid<S: PickerShell>(this: &mut S, cx: &mut Context<S>) -> 
     let host = this.grid().host;
 
     if this.grid().core.get_loading_state() == LoadingState::Loading {
-        let glyph = div()
-            .text_2xl()
-            .text_color(colors::accent_text())
-            .child("⏳");
+        let glyph = svg()
+            .path("icons/clock.svg")
+            .size(px(Sizes::ICON_LG))
+            .text_color(colors::accent_text());
         let glyph: AnyElement = if cx.reduce_motion() {
             glyph.into_any_element()
         } else {
@@ -178,7 +168,12 @@ pub(super) fn render_grid<S: PickerShell>(this: &mut S, cx: &mut Context<S>) -> 
                 .flex_col()
                 .items_center()
                 .gap_2()
-                .child(div().text_xl().text_color(colors::text_muted()).child("😶"))
+                .child(
+                    svg()
+                        .path("icons/smile.svg")
+                        .size(px(FontSize::XXL))
+                        .text_color(colors::text_muted()),
+                )
                 .child(message.text_center().child(empty_message(this)))
                 .into_any_element()
         } else {
@@ -323,6 +318,13 @@ impl<S: PickerShell> RowContext<S> {
                 let collapse_id = header.id.clone();
                 let collapsed = header.is_collapsed;
                 let highlight = self.host.style.highlight_special_headers && header.is_special;
+                let icon_color = if let Some(ref p) = header.provider {
+                    provider_color(Some(*p))
+                } else if highlight || !self.host.style.highlight_special_headers {
+                    colors::accent_text()
+                } else {
+                    colors::text_secondary()
+                };
                 let control = div()
                     .id((ids.header, row_idx))
                     .role(Role::Button)
@@ -356,23 +358,29 @@ impl<S: PickerShell> RowContext<S> {
                         window.refresh();
                     })
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(colors::text_muted())
-                            .child(if header.is_collapsed { "▶" } else { "▼" }),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(if let Some(ref p) = header.provider {
-                                provider_color(Some(*p))
-                            } else if highlight || !self.host.style.highlight_special_headers {
-                                colors::accent()
+                        svg()
+                            .path(if header.is_collapsed {
+                                "icons/chevron-right.svg"
                             } else {
-                                colors::text_secondary()
+                                "icons/chevron-down.svg"
                             })
-                            .child(header.icon.clone()),
+                            .size(px(FontSize::SM))
+                            .flex_none()
+                            .text_color(colors::text_muted()),
                     )
+                    .child(match header.icon_path() {
+                        Some(path) => svg()
+                            .path(SharedString::from(path.to_string()))
+                            .size(px(FontSize::MD))
+                            .flex_none()
+                            .text_color(icon_color)
+                            .into_any_element(),
+                        None => div()
+                            .text_sm()
+                            .text_color(icon_color)
+                            .child(header.icon.clone())
+                            .into_any_element(),
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -515,13 +523,17 @@ impl<S: PickerShell> RowContext<S> {
                 .flex()
                 .items_center()
                 .justify_center()
-                .map(|s| match style.placeholder {
-                    PlaceholderStyle::Clipped => s.overflow_hidden(),
-                    PlaceholderStyle::Padded => s.px_1(),
-                })
+                .px_1()
                 .text_xs()
                 .text_color(colors::text_muted())
-                .child(emote.name.to_string())
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(emote.name.to_string()),
+                )
                 .into_any_element()
         };
         let rendered = |element: AnyElement| {
@@ -731,13 +743,13 @@ impl<S: PickerShell> RowContext<S> {
             .child(content)
             .when(is_favorite, |s| {
                 s.child(
-                    div()
+                    svg()
+                        .path("icons/heart.svg")
                         .absolute()
                         .top(px(1.0))
                         .right(px(1.0))
-                        .text_xs()
-                        .text_color(colors::warning())
-                        .child("♥"),
+                        .size(px(FontSize::XS))
+                        .text_color(colors::warning()),
                 )
             })
             .into_any_element()

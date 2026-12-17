@@ -16,7 +16,7 @@ use crate::cache::loader as image_cache;
 use crate::components::overlays::traits::{Openable, OverlayPointerIsolation};
 use crate::state::SplitId;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::collections::VecDeque;
@@ -32,7 +32,7 @@ use super::grid::{
     PickerShell, PrefetchReport, ROW_WIDTH_OVERHEAD, SEARCH_DEBOUNCE_MS, SearchStyle, TabBarStyle,
 };
 use super::prefetch::PICKER_INITIAL_PREFETCH_ROWS;
-use super::rows::{self, GridElementIds, GridStyle, HoverRepaint, PlaceholderStyle};
+use super::rows::{self, GridElementIds, GridStyle, HoverRepaint};
 use super::shared::{PickerButtonExt, PickerFocusOrder, VirtualRow, render_load_more_warning};
 use super::signals::INLINE_SIGNALS;
 use crate::components::overlays::global_tooltip::clear_global_tooltip_if_source_prefix;
@@ -43,6 +43,23 @@ pub const EMOTE_PICKER_MAX_WIDTH: f32 = 620.0;
 pub const EMOTE_PICKER_HEIGHT: f32 = 480.0;
 /// Minimum picker width in pixels for very small windows.
 const PICKER_MIN_WIDTH: f32 = 360.0;
+/// Widest gap between the composer's left edge and the right-aligned picker
+/// that the picker closes by taking the composer's width, so a picker just
+/// narrower than its split leaves no strip of that chat beside it.
+const PICKER_EDGE_SNAP: f32 = 48.0;
+
+fn picker_width_for_composer(width: f32, composer_width: Option<f32>, available_width: f32) -> f32 {
+    match composer_width {
+        Some(composer)
+            if composer > width
+                && composer - width <= PICKER_EDGE_SNAP
+                && composer <= available_width =>
+        {
+            composer
+        }
+        _ => width,
+    }
+}
 /// Single source key for global emote-picker cell tooltips.
 const EMOTE_PICKER_TOOLTIP_SOURCE: &str = "emote-picker-cell";
 
@@ -89,7 +106,6 @@ static INLINE_HOST: PickerHost = PickerHost {
         },
         highlight_special_headers: true,
         empty_state_icon: true,
-        placeholder: PlaceholderStyle::Clipped,
         hover_repaint: HoverRepaint::NotifyPicker,
         track_ranges_without_emotes: true,
         record_stability: false,
@@ -383,7 +399,12 @@ impl EmotePicker {
         let viewport_width: f32 = viewport_size.width.into();
         let available_width = (viewport_width - 16.0).max(0.0);
         let min_width = PICKER_MIN_WIDTH.min(available_width);
-        let next_picker_width = available_width.min(EMOTE_PICKER_MAX_WIDTH).max(min_width);
+        let next_picker_width = picker_width_for_composer(
+            available_width.min(EMOTE_PICKER_MAX_WIDTH).max(min_width),
+            self.composer_bounds
+                .map(|composer| composer.size.width.as_f32()),
+            available_width,
+        );
         let next_row_width = (next_picker_width - ROW_WIDTH_OVERHEAD).max(MIN_ROW_WIDTH);
 
         if (next_picker_width - self.picker_width).abs() >= 1.0 {
@@ -976,10 +997,10 @@ impl EmotePicker {
                         this.request_popout(cx);
                     }))
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(colors::text_secondary())
-                            .child("↗"),
+                        svg()
+                            .path("icons/external-link.svg")
+                            .size(px(FontSize::MD))
+                            .text_color(colors::text_secondary()),
                     ),
             )
             .child(
@@ -1010,5 +1031,20 @@ impl EmotePicker {
                             .child(crate::icons::CLOSE_GLYPH),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn picker_covers_a_composer_slightly_wider_than_itself() {
+        assert_eq!(picker_width_for_composer(620.0, Some(632.0), 1000.0), 632.0);
+        assert_eq!(picker_width_for_composer(620.0, Some(700.0), 1000.0), 620.0);
+        assert_eq!(picker_width_for_composer(620.0, Some(600.0), 1000.0), 620.0);
+        assert_eq!(picker_width_for_composer(620.0, Some(632.0), 620.0), 620.0);
+        assert_eq!(picker_width_for_composer(620.0, None, 1000.0), 620.0);
     }
 }

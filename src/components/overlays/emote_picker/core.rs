@@ -144,13 +144,29 @@ fn emoji_group_icon(group: Group) -> &'static str {
     }
 }
 
+/// Newest emoji version the image set of `style` covers: Twemoji 14.0 (which
+/// `Native` also uses) and emoji-datasource 16.0 for Noto. Newer entries of
+/// the `emojis` table have no image, and the UI font cannot draw most of them
+/// either, so the picker would show an empty glyph box.
+fn newest_emoji_with_image(style: crate::backend::settings::EmojiStyle) -> emojis::EmojiVersion {
+    use crate::backend::settings::EmojiStyle;
+    match style {
+        EmojiStyle::Noto => emojis::EmojiVersion::new(16, 0),
+        EmojiStyle::Twemoji | EmojiStyle::Native => emojis::EmojiVersion::new(14, 0),
+    }
+}
+
 pub(crate) fn build_picker_emoji_emotes(
     style: crate::backend::settings::EmojiStyle,
 ) -> Vec<Arc<Emote>> {
     let mut emotes = Vec::with_capacity(4000);
+    let newest = newest_emoji_with_image(style);
 
     for group in Group::iter() {
-        for emoji in group.emojis() {
+        for emoji in group
+            .emojis()
+            .filter(|emoji| emoji.emoji_version() <= newest)
+        {
             let emoji_text = emoji.as_str();
             let shortcode = emoji.shortcode().unwrap_or_else(|| emoji.name());
             emotes.push(Arc::new(Emote {
@@ -359,15 +375,15 @@ pub enum EmoteTab {
 }
 
 impl EmoteTab {
-    /// Get icon character for this tab
+    /// Icon asset path for this tab.
     pub fn icon(&self) -> &'static str {
         match self {
-            EmoteTab::Favorites => "★",
-            EmoteTab::Recent => "🕐",
-            EmoteTab::Subs => "💜",
-            EmoteTab::Channel => "📺",
-            EmoteTab::Global => "🌐",
-            EmoteTab::Emoji => "😀",
+            EmoteTab::Favorites => "icons/star.svg",
+            EmoteTab::Recent => "icons/clock.svg",
+            EmoteTab::Subs => "icons/heart.svg",
+            EmoteTab::Channel => "icons/tv.svg",
+            EmoteTab::Global => "icons/globe.svg",
+            EmoteTab::Emoji => "icons/smile.svg",
         }
     }
 
@@ -413,12 +429,23 @@ impl EmoteTab {
 pub struct CategoryHeader {
     pub id: String,
     pub name: String,
+    /// A short provider or group mark drawn as text ("7", "BT", ":)"), or an
+    /// `icons/*.svg` asset path; see [`CategoryHeader::icon_path`].
     pub icon: String,
     /// Pre-formatted count string (avoids format!() allocation per frame)
     pub count_str: SharedString,
     pub is_collapsed: bool,
     pub is_special: bool,
     pub provider: Option<EmoteProvider>,
+}
+
+impl CategoryHeader {
+    /// The header's SVG icon, when it has one rather than a text mark.
+    pub fn icon_path(&self) -> Option<&str> {
+        self.icon
+            .starts_with("icons/")
+            .then_some(self.icon.as_str())
+    }
 }
 
 /// Grid item for rendering - either a header or emotes
@@ -1526,7 +1553,7 @@ impl EmotePickerCore {
             self.add_section(
                 "special-favorites",
                 "Favorites",
-                "♥",
+                "icons/heart.svg",
                 &favorites,
                 true,
                 None,
@@ -1552,7 +1579,14 @@ impl EmotePickerCore {
             .collect();
 
         if !recent.is_empty() {
-            self.add_section("special-recent", "Recently Used", "🕐", &recent, true, None);
+            self.add_section(
+                "special-recent",
+                "Recently Used",
+                "icons/clock.svg",
+                &recent,
+                true,
+                None,
+            );
         }
     }
 
@@ -1734,11 +1768,11 @@ impl EmotePickerCore {
         }
 
         let category_info = [
-            ("prime", "Twitch Prime", "👑"),
-            ("turbo", "Twitch Turbo", "⚡"),
-            ("hypetrain", "Hype Train", "🚂"),
-            ("limited", "Limited Time", "⏰"),
-            ("rewards", "Channel Rewards", "🎁"),
+            ("prime", "Twitch Prime", "icons/award.svg"),
+            ("turbo", "Twitch Turbo", "icons/zap.svg"),
+            ("hypetrain", "Hype Train", "icons/trending-up.svg"),
+            ("limited", "Limited Time", "icons/clock.svg"),
+            ("rewards", "Channel Rewards", "icons/gift.svg"),
         ];
 
         for (category, display_name, icon) in category_info {

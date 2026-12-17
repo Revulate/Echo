@@ -10,8 +10,9 @@ use crate::cache::loader as image_cache;
 use crate::components::overlays::traits::OverlayPointerIsolation;
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use echo_emote_core::EmoteScope;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -365,9 +366,14 @@ pub(super) fn render_load_more_warning<V: 'static>(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_xs()
-                                .text_color(colors::text_on_accent_contrast())
-                                .child(if hide_next_time { "✓" } else { "" }),
+                                .when(hide_next_time, |check| {
+                                    check.child(
+                                        svg()
+                                            .path("icons/check.svg")
+                                            .size(px(FontSize::SM))
+                                            .text_color(colors::text_on_accent_contrast()),
+                                    )
+                                }),
                         )
                         .child(
                             div()

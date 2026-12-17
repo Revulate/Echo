@@ -37,7 +37,7 @@ use super::grid::{
     PickerShell, PrefetchReport, ROW_WIDTH_OVERHEAD, SEARCH_DEBOUNCE_MS, SearchStyle, TabBarStyle,
 };
 use super::rows::{
-    self, GridElementIds, GridStyle, HoverRepaint, PlaceholderStyle, RowBuildTiming,
+    self, GridElementIds, GridStyle, HoverRepaint, RowBuildTiming,
     visible_animated_emote_cell_count, visible_emote_cell_count,
 };
 use super::shared::{VirtualRow, render_load_more_warning};
@@ -141,7 +141,6 @@ static POPOUT_HOST: PickerHost = PickerHost {
         },
         highlight_special_headers: false,
         empty_state_icon: false,
-        placeholder: PlaceholderStyle::Padded,
         hover_repaint: HoverRepaint::RefreshWindow,
         track_ranges_without_emotes: false,
         record_stability: true,
