@@ -8,8 +8,7 @@ use crate::components::common::count_label::capped_count_label;
 use crate::components::logo::{LogoContext, render_logo};
 use crate::components::overlays::traits::OverlayPointerIsolation;
 use crate::components::overlays::{
-    clear_global_tooltip, clear_global_tooltip_if_source_in_window, show_hotkey_hint_tooltip,
-    show_text_tooltip,
+    clear_global_tooltip, clear_global_tooltip_if_source_in_window, show_text_tooltip,
 };
 use crate::components::tabs::{InlineTabDemand, TabBarRenderer};
 use crate::components::ui::menu::{MenuHost, MenuKeyboard, menu_panel};
@@ -43,11 +42,50 @@ const INLINE_RIGHT_CONTROLS_COMPACT_PX: f32 = 212.0;
 /// Compact controls plus the labelled Activity button's extra width.
 const INLINE_RIGHT_CONTROLS_EXPANDED_PX: f32 =
     INLINE_RIGHT_CONTROLS_COMPACT_PX + ACTIVITY_BUTTON_EXPANDED_PX - ACTIVITY_BUTTON_COMPACT_PX;
-const ACTIVITY_BUTTON_COMPACT_PX: f32 = 26.0;
+/// Height of every titlebar action button, and the width of the square ones.
+const TOP_BAR_BUTTON_PX: f32 = 26.0;
+const ACTIVITY_BUTTON_COMPACT_PX: f32 = TOP_BAR_BUTTON_PX;
 /// Fits the icon, the 13px "Activity" label and an 11px "99+" count pill.
 const ACTIVITY_BUTTON_EXPANDED_PX: f32 = 100.0;
 const ACTIVITY_COUNT_PILL_HEIGHT_PX: f32 = 16.0;
 const UPDATE_BADGE_SIZE_PX: f32 = 14.0;
+const UPDATE_BADGE_ICON_PX: f32 = 10.0;
+const WINDOW_CONTROL_BUTTON_PX: f32 = 40.0;
+const WINDOW_CLOSE_BUTTON_PX: f32 = 44.0;
+/// Width of the minimize/maximize/close cluster, including its leading margin.
+const WINDOW_CONTROLS_WIDTH_PX: f32 =
+    Spacing::XXS + 2.0 * WINDOW_CONTROL_BUTTON_PX + WINDOW_CLOSE_BUTTON_PX;
+
+/// The titlebar's right padding: window controls sit nearly flush with the
+/// window edge, the action buttons alone keep a margin.
+fn titlebar_right_padding(window_controls: bool) -> f32 {
+    if window_controls {
+        Spacing::XXS
+    } else {
+        Spacing::SM
+    }
+}
+
+/// Distance from the window's right edge to the account trigger's right edge:
+/// padding, window controls when Echo draws them, then Settings and its gap.
+fn account_trigger_right_inset(window_controls: bool) -> f32 {
+    titlebar_right_padding(window_controls)
+        + if window_controls {
+            WINDOW_CONTROLS_WIDTH_PX
+        } else {
+            0.0
+        }
+        + TOP_BAR_BUTTON_PX
+        + Spacing::XXS
+}
+
+/// Tooltip that names a titlebar action and adds its keybind when one is set.
+fn action_tooltip(label: &str, action: HotkeyAction) -> String {
+    match backend::hotkeys::get_binding(action) {
+        Some(binding) => format!("{label} ({})", binding.to_display()),
+        None => label.to_string(),
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct InlineBrandingVisibility {
@@ -790,11 +828,7 @@ impl Render for TopBarView {
                     .flex_shrink_0()
                     .items_center()
                     .h(px(titlebar_height))
-                    .pr(px(if window_controls {
-                        Spacing::XXS
-                    } else {
-                        Spacing::SM
-                    }))
+                    .pr(px(titlebar_right_padding(window_controls)))
                     .gap(px(Spacing::XXS))
                     .child(
                         div()
@@ -804,10 +838,10 @@ impl Render for TopBarView {
                                 let source_id = "topbar-activity".to_string();
                                 move |hovered, window, _app| {
                                     if *hovered {
-                                        show_hotkey_hint_tooltip(
+                                        show_text_tooltip(
                                             window.window_handle(),
                                             source_id.clone(),
-                                            HotkeyAction::ToggleSidebar,
+                                            action_tooltip("Activity", HotkeyAction::ToggleSidebar),
                                             window.mouse_position(),
                                         );
                                     } else {
@@ -821,20 +855,22 @@ impl Render for TopBarView {
                             .child(
                                 icon_button_style()
                                     .id("btn-activity")
+                                    .role(Role::Button)
+                                    .aria_label("Activity")
                                     .relative()
                                     .w(px(if show_activity_label {
                                         ACTIVITY_BUTTON_EXPANDED_PX
                                     } else {
                                         ACTIVITY_BUTTON_COMPACT_PX
                                     }))
-                                    .h(px(26.0))
+                                    .h(px(TOP_BAR_BUTTON_PX))
                                     .rounded(Radii::sm())
                                     .gap_1()
                                     .when(activity_open, |button| {
                                         button.bg(colors::accent().opacity(0.12))
                                     })
                                     .hover(|s| s.bg(colors::bg_hover()))
-                                    .on_activate(move |_, _, cx| {
+                                    .on_accessible_activate(move |_, _, cx| {
                                         activity_app_state.update(cx, |state, cx| {
                                             state.toggle_activity_panel(cx);
                                         });
@@ -844,7 +880,7 @@ impl Render for TopBarView {
                                         IconName::Inbox,
                                         px(16.0),
                                         if activity_open {
-                                            colors::accent()
+                                            colors::accent_text()
                                         } else {
                                             colors::interactive_foreground()
                                         },
@@ -855,7 +891,7 @@ impl Render for TopBarView {
                                                 .text_size(px(FontSize::BASE))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(if activity_open {
-                                                    colors::accent()
+                                                    colors::accent_text()
                                                 } else {
                                                     colors::interactive_foreground()
                                                 })
@@ -907,10 +943,13 @@ impl Render for TopBarView {
                                 let source_id = "topbar-account-switcher".to_string();
                                 move |hovered, window, _app| {
                                     if *hovered {
-                                        show_hotkey_hint_tooltip(
+                                        show_text_tooltip(
                                             window.window_handle(),
                                             source_id.clone(),
-                                            HotkeyAction::ToggleAccountSwitcher,
+                                            action_tooltip(
+                                                "Accounts",
+                                                HotkeyAction::ToggleAccountSwitcher,
+                                            ),
                                             window.mouse_position(),
                                         );
                                     } else {
@@ -935,10 +974,13 @@ impl Render for TopBarView {
                                 let source_id = "topbar-settings".to_string();
                                 move |hovered, window, _app| {
                                     if *hovered {
-                                        show_hotkey_hint_tooltip(
+                                        show_text_tooltip(
                                             window.window_handle(),
                                             source_id.clone(),
-                                            HotkeyAction::ToggleSettings,
+                                            action_tooltip(
+                                                "Settings",
+                                                HotkeyAction::ToggleSettings,
+                                            ),
                                             window.mouse_position(),
                                         );
                                     } else {
@@ -952,12 +994,13 @@ impl Render for TopBarView {
                             .child(
                                 icon_button_style()
                                     .id("btn-settings")
+                                    .role(Role::Button)
+                                    .aria_label("Settings")
                                     .relative()
-                                    .w(px(24.0))
-                                    .h(px(24.0))
+                                    .size(px(TOP_BAR_BUTTON_PX))
                                     .rounded(Radii::sm())
                                     .hover(|s| s.bg(colors::bg_hover()))
-                                    .on_activate(move |_, _, cx| {
+                                    .on_accessible_activate(move |_, _, cx| {
                                         settings_app
                                             .update(cx, |this, cx| {
                                                 this.open_settings(settings_target, cx);
@@ -985,10 +1028,14 @@ impl Render for TopBarView {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .text_size(px(FontSize::XS))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(colors::bg_void())
-                                                .child("↓"),
+                                                .child(
+                                                    svg()
+                                                        .path("icons/download.svg")
+                                                        .size(px(UPDATE_BADGE_ICON_PX))
+                                                        .text_color(
+                                                            colors::text_on_accent_contrast(),
+                                                        ),
+                                                ),
                                         )
                                     }),
                             ),
@@ -1016,7 +1063,7 @@ fn render_window_controls() -> impl IntoElement + use<> {
                 .id("btn-minimize")
                 .role(Role::Button)
                 .aria_label("Minimize")
-                .w(px(40.0))
+                .w(px(WINDOW_CONTROL_BUTTON_PX))
                 .hover(|s| s.bg(hover_bg))
                 .on_press_click(|_, window, _| window.minimize_window())
                 .child(
@@ -1031,7 +1078,7 @@ fn render_window_controls() -> impl IntoElement + use<> {
                 .id("btn-maximize")
                 .role(Role::Button)
                 .aria_label("Maximize")
-                .w(px(40.0))
+                .w(px(WINDOW_CONTROL_BUTTON_PX))
                 .hover(|s| s.bg(hover_bg))
                 .on_press_click(|_, window, _| {
                     if window.is_maximized() {
@@ -1054,7 +1101,7 @@ fn render_window_controls() -> impl IntoElement + use<> {
                 .id("btn-close")
                 .role(Role::Button)
                 .aria_label("Close Echo")
-                .w(px(44.0))
+                .w(px(WINDOW_CLOSE_BUTTON_PX))
                 // The glyph inherits this, so the hover/active white wins in
                 // every theme instead of a dark glyph on red.
                 .text_color(colors::text_primary())
@@ -1126,9 +1173,10 @@ fn render_account_switcher(
 
     div()
         .id("account-switcher-trigger")
+        .role(Role::Button)
+        .aria_label("Accounts")
         .relative()
-        .w(px(28.0))
-        .h(px(28.0))
+        .size(px(TOP_BAR_BUTTON_PX))
         .rounded(Radii::sm())
         .cursor_pointer()
         .flex()
@@ -1136,7 +1184,7 @@ fn render_account_switcher(
         .justify_center()
         .hover(|s| s.bg(colors::hover_surface()))
         .when(is_open, |s| s.bg(colors::pressed_surface()))
-        .on_activate(move |_event, _window, cx| {
+        .on_accessible_activate(move |_event, _window, cx| {
             app.update(cx, |this, cx| {
                 this.overlay_manager.update(cx, |overlays, _cx| {
                     overlays.toggle_account_switcher();
@@ -1157,10 +1205,10 @@ fn render_account_switcher(
             )
             .into_any_element()
         } else {
-            div()
-                .text_sm()
-                .text_color(colors::text_secondary())
-                .child("👤")
+            svg()
+                .path("icons/user.svg")
+                .size(px(16.0))
+                .text_color(colors::interactive_foreground())
                 .into_any_element()
         })
         .when(show_warning, |s| {
@@ -1212,7 +1260,8 @@ pub fn render_account_dropdown(
     );
     let maximum_right =
         (viewport_width - dropdown_fit.width - dropdown_fit.margin_x).max(dropdown_fit.margin_x);
-    let right_offset = 170.0_f32.clamp(dropdown_fit.margin_x, maximum_right);
+    let right_offset = account_trigger_right_inset(draws_window_controls(window))
+        .clamp(dropdown_fit.margin_x, maximum_right);
     let (account_rows, actions) = if is_logging_in {
         (
             crate::components::auth::render_device_code_inline(&auth_state).into_any_element(),
@@ -1353,5 +1402,19 @@ fn render_account_status_banner(
             )
             .into_any_element(),
         None => div().into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn account_trigger_inset_counts_window_controls_only_when_drawn() {
+        // 2px padding, 2 + 40 + 40 + 44 controls, 26px Settings, 2px gap.
+        assert_eq!(account_trigger_right_inset(true), 156.0);
+        // 8px padding, 26px Settings, 2px gap.
+        assert_eq!(account_trigger_right_inset(false), 36.0);
     }
 }
