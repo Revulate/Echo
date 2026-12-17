@@ -463,7 +463,6 @@ impl StreamerOverlay {
 
 impl Render for StreamerOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        colors::begin_secondary_window_frame();
         if self.apply_pending_channel_switch() {
             self.note_activity(cx);
         }

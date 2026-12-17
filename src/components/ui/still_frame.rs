@@ -6,7 +6,9 @@
 //! loader decoded into its static layer, which is what the canvas paints.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::hash::Hash;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use gpui::{App, EntityId, ImageCacheError, ImageSource, SharedString, Window};
@@ -22,7 +24,8 @@ const STILL_FRAME_POLL_MAX: Duration = Duration::from_millis(2_400);
 /// fallback until something else re-renders the view.
 const STILL_FRAME_GIVE_UP: Duration = Duration::from_secs(20);
 /// Entries older than this are dropped whenever a new one is added, so views
-/// that got their frame (or went away) never accumulate.
+/// that went away while their frame was missing never accumulate. A view that
+/// gets its frame drops its own entry at once.
 const STILL_FRAME_ENTRY_TTL: Duration = Duration::from_secs(60);
 
 struct Recheck {
@@ -37,6 +40,54 @@ struct Recheck {
 static RECHECKS: LazyLock<Mutex<HashMap<(EntityId, SharedString), Recheck>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Whether [`RECHECKS`] holds any entry, so the per-paint cache-hit path only
+/// takes the lock while some frame is still being waited for.
+static ANY_RECHECKS: AtomicBool = AtomicBool::new(false);
+
+enum RecheckStep {
+    /// A re-render is already scheduled for this view and URL.
+    Wait,
+    /// Schedule a re-render after this delay.
+    Schedule(Duration),
+    /// The frame has been missing for [`STILL_FRAME_GIVE_UP`]: show the
+    /// fallback. The entry is dropped so a later render starts a fresh window.
+    GiveUp,
+}
+
+fn plan_recheck<K: Eq + Hash + Clone>(
+    rechecks: &mut HashMap<K, Recheck>,
+    key: &K,
+    now: Instant,
+) -> RecheckStep {
+    if !rechecks.contains_key(key) {
+        rechecks.retain(|_, entry| now.duration_since(entry.first_seen) < STILL_FRAME_ENTRY_TTL);
+    }
+    let entry = rechecks.entry(key.clone()).or_insert(Recheck {
+        first_seen: now,
+        attempts: 0,
+        pending: false,
+    });
+    if now.duration_since(entry.first_seen) >= STILL_FRAME_GIVE_UP {
+        rechecks.remove(key);
+        return RecheckStep::GiveUp;
+    }
+    if entry.pending {
+        return RecheckStep::Wait;
+    }
+    entry.pending = true;
+    let delay = STILL_FRAME_POLL
+        .saturating_mul(1 << entry.attempts.min(4))
+        .min(STILL_FRAME_POLL_MAX);
+    entry.attempts = entry.attempts.saturating_add(1);
+    RecheckStep::Schedule(delay)
+}
+
+fn lock_rechecks() -> MutexGuard<'static, HashMap<(EntityId, SharedString), Recheck>> {
+    RECHECKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// An image source showing only the static first frame of `url`.
 ///
 /// While the frame is not resident it queues a poster (first-frame) decode and
@@ -47,6 +98,13 @@ static RECHECKS: LazyLock<Mutex<HashMap<(EntityId, SharedString), Recheck>>> =
 pub fn still_frame_source(url: SharedString, source: PreloadSource) -> ImageSource {
     ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
         if let Some(image) = image_cache::get_cached_render_image(url.as_ref()) {
+            // Forget this view's wait, so a later eviction and reload starts a
+            // fresh give-up window instead of inheriting this one's age.
+            if ANY_RECHECKS.load(Ordering::Relaxed) {
+                let mut rechecks = lock_rechecks();
+                rechecks.remove(&(window.current_view(), url.clone()));
+                ANY_RECHECKS.store(!rechecks.is_empty(), Ordering::Relaxed);
+            }
             return Some(Ok(image));
         }
         if matches!(
@@ -61,54 +119,69 @@ pub fn still_frame_source(url: SharedString, source: PreloadSource) -> ImageSour
         image_cache::trigger_animated_poster_preload_media_single(url.as_ref(), None, source);
 
         let key = (window.current_view(), url.clone());
-        let now = Instant::now();
-        let delay = {
-            let mut rechecks = RECHECKS
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !rechecks.contains_key(&key) {
-                rechecks.retain(|_, entry| {
-                    now.duration_since(entry.first_seen) < STILL_FRAME_ENTRY_TTL
-                });
+        let step = {
+            let mut rechecks = lock_rechecks();
+            let step = plan_recheck(&mut rechecks, &key, Instant::now());
+            ANY_RECHECKS.store(!rechecks.is_empty(), Ordering::Relaxed);
+            step
+        };
+        match step {
+            RecheckStep::Wait => {}
+            RecheckStep::Schedule(delay) => {
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor().timer(delay).await;
+                        if let Some(entry) = lock_rechecks().get_mut(&key) {
+                            entry.pending = false;
+                        }
+                        cx.update(|_, cx| cx.notify(key.0)).ok();
+                    })
+                    .detach();
             }
-            let entry = rechecks.entry(key.clone()).or_insert(Recheck {
-                first_seen: now,
-                attempts: 0,
-                pending: false,
-            });
-            if now.duration_since(entry.first_seen) >= STILL_FRAME_GIVE_UP {
-                // Start a fresh window the next time something else renders it.
-                rechecks.remove(&key);
+            RecheckStep::GiveUp => {
                 return Some(Err(ImageCacheError::Asset(
                     "still frame not loaded yet".into(),
                 )));
             }
-            if entry.pending {
-                None
-            } else {
-                entry.pending = true;
-                let delay = STILL_FRAME_POLL
-                    .saturating_mul(1 << entry.attempts.min(4))
-                    .min(STILL_FRAME_POLL_MAX);
-                entry.attempts = entry.attempts.saturating_add(1);
-                Some(delay)
-            }
-        };
-        if let Some(delay) = delay {
-            window
-                .spawn(cx, async move |cx| {
-                    cx.background_executor().timer(delay).await;
-                    if let Some(entry) = RECHECKS
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .get_mut(&key)
-                    {
-                        entry.pending = false;
-                    }
-                    cx.update(|_, cx| cx.notify(key.0)).ok();
-                })
-                .detach();
         }
         None
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn landed_frame_starts_a_fresh_give_up_window() {
+        let start = Instant::now();
+        let later = start + STILL_FRAME_GIVE_UP + Duration::from_secs(1);
+
+        let mut kept = HashMap::new();
+        assert!(matches!(
+            plan_recheck(&mut kept, &1u64, start),
+            RecheckStep::Schedule(delay) if delay == STILL_FRAME_POLL
+        ));
+        assert!(matches!(
+            plan_recheck(&mut kept, &1u64, start),
+            RecheckStep::Wait
+        ));
+        // An entry left behind past the window gives up at once.
+        assert!(matches!(
+            plan_recheck(&mut kept, &1u64, later),
+            RecheckStep::GiveUp
+        ));
+        assert!(kept.is_empty());
+
+        // Dropping the entry when the frame lands lets a later reload poll
+        // again from the first delay.
+        let mut cleared = HashMap::new();
+        plan_recheck(&mut cleared, &1u64, start);
+        cleared.remove(&1u64);
+        assert!(matches!(
+            plan_recheck(&mut cleared, &1u64, later),
+            RecheckStep::Schedule(delay) if delay == STILL_FRAME_POLL
+        ));
+    }
 }

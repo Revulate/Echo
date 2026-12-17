@@ -75,6 +75,11 @@ impl Drop for NativeWindowRoot {
 
 impl Render for NativeWindowRoot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Every window starts its frame as a secondary one, so a popout never
+        // inherits the main window's translucent theme fills from the frame
+        // drawn before it. The main window's view renders after this root and
+        // switches the role back.
+        crate::theme::colors::begin_secondary_window_frame();
         let root = div()
             .image_cache(crate::cache::uri_layer::provider(cx))
             .id("echo-native-window-root")

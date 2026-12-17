@@ -273,7 +273,6 @@ impl UserCardPopout {
 
 impl Render for UserCardPopout {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        colors::begin_secondary_window_frame();
         self.always_on_top.sync(window);
         self.apply_pending_state(window, cx);
 

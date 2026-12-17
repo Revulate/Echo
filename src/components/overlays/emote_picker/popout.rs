@@ -970,7 +970,6 @@ impl Render for EmotePickerPopout {
             }
         }
         crate::utils::drain_render_image_drops_coalesced(window, cx);
-        colors::begin_secondary_window_frame();
         let pending_signals = POPOUT_SIGNALS.take_pending();
         if pending_signals {
             self.apply_pending_channel_switch(window, cx);

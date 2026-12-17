@@ -106,6 +106,14 @@ pub trait ButtonExt: PressToClick + Styled + Sized {
     /// before or after this call: the left press and the activation keys stop
     /// in the capture phase, ahead of GPUI's click tracking and every bubble
     /// listener.
+    ///
+    /// The hover and pressed styles are cleared by setting them here, so the
+    /// element must not set either one itself, before or after this call. A
+    /// `.hover(..)` on either side trips GPUI's "hover style already set"
+    /// debug assertion (and in release the later one wins), and an
+    /// `.active(..)` after this call brings the pressed style back. Build the
+    /// disabled branch of a control without them, as
+    /// [`ButtonExt::on_activate_if`] callers do.
     fn disabled_button(self) -> Self {
         self.opacity(0.5)
             .a11y_synthetic_children(|builder| {

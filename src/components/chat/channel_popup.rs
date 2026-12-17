@@ -561,7 +561,6 @@ impl ChannelPopup {
 
 impl Render for ChannelPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        colors::begin_secondary_window_frame();
         self.always_on_top.sync(window);
         self.ensure_input(window, cx);
         self.ensure_eligibility_visibility_observer(window, cx);

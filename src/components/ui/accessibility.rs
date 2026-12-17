@@ -1,7 +1,12 @@
 //! Render-local help and focus reveal for compound native controls.
 
 use gpui::*;
-use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+    sync::Arc,
+};
 
 pub type FocusReveal = Rc<dyn Fn(&FocusHandle, Bounds<Pixels>, &mut Window, &mut App)>;
 
@@ -32,6 +37,10 @@ thread_local! {
     static DESCRIPTION: RefCell<Option<SharedString>> = const { RefCell::new(None) };
     static FOCUS_REVEAL: RefCell<Option<FocusReveal>> = const { RefCell::new(None) };
     static ACCESSIBLE_FOCUS: RefCell<Option<WeakFocusHandle>> = const { RefCell::new(None) };
+    /// Set once the focused control has been revealed, so a [`ScopedElement`]
+    /// around a control that carries its own [`focus_marker`] does not reveal
+    /// it a second time in the same prepaint.
+    static FOCUS_REVEALED: Cell<bool> = const { Cell::new(false) };
     static ANNOUNCED_MESSAGES: RefCell<VecDeque<(WindowId, Arc<str>)>> = const { RefCell::new(VecDeque::new()) };
 }
 
@@ -88,7 +97,7 @@ pub fn should_reveal_focus(focus: &FocusHandle, window: &Window) -> bool {
             value.take();
             return false;
         };
-        active == focus.clone()
+        &active == focus
     })
 }
 
@@ -113,9 +122,11 @@ pub fn reveal_focus(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if focus.is_focused(window)
-        && let Some(reveal) = FOCUS_REVEAL.with(|value| value.borrow().clone())
-    {
+    if !focus.is_focused(window) {
+        return;
+    }
+    FOCUS_REVEALED.with(|revealed| revealed.set(true));
+    if let Some(reveal) = FOCUS_REVEAL.with(|value| value.borrow().clone()) {
         reveal(focus, bounds, window, cx);
     }
 }
@@ -238,11 +249,14 @@ impl Element for ScopedElement {
                 .as_ref()
                 .map(|reveal| FOCUS_REVEAL.with(|value| value.replace(Some(reveal.clone())))),
         };
+        let outer_revealed = FOCUS_REVEALED.with(|revealed| revealed.replace(false));
         if let Some(focus) = self.body.prepaint(window, cx)
             && self.control
+            && !FOCUS_REVEALED.with(Cell::get)
         {
             reveal_focus(&focus, bounds, window, cx);
         }
+        FOCUS_REVEALED.with(|revealed| revealed.set(outer_revealed || revealed.get()));
     }
     fn paint(
         &mut self,

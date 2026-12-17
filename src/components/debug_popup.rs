@@ -162,7 +162,6 @@ impl Drop for DebugPopup {
 
 impl Render for DebugPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        colors::begin_secondary_window_frame();
         if let Some(context) = DEBUG_POPUP.take_pending()
             && context != self.context_label
         {

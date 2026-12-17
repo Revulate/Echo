@@ -70,6 +70,7 @@ struct FollowedChannelsWindow {
     streams: Arc<Vec<FollowedLiveStream>>,
     status: FollowedLiveStatus,
     seen_version: u64,
+    always_on_top: crate::components::ui::AlwaysOnTopFollower,
 }
 
 impl Drop for FollowedChannelsWindow {
@@ -110,6 +111,7 @@ impl FollowedChannelsWindow {
             streams: snapshot.streams,
             status: snapshot.status,
             seen_version,
+            always_on_top: Default::default(),
         }
     }
 
@@ -167,6 +169,7 @@ fn format_uptime(started_at_secs: i64) -> String {
 
 impl Render for FollowedChannelsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.always_on_top.sync(window);
         let search_input = self.ensure_search_input(window, cx);
         let hide_viewers = crate::backend::streamer_mode::should_hide_viewer_count();
         let q = self.query.trim().to_ascii_lowercase();
