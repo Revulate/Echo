@@ -957,8 +957,9 @@ pub fn get_layout_settings_version() -> u64 {
 
 /// Current theme settings version (monotonic).
 ///
-/// Bumped by every `SettingsEvent::ThemeChanged` broadcast, so theme caches can
-/// key on it without locking the settings mutex per color lookup.
+/// Bumped by every `ThemeChanged`, `AccentChanged` and `HighlightColorChanged`
+/// broadcast, so theme caches (including the parsed accent and highlight
+/// colors) can key on it without locking the settings mutex per color lookup.
 #[inline]
 pub fn get_theme_settings_version() -> u64 {
     THEME_SETTINGS_VERSION.load(Ordering::Acquire)
@@ -973,7 +974,12 @@ pub fn broadcast_settings_event(event: SettingsEvent) {
             crate::state::ui_invalidation::UiInvalidation::WindowState,
         );
     }
-    if matches!(event, SettingsEvent::ThemeChanged) {
+    if matches!(
+        event,
+        SettingsEvent::ThemeChanged
+            | SettingsEvent::AccentChanged
+            | SettingsEvent::HighlightColorChanged
+    ) {
         THEME_SETTINGS_VERSION.fetch_add(1, Ordering::Release);
     }
     let count = SETTINGS_BROADCAST_COUNT.fetch_add(1, Ordering::Relaxed) + 1;

@@ -2,7 +2,7 @@
 //!
 //! Colors are GPUI `Hsla` values resolved from the current theme settings.
 
-use crate::backend::settings;
+use crate::backend::settings::{self, HighlightColorKind};
 use gpui::{Hsla, Rgba};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -206,7 +206,23 @@ pub fn is_light_surface() -> bool {
 /// background ([`bg_void`], which the message list paints) and only its
 /// lightness changes; see `readable_user_color`.
 pub fn normalize_user_color(color: Hsla) -> Hsla {
-    readable_user_color(color, bg_void())
+    readable_user_color(color, user_color_reference(bg_void()))
+}
+
+/// The surface a username's contrast is measured against.
+///
+/// On a light chat background that is the background under the light hover
+/// wash, the darkest fill a row routinely shows (the zebra overlay is
+/// lighter). Measured against the bare background, pale names (tan, cyan,
+/// periwinkle) landed on the 4.5:1 boundary, dipped below it after 8-bit
+/// rounding, and fell to about 4:1 on hovered or zebra rows. Dark chat keeps
+/// the bare background.
+fn user_color_reference(chat_background: Hsla) -> Hsla {
+    if chat_background.l > 0.5 {
+        opaque_composite(chat_background, hsla(0.0, 0.0, 0.0, LIGHT_HOVER_WASH))
+    } else {
+        chat_background
+    }
 }
 
 /// Adjust `color`'s HSL lightness until its WCAG contrast against `surface`
@@ -373,13 +389,107 @@ fn theme_color_dark_midnight(
     theme_color(dark_midnight, light, dark_midnight, custom_field)
 }
 
+/// One built-in theme's background stack, darkest first in the dark themes.
+struct SurfaceStack {
+    void: Hsla,
+    plate: Hsla,
+    surface: Hsla,
+    elevated: Hsla,
+}
+
+/// Dark ("Balanced") sits a visible lightness step above Midnight ("True
+/// black") on every layer; at Midnight's depth the two read as one theme.
+const DARK_SURFACES: SurfaceStack = SurfaceStack {
+    void: hsla(0.0, 0.0, 0.06, 1.0),
+    plate: hsla(0.0, 0.0, 0.08, 1.0),
+    surface: hsla(0.0, 0.0, 0.10, 1.0),
+    elevated: hsla(0.0, 0.0, 0.14, 1.0),
+};
+
+const MIDNIGHT_SURFACES: SurfaceStack = SurfaceStack {
+    void: hsla(240.0 / 360.0, 0.15, 0.01, 1.0),
+    plate: hsla(240.0 / 360.0, 0.10, 0.03, 1.0),
+    surface: hsla(240.0 / 360.0, 0.12, 0.05, 1.0),
+    elevated: hsla(240.0 / 360.0, 0.12, 0.08, 1.0),
+};
+
+const LIGHT_SURFACES: SurfaceStack = SurfaceStack {
+    void: hsla(0.0, 0.0, 0.96, 1.0),
+    plate: hsla(0.0, 0.0, 0.98, 1.0),
+    surface: hsla(0.0, 0.0, 1.0, 1.0),
+    elevated: hsla(0.0, 0.0, 1.0, 1.0),
+};
+
+const DARK_TEXT_PRIMARY: Hsla = hsla(0.0, 0.0, 1.0, 1.0);
+const LIGHT_TEXT_PRIMARY: Hsla = hsla(0.0, 0.0, 0.08, 1.0);
+
+/// Opaque preview colors of one theme, for the Appearance theme cards.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemePreviewSurfaces {
+    /// Chat background (`bg_void`).
+    pub background: Hsla,
+    /// Sidebar and header chrome (`bg_plate`).
+    pub sidebar: Hsla,
+    /// Standard border (`border`).
+    pub border: Hsla,
+    /// Primary text before any user override.
+    pub text: Hsla,
+}
+
+/// Preview colors for `mode`, whichever theme is active.
+///
+/// Built-in themes read the same constants the live theme resolves from, so a
+/// card cannot drift from its theme. Custom and theme-file modes read their
+/// stored palettes, falling back to Dark for an unparseable entry. Window
+/// transparency is ignored.
+pub fn theme_preview_surfaces(mode: ThemeMode) -> ThemePreviewSurfaces {
+    match mode {
+        ThemeMode::Dark => ThemePreviewSurfaces {
+            background: DARK_SURFACES.void,
+            sidebar: DARK_SURFACES.plate,
+            border: DARK_BORDER,
+            text: DARK_TEXT_PRIMARY,
+        },
+        ThemeMode::Midnight => ThemePreviewSurfaces {
+            background: MIDNIGHT_SURFACES.void,
+            sidebar: MIDNIGHT_SURFACES.plate,
+            border: MIDNIGHT_BORDER,
+            text: DARK_TEXT_PRIMARY,
+        },
+        ThemeMode::Light => ThemePreviewSurfaces {
+            background: LIGHT_SURFACES.void,
+            sidebar: LIGHT_SURFACES.plate,
+            border: LIGHT_BORDER,
+            text: LIGHT_TEXT_PRIMARY,
+        },
+        ThemeMode::Custom | ThemeMode::ThemeFile => {
+            let palette = if mode == ThemeMode::ThemeFile {
+                settings::get_custom_theme_file_palette()
+                    .unwrap_or_else(settings::get_custom_palette)
+            } else {
+                settings::get_custom_palette()
+            };
+            let dark = theme_preview_surfaces(ThemeMode::Dark);
+            let slot = |slot: PaletteSlot, fallback: Hsla| {
+                hex_to_hsla(slot.hex(&palette)).unwrap_or(fallback)
+            };
+            ThemePreviewSurfaces {
+                background: slot(PaletteSlot::BgVoid, dark.background),
+                sidebar: slot(PaletteSlot::BgPlate, dark.sidebar),
+                border: slot(PaletteSlot::Border, dark.border),
+                text: slot(PaletteSlot::TextPrimary, dark.text),
+            }
+        }
+    }
+}
+
 /// Void background (darkest) - behind everything
 pub fn bg_void() -> Hsla {
     apply_window_background_transparency(
         theme_color(
-            hsla(0.0, 0.0, 0.02, 1.0),
-            hsla(0.0, 0.0, 0.96, 1.0),
-            hsla(240.0 / 360.0, 0.15, 0.01, 1.0),
+            DARK_SURFACES.void,
+            LIGHT_SURFACES.void,
+            MIDNIGHT_SURFACES.void,
             Some(PaletteSlot::BgVoid),
         ),
         0.28,
@@ -390,9 +500,9 @@ pub fn bg_void() -> Hsla {
 pub fn bg_surface() -> Hsla {
     apply_window_background_transparency(
         theme_color(
-            hsla(0.0, 0.0, 0.06, 1.0),
-            hsla(0.0, 0.0, 1.0, 1.0),
-            hsla(240.0 / 360.0, 0.12, 0.05, 1.0),
+            DARK_SURFACES.surface,
+            LIGHT_SURFACES.surface,
+            MIDNIGHT_SURFACES.surface,
             Some(PaletteSlot::BgSurface),
         ),
         0.84,
@@ -403,8 +513,8 @@ pub fn bg_surface() -> Hsla {
 ///
 /// Dark surfaces are lifted; already-light surfaces are shaded by the same
 /// amount because pure white cannot be lightened. The hue is dropped so tinted
-/// custom palettes get a plain gray step, like the zebra row overlay; on the
-/// dark surfaces this lands near #1a1a1a.
+/// custom palettes get a plain gray step, like the zebra row overlay; this
+/// lands near #262626 on Dark and #1a1a1a on Midnight.
 /// Window transparency is kept from the resolved surface.
 pub fn active_split_header_bg() -> Hsla {
     let surface = bg_surface();
@@ -461,9 +571,9 @@ fn settings_switch_off_track(light: bool, enabled: bool) -> Hsla {
             b: 148.0 / 255.0,
             a: 1.0,
         }),
-        // Dark keeps its existing low-key appearance. The disabled value is
-        // intentionally dimmer than the enabled-off track while still
-        // clearing the non-text threshold against the dark group surface.
+        // Dark keeps its low-key appearance. The disabled value is dimmer
+        // than the enabled-off track while still clearing the non-text
+        // threshold against Dark's group surface, the lightest dark one.
         (false, true) => Hsla::from(Rgba {
             r: 107.0 / 255.0,
             g: 114.0 / 255.0,
@@ -471,9 +581,9 @@ fn settings_switch_off_track(light: bool, enabled: bool) -> Hsla {
             a: 1.0,
         }),
         (false, false) => Hsla::from(Rgba {
-            r: 89.0 / 255.0,
-            g: 98.0 / 255.0,
-            b: 115.0 / 255.0,
+            r: 98.0 / 255.0,
+            g: 105.0 / 255.0,
+            b: 120.0 / 255.0,
             a: 1.0,
         }),
     }
@@ -566,18 +676,112 @@ fn resolve_switch_track(
 
 /// Switches honor stored ARGB alpha without changing other accent consumers.
 fn switch_accent() -> Hsla {
-    if current_theme() == ThemeMode::ThemeFile
-        && let Some(hex) = settings::get_custom_theme_file_accent()
-        && let Some(color) = hex_to_hsla_argb(&hex, 1.0)
-    {
-        return color;
+    settings_colors().switch_accent
+}
+
+/// One highlight color as stored, parsed but not yet given a default alpha.
+type StoredRgba = Option<(u8, u8, u8, Option<u8>)>;
+
+/// Accent and highlight colors parsed from settings once per theme cache key.
+///
+/// The row paint path resolves highlight tints and borders per visible
+/// highlighted row; reading them straight from settings took the settings
+/// mutex and cloned a string each time. Accent and highlight edits broadcast
+/// `AccentChanged` / `HighlightColorChanged`, which bump the settings-side
+/// theme version, so the next read after an edit sees the new value.
+#[derive(Clone, Copy)]
+struct SettingsColors {
+    accent: Hsla,
+    switch_accent: Hsla,
+    highlights: [StoredRgba; HighlightColorKind::COUNT],
+}
+
+thread_local! {
+    static SETTINGS_COLORS_CACHE: Cell<Option<(ThemeCacheKey, SettingsColors)>> =
+        const { Cell::new(None) };
+}
+
+fn settings_colors() -> SettingsColors {
+    let key = theme_cache_key();
+    SETTINGS_COLORS_CACHE.with(|cache| {
+        if let Some((cached_key, colors)) = cache.get()
+            && cached_key == key
+        {
+            return colors;
+        }
+        let colors = load_settings_colors();
+        cache.set(Some((key, colors)));
+        colors
+    })
+}
+
+fn load_settings_colors() -> SettingsColors {
+    let theme_file_accent = if current_theme() == ThemeMode::ThemeFile {
+        settings::get_custom_theme_file_accent()
+    } else {
+        None
+    };
+    let primary = settings::get_primary_accent_color();
+    let accent = theme_file_accent
+        .as_deref()
+        .and_then(hex_to_hsla)
+        .or_else(|| hex_to_hsla(&primary))
+        .unwrap_or(DEFAULT_ACCENT);
+    let switch_accent = theme_file_accent
+        .as_deref()
+        .and_then(|hex| hex_to_hsla_argb(hex, 1.0))
+        .or_else(|| hex_to_hsla_argb(&primary, 1.0))
+        .unwrap_or(DEFAULT_ACCENT);
+    SettingsColors {
+        accent,
+        switch_accent,
+        highlights: settings::get_highlight_colors().map(|hex| settings::hex_to_rgba(&hex)),
     }
-    hex_to_hsla_argb(&settings::get_primary_accent_color(), 1.0).unwrap_or(DEFAULT_ACCENT)
+}
+
+/// A highlight color with its stored alpha, or `default_alpha` when none is
+/// stored; the cached counterpart of [`hex_to_hsla_argb`].
+fn highlight_argb(kind: HighlightColorKind, default_alpha: f32) -> Option<Hsla> {
+    let (r, g, b, a) = settings_colors().highlights[kind.index()]?;
+    let alpha = a.map(|a| a as f32 / 255.0).unwrap_or(default_alpha);
+    Some(rgb_to_hsla(r, g, b, alpha))
+}
+
+/// A highlight color made opaque; the cached counterpart of [`hex_to_hsla`].
+fn highlight_opaque(kind: HighlightColorKind) -> Option<Hsla> {
+    let (r, g, b, _) = settings_colors().highlights[kind.index()]?;
+    Some(rgb_to_hsla(r, g, b, 1.0))
 }
 
 /// Contrasting opaque knob for a settings switch.
 pub fn settings_switch_knob(is_on: bool, enabled: bool) -> Hsla {
-    text_on(settings_switch_track(is_on, enabled))
+    resolve_switch_knob(
+        settings_switch_track(is_on, enabled),
+        settings_group_surface(),
+        is_on,
+    )
+}
+
+/// An off knob takes the group surface's own tone (near-black on dark groups,
+/// white on light ones) whenever that still clears the non-text threshold on
+/// its track, so the off switch reads as the dim state at a glance. A white
+/// knob on the grey dark-theme off track put the brightest mass of both states
+/// on the left. On knobs keep the stronger of white and near-black.
+fn resolve_switch_knob(track: Hsla, surface: Hsla, is_on: bool) -> Hsla {
+    let strongest = text_on(track);
+    if is_on {
+        return strongest;
+    }
+    let surface_tone = if surface.l > 0.5 {
+        text_on_accent()
+    } else {
+        hsla(0.0, 0.0, 0.08, 1.0)
+    };
+    if contrast_ratio(surface_tone, track) >= CONTRAST_NON_TEXT_MIN {
+        surface_tone
+    } else {
+        strongest
+    }
 }
 
 /// Channel-name color for the active split: the accent, darkened or lightened
@@ -607,9 +811,9 @@ pub fn active_split_outline(surface: Hsla) -> Hsla {
 pub fn bg_plate() -> Hsla {
     apply_window_background_transparency(
         theme_color(
-            hsla(0.0, 0.0, 0.04, 1.0),
-            hsla(0.0, 0.0, 0.98, 1.0),
-            hsla(240.0 / 360.0, 0.10, 0.03, 1.0),
+            DARK_SURFACES.plate,
+            LIGHT_SURFACES.plate,
+            MIDNIGHT_SURFACES.plate,
             Some(PaletteSlot::BgPlate),
         ),
         0.86,
@@ -620,9 +824,9 @@ pub fn bg_plate() -> Hsla {
 pub fn bg_elevated() -> Hsla {
     apply_window_background_transparency(
         theme_color(
-            hsla(0.0, 0.0, 0.08, 1.0),
-            hsla(0.0, 0.0, 1.0, 1.0),
-            hsla(240.0 / 360.0, 0.12, 0.08, 1.0),
+            DARK_SURFACES.elevated,
+            LIGHT_SURFACES.elevated,
+            MIDNIGHT_SURFACES.elevated,
             Some(PaletteSlot::BgElevated),
         ),
         0.9,
@@ -641,10 +845,13 @@ pub fn bg_alternate_row() -> Hsla {
     }
 }
 
+/// Dark's solid hover fill stays one step above its `bg_elevated`.
+const DARK_HOVER: Hsla = hsla(0.0, 0.0, 0.17, 1.0);
+
 /// Hover state background
 pub fn bg_hover() -> Hsla {
     theme_color(
-        hsla(0.0, 0.0, 0.10, 1.0),
+        DARK_HOVER,
         hsla(0.0, 0.0, 0.95, 1.0),
         hsla(240.0 / 360.0, 0.10, 0.12, 1.0),
         Some(PaletteSlot::BgHover),
@@ -662,8 +869,8 @@ pub fn text_primary() -> Hsla {
 /// Theme text color before the optional user override.
 pub fn inherited_text_primary() -> Hsla {
     theme_color_dark_midnight(
-        hsla(0.0, 0.0, 1.0, 1.0),
-        hsla(0.0, 0.0, 0.08, 1.0),
+        DARK_TEXT_PRIMARY,
+        LIGHT_TEXT_PRIMARY,
         Some(PaletteSlot::TextPrimary),
     )
 }
@@ -709,26 +916,52 @@ pub fn text_secondary() -> Hsla {
     )
 }
 
+/// A fixed semantic color's light- and dark-surface variants.
+struct SurfacePair {
+    light: Hsla,
+    dark: Hsla,
+}
+
+impl SurfacePair {
+    /// Classifies by the resolved surface rather than the [`ThemeMode`], so a
+    /// light custom palette or theme file gets the variant tuned for light
+    /// surfaces instead of one tuned for dark chat.
+    fn resolve(&self) -> Hsla {
+        if is_light_surface() {
+            self.light
+        } else {
+            self.dark
+        }
+    }
+}
+
+const TEXT_TERTIARY: SurfacePair = SurfacePair {
+    light: hsla(0.0, 0.0, 0.42, 1.0),
+    dark: hsla(0.0, 0.0, 0.64, 1.0),
+};
+
 /// Tertiary text - lower emphasis
 pub fn text_tertiary() -> Hsla {
-    match current_theme() {
-        ThemeMode::Dark | ThemeMode::Midnight => hsla(0.0, 0.0, 0.64, 1.0),
-        ThemeMode::Light => hsla(0.0, 0.0, 0.42, 1.0),
-        ThemeMode::Custom | ThemeMode::ThemeFile => hsla(0.0, 0.0, 0.50, 1.0),
-    }
+    TEXT_TERTIARY.resolve()
 }
 
 /// Muted text - lowest emphasis (timestamps, disabled)
 ///
 /// Light is 43% gray: 4.59:1 on `bg_hover`, 4.69:1 on `bg_void` and 4.91:1 on
 /// `bg_plate`, all above WCAG AA for normal text.
+///
+/// Dark is lighter than Midnight because its surfaces are: 58% gray keeps AA
+/// up to Dark's `bg_hover`.
 pub fn text_muted() -> Hsla {
-    theme_color_dark_midnight(
-        hsla(0.0, 0.0, 0.52, 1.0),
+    theme_color(
+        DARK_TEXT_MUTED,
         hsla(0.0, 0.0, 0.43, 1.0),
+        hsla(0.0, 0.0, 0.52, 1.0),
         Some(PaletteSlot::TextMuted),
     )
 }
+
+const DARK_TEXT_MUTED: Hsla = hsla(0.0, 0.0, 0.58, 1.0);
 
 /// Text on accent color backgrounds
 pub fn text_on_accent() -> Hsla {
@@ -780,6 +1013,9 @@ pub fn backdrop() -> Hsla {
     }
 }
 
+/// Black alpha of [`hover_surface`] on light surfaces.
+const LIGHT_HOVER_WASH: f32 = 0.05;
+
 /// Hover wash for interactive rows and buttons.
 ///
 /// A translucent overlay rather than a solid fill, so it stays visible on any
@@ -787,7 +1023,7 @@ pub fn backdrop() -> Hsla {
 /// equals `bg_surface()`.
 pub fn hover_surface() -> Hsla {
     if is_light_surface() {
-        hsla(0.0, 0.0, 0.0, 0.05)
+        hsla(0.0, 0.0, 0.0, LIGHT_HOVER_WASH)
     } else {
         hsla(0.0, 0.0, 1.0, 0.06)
     }
@@ -813,17 +1049,25 @@ pub fn white_alpha(alpha: f32) -> Hsla {
 /// Standard border
 pub fn border() -> Hsla {
     theme_color(
-        hsla(240.0 / 360.0, 0.04, 0.23, 1.0),
-        hsla(0.0, 0.0, 0.72, 1.0),
-        hsla(240.0 / 360.0, 0.10, 0.24, 1.0),
+        DARK_BORDER,
+        LIGHT_BORDER,
+        MIDNIGHT_BORDER,
         Some(PaletteSlot::Border),
     )
 }
 
+/// Dark rules sit about as far above Dark's surfaces as Midnight's sit above
+/// its own: `border` clears [`CONTRAST_RULE_MIN`] on `bg_elevated`,
+/// `border_subtle` clears [`CONTRAST_SUBTLE_RULE_MIN`] there.
+const DARK_BORDER: Hsla = hsla(240.0 / 360.0, 0.04, 0.27, 1.0);
+const DARK_BORDER_SUBTLE: Hsla = hsla(240.0 / 360.0, 0.04, 0.20, 1.0);
+const LIGHT_BORDER: Hsla = hsla(0.0, 0.0, 0.72, 1.0);
+const MIDNIGHT_BORDER: Hsla = hsla(240.0 / 360.0, 0.10, 0.24, 1.0);
+
 /// Subtle border - dividers
 pub fn border_subtle() -> Hsla {
     match current_theme() {
-        ThemeMode::Dark => hsla(240.0 / 360.0, 0.04, 0.16, 1.0),
+        ThemeMode::Dark => DARK_BORDER_SUBTLE,
         ThemeMode::Light => hsla(0.0, 0.0, 0.84, 1.0),
         ThemeMode::Midnight => hsla(240.0 / 360.0, 0.08, 0.17, 1.0),
         ThemeMode::Custom | ThemeMode::ThemeFile => {
@@ -846,14 +1090,7 @@ const DEFAULT_ACCENT: Hsla = Hsla {
 
 /// Primary accent color - reads from settings
 pub fn accent() -> Hsla {
-    if current_theme() == ThemeMode::ThemeFile
-        && let Some(hex) = settings::get_custom_theme_file_accent()
-        && let Some(color) = hex_to_hsla(&hex)
-    {
-        return color;
-    }
-    let hex = settings::get_primary_accent_color();
-    hex_to_hsla(&hex).unwrap_or(DEFAULT_ACCENT)
+    settings_colors().accent
 }
 
 /// Accent for text and glyphs drawn directly on the app surfaces.
@@ -888,39 +1125,49 @@ pub fn accent_transparent(alpha: f32) -> Hsla {
     color
 }
 
+const LINK: SurfacePair = SurfacePair {
+    light: hsla(221.0 / 360.0, 0.83, 0.53, 1.0),
+    dark: hsla(213.0 / 360.0, 0.94, 0.68, 1.0),
+};
+
+const OPENED_LINK: SurfacePair = SurfacePair {
+    light: hsla(275.0 / 360.0, 0.65, 0.40, 1.0),
+    dark: hsla(275.0 / 360.0, 0.72, 0.76, 1.0),
+};
+
+const SIGNAL_GREEN: SurfacePair = SurfacePair {
+    light: hsla(0.39, 0.70, 0.31, 1.0),
+    dark: hsla(0.40, 0.72, 0.52, 1.0),
+};
+
+const SIGNAL_RED: SurfacePair = SurfacePair {
+    light: hsla(0.0, 0.72, 0.48, 1.0),
+    dark: hsla(0.0, 0.84, 0.62, 1.0),
+};
+
+const SIGNAL_YELLOW: SurfacePair = SurfacePair {
+    light: hsla(0.10, 0.82, 0.34, 1.0),
+    dark: hsla(0.12, 0.88, 0.60, 1.0),
+};
+
 /// Link color (info blue)
 pub fn link() -> Hsla {
-    match current_theme() {
-        ThemeMode::Dark | ThemeMode::Midnight => hsla(213.0 / 360.0, 0.94, 0.68, 1.0),
-        ThemeMode::Light => hsla(221.0 / 360.0, 0.83, 0.53, 1.0),
-        ThemeMode::Custom | ThemeMode::ThemeFile => hsla(217.0 / 360.0, 0.72, 0.60, 1.0),
-    }
+    LINK.resolve()
 }
 
 /// A link launched from Echo during this session; kept legible in both themes.
 pub fn opened_link() -> Hsla {
-    match current_theme() {
-        ThemeMode::Light => hsla(275.0 / 360.0, 0.65, 0.40, 1.0),
-        _ => hsla(275.0 / 360.0, 0.72, 0.76, 1.0),
-    }
+    OPENED_LINK.resolve()
 }
 
 /// Success color
 pub fn signal_green() -> Hsla {
-    match current_theme() {
-        ThemeMode::Dark | ThemeMode::Midnight => hsla(0.40, 0.72, 0.52, 1.0),
-        ThemeMode::Light => hsla(0.39, 0.70, 0.31, 1.0),
-        ThemeMode::Custom | ThemeMode::ThemeFile => hsla(0.38, 0.65, 0.45, 1.0),
-    }
+    SIGNAL_GREEN.resolve()
 }
 
 /// Error/Live indicator color
 pub fn signal_red() -> Hsla {
-    match current_theme() {
-        ThemeMode::Dark | ThemeMode::Midnight => hsla(0.0, 0.84, 0.62, 1.0),
-        ThemeMode::Light => hsla(0.0, 0.72, 0.48, 1.0),
-        ThemeMode::Custom | ThemeMode::ThemeFile => hsla(0.0, 0.75, 0.55, 1.0),
-    }
+    SIGNAL_RED.resolve()
 }
 
 /// Windows 11 close button hover color (#C42B1C)
@@ -935,11 +1182,7 @@ pub fn signal_red_close_active() -> Hsla {
 
 /// Warning color
 pub fn signal_yellow() -> Hsla {
-    match current_theme() {
-        ThemeMode::Dark | ThemeMode::Midnight => hsla(0.12, 0.88, 0.60, 1.0),
-        ThemeMode::Light => hsla(0.10, 0.82, 0.34, 1.0),
-        ThemeMode::Custom | ThemeMode::ThemeFile => hsla(0.12, 0.75, 0.55, 1.0),
-    }
+    SIGNAL_YELLOW.resolve()
 }
 
 /// Success color (alias for signal_green)
@@ -960,9 +1203,10 @@ pub fn warning() -> Hsla {
     signal_yellow()
 }
 
-/// Helper to create a highlight background from a hex color
-fn hex_to_highlight(hex: &str, fallback_h: f32) -> Hsla {
-    if let Some(mut color) = hex_to_hsla(hex) {
+/// Scroll-map marker color from a configured highlight color: a fixed
+/// lightness and alpha per theme so every marker reads at the same weight.
+fn scroll_marker_highlight(kind: HighlightColorKind, fallback_h: f32) -> Hsla {
+    if let Some(mut color) = highlight_opaque(kind) {
         match current_theme() {
             ThemeMode::Light => {
                 color.s = color.s.min(0.4);
@@ -981,170 +1225,161 @@ fn hex_to_highlight(hex: &str, fallback_h: f32) -> Hsla {
     }
 }
 
-/// Mention highlight background - reads from settings
+// The `highlight_*` family colors scroll-map markers; the `*_bg` / `*_border`
+// family below tints and borders the chat rows themselves.
+
+/// Mention scroll-map marker.
 pub fn highlight_mention() -> Hsla {
-    let hex = settings::get_mention_color();
-    hex_to_highlight(&hex, 0.58)
+    scroll_marker_highlight(HighlightColorKind::Mention, 0.58)
 }
 
-/// Whisper highlight background - reads from settings
+/// Whisper scroll-map marker.
 pub fn highlight_whisper() -> Hsla {
-    let hex = settings::get_whisper_color();
-    hex_to_highlight(&hex, 0.74)
+    scroll_marker_highlight(HighlightColorKind::Whisper, 0.74)
 }
 
-/// Subscription highlight background - reads from settings
+/// Subscription scroll-map marker.
 pub fn highlight_subscription() -> Hsla {
-    let hex = settings::get_subscription_color();
-    hex_to_highlight(&hex, 0.74)
+    scroll_marker_highlight(HighlightColorKind::Subscription, 0.74)
 }
 
-/// First message highlight background - reads from settings
+/// First-message scroll-map marker.
 pub fn highlight_first_message() -> Hsla {
-    let hex = settings::get_first_message_color();
-    hex_to_highlight(&hex, 0.38)
+    scroll_marker_highlight(HighlightColorKind::FirstMessage, 0.38)
 }
 
-/// Announcement highlight background
+/// Announcement scroll-map marker.
 pub fn highlight_announcement() -> Hsla {
     theme_color_dark_midnight(hsla(0.12, 0.5, 0.35, 0.3), hsla(0.12, 0.4, 0.85, 0.5), None)
 }
 
-/// Raid highlight background
+/// Raid scroll-map marker.
 pub fn highlight_raid() -> Hsla {
     theme_color_dark_midnight(hsla(0.55, 0.5, 0.35, 0.3), hsla(0.55, 0.4, 0.85, 0.5), None)
 }
 
-/// Watch streak highlight background - reads from settings
+/// Watch-streak scroll-map marker.
 pub fn highlight_watchstreak() -> Hsla {
-    let hex = settings::get_watchstreak_highlight_color();
-    hex_to_highlight(&hex, 0.10)
+    scroll_marker_highlight(HighlightColorKind::WatchStreak, 0.10)
 }
 
 /// Whisper message background
 pub fn whisper_bg() -> Hsla {
-    let color = crate::backend::settings::get_whisper_color();
-    hex_to_hsla_argb(&color, highlight_alpha::WHISPER)
+    highlight_argb(HighlightColorKind::Whisper, highlight_alpha::WHISPER)
         .unwrap_or_else(|| hsla(0.75, 0.6, 0.3, highlight_alpha::WHISPER))
 }
 
 /// Whisper message border
 pub fn whisper_border() -> Hsla {
-    let color = crate::backend::settings::get_whisper_color();
-    hex_to_hsla(&color).unwrap_or_else(|| hsla(0.75, 0.6, 0.5, 1.0))
+    highlight_opaque(HighlightColorKind::Whisper).unwrap_or_else(|| hsla(0.75, 0.6, 0.5, 1.0))
 }
 
 /// Mention highlight background - reads from settings
 pub fn mention_bg() -> Hsla {
-    let color = crate::backend::settings::get_mention_color();
-    hex_to_hsla_argb(&color, highlight_alpha::MENTION)
+    highlight_argb(HighlightColorKind::Mention, highlight_alpha::MENTION)
         .unwrap_or_else(|| hsla(0.97, 0.6, 0.35, highlight_alpha::MENTION))
 }
 
 /// Mention highlight border - same color as background but full opacity
 pub fn mention_border() -> Hsla {
-    let color = crate::backend::settings::get_mention_color();
-    hex_to_hsla(&color).unwrap_or_else(|| hsla(0.97, 0.6, 0.35, 1.0))
+    highlight_opaque(HighlightColorKind::Mention).unwrap_or_else(|| hsla(0.97, 0.6, 0.35, 1.0))
 }
 
 /// First message background
 pub fn first_message_bg() -> Hsla {
-    let color = crate::backend::settings::get_first_message_color();
-    hex_to_hsla_argb(&color, highlight_alpha::FIRST_MESSAGE)
-        .unwrap_or_else(|| hsla(0.38, 0.7, 0.45, highlight_alpha::FIRST_MESSAGE))
+    highlight_argb(
+        HighlightColorKind::FirstMessage,
+        highlight_alpha::FIRST_MESSAGE,
+    )
+    .unwrap_or_else(|| hsla(0.38, 0.7, 0.45, highlight_alpha::FIRST_MESSAGE))
 }
 
 /// First message border
 pub fn first_message_border() -> Hsla {
-    let color = crate::backend::settings::get_first_message_color();
-    hex_to_hsla(&color).unwrap_or_else(|| hsla(0.38, 0.7, 0.45, 1.0))
+    highlight_opaque(HighlightColorKind::FirstMessage).unwrap_or_else(|| hsla(0.38, 0.7, 0.45, 1.0))
 }
 
 /// Reply-thread highlight background
 pub fn thread_highlight_bg() -> Hsla {
-    let color = crate::backend::settings::get_thread_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::REPLY_THREAD)
+    highlight_argb(HighlightColorKind::Thread, highlight_alpha::REPLY_THREAD)
         .unwrap_or_else(|| hsla(0.06, 0.5, 0.35, highlight_alpha::REPLY_THREAD))
 }
 
 /// Reply-thread highlight border
 pub fn thread_highlight_border() -> Hsla {
-    let color = crate::backend::settings::get_thread_highlight_color();
-    hex_to_hsla(&color).unwrap_or_else(|| hsla(0.06, 0.5, 0.35, 1.0))
+    highlight_opaque(HighlightColorKind::Thread).unwrap_or_else(|| hsla(0.06, 0.5, 0.35, 1.0))
 }
 
 /// Highlighted message background (filter/keyword highlight, similarity, etc.)
 pub fn highlighted_message_bg() -> Hsla {
-    let color = crate::backend::settings::get_phrase_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::HIGHLIGHTED)
+    highlight_argb(HighlightColorKind::Phrase, highlight_alpha::HIGHLIGHTED)
         .unwrap_or_else(|| hsla(0.12, 0.9, 0.55, highlight_alpha::HIGHLIGHTED))
 }
 
 /// Channel-point redemption background (teal)
 pub fn redeem_bg() -> Hsla {
-    let color = crate::backend::settings::get_redeem_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::REDEEMED)
+    highlight_argb(HighlightColorKind::Redeem, highlight_alpha::REDEEMED)
         .unwrap_or_else(|| hsla(0.52, 0.67, 0.33, highlight_alpha::REDEEMED))
 }
 
 /// Self-message background (blue)
 pub fn self_message_bg() -> Hsla {
-    let color = crate::backend::settings::get_self_message_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::SELF_MESSAGE)
-        .unwrap_or_else(|| hsla(0.58, 1.0, 0.43, highlight_alpha::SELF_MESSAGE))
+    highlight_argb(
+        HighlightColorKind::SelfMessage,
+        highlight_alpha::SELF_MESSAGE,
+    )
+    .unwrap_or_else(|| hsla(0.58, 1.0, 0.43, highlight_alpha::SELF_MESSAGE))
 }
 
 /// Self-message border (blue, opaque)
 pub fn self_message_border() -> Hsla {
-    let color = crate::backend::settings::get_self_message_highlight_color();
-    hex_to_hsla(&color).unwrap_or_else(|| hsla(0.58, 1.0, 0.43, 1.0))
+    highlight_opaque(HighlightColorKind::SelfMessage).unwrap_or_else(|| hsla(0.58, 1.0, 0.43, 1.0))
 }
 
 /// Elevated / Hype Chat background (amber)
 pub fn elevated_bg() -> Hsla {
-    let color = crate::backend::settings::get_elevated_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::ELEVATED)
+    highlight_argb(HighlightColorKind::Elevated, highlight_alpha::ELEVATED)
         .unwrap_or_else(|| hsla(0.1, 1.0, 0.63, highlight_alpha::ELEVATED))
 }
 
 /// Elevated / Hype Chat border (amber, opaque)
 pub fn elevated_border() -> Hsla {
-    let color = crate::backend::settings::get_elevated_highlight_color();
-    hex_to_hsla(&color).unwrap_or_else(|| hsla(0.1, 1.0, 0.63, 1.0))
+    highlight_opaque(HighlightColorKind::Elevated).unwrap_or_else(|| hsla(0.1, 1.0, 0.63, 1.0))
 }
 
 /// Subscription message background
 pub fn subscription_bg() -> Hsla {
-    let color = crate::backend::settings::get_subscription_color();
-    hex_to_hsla_argb(&color, highlight_alpha::SUBSCRIPTION)
-        .unwrap_or_else(|| hsla(0.75, 0.6, 0.5, highlight_alpha::SUBSCRIPTION))
+    highlight_argb(
+        HighlightColorKind::Subscription,
+        highlight_alpha::SUBSCRIPTION,
+    )
+    .unwrap_or_else(|| hsla(0.75, 0.6, 0.5, highlight_alpha::SUBSCRIPTION))
 }
 
 /// Subscription message border
 pub fn subscription_border() -> Hsla {
-    let color = crate::backend::settings::get_subscription_color();
-    hex_to_hsla(&color).unwrap_or_else(|| hsla(0.75, 0.6, 0.5, 1.0))
+    highlight_opaque(HighlightColorKind::Subscription).unwrap_or_else(|| hsla(0.75, 0.6, 0.5, 1.0))
 }
 
 /// Raid message background
 pub fn raid_bg() -> Hsla {
-    let color = crate::backend::settings::get_raid_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::HIGHLIGHTED)
+    highlight_argb(HighlightColorKind::Raid, highlight_alpha::HIGHLIGHTED)
         .unwrap_or_else(|| hsla(0.75, 0.6, 0.5, highlight_alpha::HIGHLIGHTED))
 }
 
 /// Bits badge background
 pub fn bits_bg() -> Hsla {
-    let color = crate::backend::settings::get_bits_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::HIGHLIGHTED)
+    highlight_argb(HighlightColorKind::Bits, highlight_alpha::HIGHLIGHTED)
         .unwrap_or_else(|| hsla(0.12, 0.9, 0.55, highlight_alpha::HIGHLIGHTED))
 }
 
 /// Announcement background (default; see [`announcement_bg_for`] for Helix color variants)
 pub fn announcement_bg() -> Hsla {
-    let color = crate::backend::settings::get_announcement_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::ANNOUNCEMENT)
-        .unwrap_or_else(|| hsla(0.85, 1.0, 0.7, highlight_alpha::ANNOUNCEMENT))
+    highlight_argb(
+        HighlightColorKind::Announcement,
+        highlight_alpha::ANNOUNCEMENT,
+    )
+    .unwrap_or_else(|| hsla(0.85, 1.0, 0.7, highlight_alpha::ANNOUNCEMENT))
 }
 
 /// Announcement background for a specific Helix announcement color variant.
@@ -1165,21 +1400,21 @@ pub fn announcement_bg_for(variant: Option<&str>) -> Hsla {
 
 /// Watch streak background
 pub fn watchstreak_bg() -> Hsla {
-    let color = crate::backend::settings::get_watchstreak_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::WATCH_STREAK)
-        .unwrap_or_else(|| hsla(0.10, 0.9, 0.55, highlight_alpha::WATCH_STREAK))
+    highlight_argb(
+        HighlightColorKind::WatchStreak,
+        highlight_alpha::WATCH_STREAK,
+    )
+    .unwrap_or_else(|| hsla(0.10, 0.9, 0.55, highlight_alpha::WATCH_STREAK))
 }
 
 /// Watch streak border
 pub fn watchstreak_border() -> Hsla {
-    let color = crate::backend::settings::get_watchstreak_highlight_color();
-    hex_to_hsla(&color).unwrap_or_else(|| hsla(0.10, 0.9, 0.55, 1.0))
+    highlight_opaque(HighlightColorKind::WatchStreak).unwrap_or_else(|| hsla(0.10, 0.9, 0.55, 1.0))
 }
 
 /// Phrase highlight background (muted red)
 pub fn phrase_bg() -> Hsla {
-    let color = crate::backend::settings::get_phrase_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::PHRASE)
+    highlight_argb(HighlightColorKind::Phrase, highlight_alpha::PHRASE)
         .unwrap_or_else(|| hsla(0.98, 0.34, 0.37, highlight_alpha::PHRASE))
 }
 
@@ -1193,16 +1428,15 @@ pub fn custom_highlight_bg(color: Option<&str>) -> Option<Hsla> {
 /// `automod_highlight_color`; the default `#404040` grey renders as a
 /// semi-transparent wash so caught text stays legible.
 pub fn automod_bg() -> Hsla {
-    let color = crate::backend::settings::get_automod_highlight_color();
-    hex_to_hsla_argb(&color, highlight_alpha::AUTOMOD)
+    highlight_argb(HighlightColorKind::AutoMod, highlight_alpha::AUTOMOD)
         .unwrap_or_else(|| hsla(0.0, 0.0, 0.25, highlight_alpha::AUTOMOD))
 }
 
 /// AutoMod-held message left border: the configured grey at a stronger,
 /// near-opaque alpha so the bar reads distinctly from the row wash.
 pub fn automod_border() -> Hsla {
-    let color = crate::backend::settings::get_automod_highlight_color();
-    let mut border = hex_to_hsla(&color).unwrap_or_else(|| hsla(0.0, 0.0, 0.35, 1.0));
+    let mut border =
+        highlight_opaque(HighlightColorKind::AutoMod).unwrap_or_else(|| hsla(0.0, 0.0, 0.35, 1.0));
     border.a = 0.85;
     border
 }
@@ -1310,9 +1544,9 @@ thread_local! {
     /// Direct-mapped memo, one slot per [`ContrastRole`].
     ///
     /// The theme cache key is an atomic pair, so a hit costs two relaxed loads
-    /// and never takes the settings mutex. The accent itself is deliberately
-    /// *not* memoized on that key: `SettingsEvent::AccentChanged` does not bump
-    /// the theme version, and the Appearance page previews accent edits live.
+    /// and never takes the settings mutex. Each slot also compares the surface
+    /// and preferred color, because callers pass surfaces that are not part of
+    /// that key.
     static CONTRAST_TOKENS: Cell<[Option<ContrastToken>; CONTRAST_ROLE_COUNT]> =
         const { Cell::new([None; CONTRAST_ROLE_COUNT]) };
 }
@@ -1618,22 +1852,31 @@ mod settings_contrast_tests {
 
     #[test]
     fn settings_switch_palette_clears_non_text_contrast_on_light_and_dark_groups() {
-        // #F8F9FB is the resolved default light settings group fill.
+        // #F8F9FB is the resolved default light settings group fill; the dark
+        // groups are Dark's and Midnight's surfaces.
         let light_group = rgb(248, 249, 251);
-        let dark_group = rgb(15, 15, 15);
-
-        for (track, group) in [
-            (settings_switch_on_track(true, true), light_group),
-            (settings_switch_on_track(true, false), light_group),
-            (settings_switch_on_track(false, true), dark_group),
-            (settings_switch_on_track(false, false), dark_group),
-            (settings_switch_off_track(true, true), light_group),
-            (settings_switch_off_track(true, false), light_group),
-            (settings_switch_off_track(false, true), dark_group),
-            (settings_switch_off_track(false, false), dark_group),
-        ] {
-            assert!(contrast_ratio(track, group) >= CONTRAST_NON_TEXT_MIN);
-            assert!(contrast_ratio(text_on(track), track) >= CONTRAST_NON_TEXT_MIN);
+        for dark_group in [DARK_SURFACES.surface, MIDNIGHT_SURFACES.surface] {
+            for (track, group) in [
+                (settings_switch_on_track(true, true), light_group),
+                (settings_switch_on_track(true, false), light_group),
+                (settings_switch_on_track(false, true), dark_group),
+                (settings_switch_on_track(false, false), dark_group),
+                (settings_switch_off_track(true, true), light_group),
+                (settings_switch_off_track(true, false), light_group),
+                (settings_switch_off_track(false, true), dark_group),
+                (settings_switch_off_track(false, false), dark_group),
+            ] {
+                assert!(contrast_ratio(track, group) >= CONTRAST_NON_TEXT_MIN);
+                assert!(contrast_ratio(text_on(track), track) >= CONTRAST_NON_TEXT_MIN);
+                for round in [true, false] {
+                    assert!(
+                        contrast_ratio(
+                            quantized_switch_color(track, round),
+                            quantized_switch_color(group, round)
+                        ) >= CONTRAST_NON_TEXT_MIN
+                    );
+                }
+            }
         }
 
         // The on state must remain neutral even when the accent changes.
@@ -1651,6 +1894,59 @@ mod settings_contrast_tests {
             settings_switch_off_track(false, true),
             settings_switch_off_track(false, false)
         );
+    }
+
+    #[test]
+    fn off_switch_reads_dim_and_on_switch_reads_lit_at_a_glance() {
+        use settings::SwitchOnStyle;
+        let light_group = rgb(248, 249, 251);
+        for surface in [
+            light_group,
+            DARK_SURFACES.surface,
+            MIDNIGHT_SURFACES.surface,
+        ] {
+            let light = surface.l > 0.5;
+            for enabled in [true, false] {
+                let accent = DEFAULT_ACCENT;
+                let on =
+                    resolve_switch_track(SwitchOnStyle::Neutral, true, enabled, surface, accent);
+                let off =
+                    resolve_switch_track(SwitchOnStyle::Neutral, false, enabled, surface, accent);
+                let on_knob = resolve_switch_knob(on, surface, true);
+                let off_knob = resolve_switch_knob(off, surface, false);
+                for (track, knob) in [(on, on_knob), (off, off_knob)] {
+                    assert!(contrast_ratio(knob, track) >= CONTRAST_NON_TEXT_MIN);
+                    for round in [true, false] {
+                        assert!(
+                            contrast_ratio(
+                                quantized_switch_color(knob, round),
+                                quantized_switch_color(track, round)
+                            ) >= CONTRAST_NON_TEXT_MIN
+                        );
+                    }
+                }
+                // The off knob takes the surface's tone instead of being the
+                // brightest (dark themes) or darkest (light) part of the
+                // control, and the on track stands further from the surface.
+                assert_eq!(off_knob.l > 0.5, light, "surface={surface:?}");
+                assert!(contrast_ratio(on, surface) > contrast_ratio(off, surface));
+            }
+        }
+        // Custom surfaces where the surface tone cannot clear 3:1 on the off
+        // track fall back to the strongest knob.
+        for surface in [rgb(107, 114, 128), rgb(0, 0, 220), rgb(127, 134, 255)] {
+            for enabled in [true, false] {
+                let off = resolve_switch_track(
+                    SwitchOnStyle::Neutral,
+                    false,
+                    enabled,
+                    surface,
+                    DEFAULT_ACCENT,
+                );
+                let knob = resolve_switch_knob(off, surface, false);
+                assert!(contrast_ratio(knob, off) >= CONTRAST_NON_TEXT_MIN);
+            }
+        }
     }
 
     #[test]
@@ -1879,9 +2175,9 @@ mod user_color_tests {
     /// The built-in Light, Dark and Midnight chat backgrounds (`bg_void`).
     fn chat_backgrounds() -> [Hsla; 3] {
         [
-            hsla(0.0, 0.0, 0.96, 1.0),
-            hsla(0.0, 0.0, 0.02, 1.0),
-            hsla(240.0 / 360.0, 0.15, 0.01, 1.0),
+            LIGHT_SURFACES.void,
+            DARK_SURFACES.void,
+            MIDNIGHT_SURFACES.void,
         ]
     }
 
@@ -1904,35 +2200,36 @@ mod user_color_tests {
     /// Twitch's standard username palette, then white, black, yellow, cyan,
     /// navy, gray, pink, midnight blue and purple.
     const PINNED: [(u32, u32, u32); 24] = [
-        (0xFF0000, 0xE30000, 0xFF0000),
-        (0x0000FF, 0x0000FF, 0x6161FF),
-        (0x00FF00, 0x008300, 0x00FF00),
-        (0xB22222, 0xB22222, 0xD93A3A),
-        (0xFF7F50, 0xD13800, 0xFF7F50),
-        (0x9ACD32, 0x5C7A1E, 0x9ACD32),
-        (0xFF4500, 0xD13800, 0xFF4500),
-        (0x2E8B57, 0x2A7F50, 0x2E8B57),
-        (0xDAA520, 0x8E6B15, 0xDAA520),
-        (0xD2691E, 0xB05819, 0xD2691E),
-        (0x5F9EA0, 0x48797A, 0x5F9EA0),
-        (0x1E90FF, 0x006FDA, 0x1E90FF),
-        (0xFF69B4, 0xDC006E, 0xFF69B4),
-        (0x8A2BE2, 0x8A2BE2, 0x9D4DE7),
-        (0x00FF7F, 0x008241, 0x00FF7F),
-        (0xFFFFFF, 0x717171, 0xFFFFFF),
-        (0x000000, 0x000000, 0x767676),
-        (0xFFFF00, 0x757500, 0xFFFF00),
-        (0x00FFFF, 0x007E7E, 0x00FFFF),
-        (0x000080, 0x000080, 0x6161FF),
-        (0x808080, 0x717171, 0x808080),
-        (0xFFC0CB, 0xE20028, 0xFFC0CB),
-        (0x191970, 0x191970, 0x6868DD),
-        (0x800080, 0x800080, 0xD100D1),
+        (0xFF0000, 0xD50000, 0xFF0000),
+        (0x0000FF, 0x0000FF, 0x6767FF),
+        (0x00FF00, 0x007B00, 0x00FF00),
+        (0xB22222, 0xB22222, 0xDB4444),
+        (0xFF7F50, 0xC33400, 0xFF7F50),
+        (0x9ACD32, 0x56721C, 0x9ACD32),
+        (0xFF4500, 0xC33500, 0xFF4500),
+        (0x2E8B57, 0x27774B, 0x2E8B57),
+        (0xDAA520, 0x846413, 0xDAA520),
+        (0xD2691E, 0xA55218, 0xD2691E),
+        (0x5F9EA0, 0x447172, 0x5F9EA0),
+        (0x1E90FF, 0x0067CC, 0x1E90FF),
+        (0xFF69B4, 0xCE0067, 0xFF69B4),
+        (0x8A2BE2, 0x8A2BE2, 0xA154E8),
+        (0x00FF7F, 0x007A3D, 0x00FF7F),
+        (0xFFFFFF, 0x696969, 0xFFFFFF),
+        (0x000000, 0x000000, 0x7B7B7B),
+        (0xFFFF00, 0x6D6D00, 0xFFFF00),
+        (0x00FFFF, 0x007676, 0x00FFFF),
+        (0x000080, 0x000080, 0x6767FF),
+        (0x808080, 0x696969, 0x808080),
+        (0xFFC0CB, 0xD40025, 0xFFC0CB),
+        (0x191970, 0x191970, 0x6E6EDF),
+        (0x800080, 0x800080, 0xD900D9),
     ];
 
     #[test]
     fn user_colors_on_default_chat_backgrounds_match_pinned_values() {
         let [light, dark, _] = chat_backgrounds();
+        let (light, dark) = (user_color_reference(light), user_color_reference(dark));
         for (input, on_light, on_dark) in PINNED {
             let color = rgb_hex(input);
             assert_eq!(
@@ -1945,6 +2242,35 @@ mod user_color_tests {
                 on_dark,
                 "#{input:06X} on dark"
             );
+        }
+    }
+
+    #[test]
+    fn pale_names_clear_aa_on_light_chat_after_eight_bit_rounding() {
+        let [light, dark, midnight] = chat_backgrounds();
+        let light_rows = [
+            light,
+            opaque_composite(light, hsla(0.0, 0.0, 0.0, 0.04)),
+            user_color_reference(light),
+        ];
+        // Light tan, bright cyan and light periwinkle.
+        for input in [0xD2B48C, 0x00FFFF, 0xCCCCFF] {
+            let color = rgb_hex(input);
+            let out = readable_user_color(color, user_color_reference(light));
+            let painted = rgb_hex(to_hex(out));
+            assert!(
+                contrast_ratio(painted, light) >= CONTRAST_TEXT_MIN,
+                "#{input:06X}"
+            );
+            for row in light_rows {
+                assert!(
+                    contrast_ratio(out, row) >= CONTRAST_TEXT_MIN,
+                    "#{input:06X} on {row:?}"
+                );
+            }
+            for surface in [dark, midnight] {
+                assert_eq!(user_color_reference(surface), surface);
+            }
         }
     }
 
@@ -2004,11 +2330,156 @@ mod user_color_tests {
     }
 }
 
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn stack(surfaces: &SurfaceStack) -> [Hsla; 4] {
+        [
+            surfaces.void,
+            surfaces.plate,
+            surfaces.surface,
+            surfaces.elevated,
+        ]
+    }
+
+    #[test]
+    fn dark_surfaces_are_ordered_and_a_visible_step_above_midnight() {
+        let dark = stack(&DARK_SURFACES);
+        let midnight = stack(&MIDNIGHT_SURFACES);
+        for pair in dark.windows(2) {
+            assert!(pair[0].l < pair[1].l, "{pair:?}");
+            assert!(relative_luminance(pair[0]) < relative_luminance(pair[1]));
+        }
+        for (dark, midnight) in dark.into_iter().zip(midnight) {
+            assert!(dark.l - midnight.l >= 0.04, "{dark:?} vs {midnight:?}");
+            assert!(relative_luminance(dark) > relative_luminance(midnight));
+        }
+        assert!(DARK_HOVER.l > DARK_SURFACES.elevated.l);
+    }
+
+    #[test]
+    fn theme_previews_follow_the_live_constants_and_tell_dark_from_midnight() {
+        let dark = theme_preview_surfaces(ThemeMode::Dark);
+        let midnight = theme_preview_surfaces(ThemeMode::Midnight);
+        let light = theme_preview_surfaces(ThemeMode::Light);
+        assert_ne!(dark.background, midnight.background);
+        assert!(dark.background.l - midnight.background.l >= 0.04);
+        assert_ne!(dark.sidebar, midnight.sidebar);
+        assert_eq!(dark.background, DARK_SURFACES.void);
+        assert_eq!(midnight.sidebar, MIDNIGHT_SURFACES.plate);
+        assert_eq!(light.border, LIGHT_BORDER);
+        for preview in [dark, midnight, light] {
+            for color in [
+                preview.background,
+                preview.sidebar,
+                preview.border,
+                preview.text,
+            ] {
+                assert_eq!(color.a, 1.0);
+            }
+            assert!(contrast_ratio(preview.text, preview.background) >= CONTRAST_TEXT_MIN);
+        }
+    }
+
+    #[test]
+    fn dark_chrome_still_reads_on_every_dark_surface() {
+        let mut surfaces = stack(&DARK_SURFACES).to_vec();
+        surfaces.push(DARK_HOVER);
+        for surface in surfaces {
+            assert!(
+                contrast_ratio(DARK_TEXT_MUTED, surface) >= CONTRAST_TEXT_MIN,
+                "{surface:?}"
+            );
+            assert!(
+                contrast_ratio(TEXT_TERTIARY.dark, surface) >= CONTRAST_TEXT_MIN,
+                "{surface:?}"
+            );
+        }
+        for surface in stack(&DARK_SURFACES) {
+            assert!(contrast_ratio(DARK_BORDER, surface) >= CONTRAST_RULE_MIN);
+            assert!(contrast_ratio(DARK_BORDER_SUBTLE, surface) >= CONTRAST_SUBTLE_RULE_MIN);
+            let hovered = opaque_composite(surface, hsla(0.0, 0.0, 1.0, 0.06));
+            assert!(contrast_ratio(hovered, surface) >= 1.1, "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn fixed_semantic_colors_read_on_their_surface_family() {
+        let light_surfaces = [
+            LIGHT_SURFACES.void,
+            LIGHT_SURFACES.plate,
+            LIGHT_SURFACES.surface,
+            // A light custom palette's typical cream surface.
+            hsla(44.0 / 360.0, 0.87, 0.94, 1.0),
+        ];
+        let mut dark_surfaces = stack(&DARK_SURFACES).to_vec();
+        dark_surfaces.extend(stack(&MIDNIGHT_SURFACES));
+        for (pair, minimum) in [
+            (&TEXT_TERTIARY, CONTRAST_TEXT_MIN),
+            (&LINK, CONTRAST_TEXT_MIN),
+            (&OPENED_LINK, CONTRAST_TEXT_MIN),
+            (&SIGNAL_GREEN, CONTRAST_NON_TEXT_MIN),
+            (&SIGNAL_RED, CONTRAST_NON_TEXT_MIN),
+            (&SIGNAL_YELLOW, CONTRAST_NON_TEXT_MIN),
+        ] {
+            for surface in light_surfaces {
+                assert!(
+                    contrast_ratio(pair.light, surface) >= minimum,
+                    "{:?} on {surface:?}",
+                    pair.light
+                );
+                // The dark variant is what a light custom palette used to get.
+                assert!(contrast_ratio(pair.light, surface) > contrast_ratio(pair.dark, surface));
+            }
+            for &surface in &dark_surfaces {
+                assert!(
+                    contrast_ratio(pair.dark, surface) >= minimum,
+                    "{:?} on {surface:?}",
+                    pair.dark
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn accent_and_highlight_edits_are_visible_on_the_next_read() {
+        let original_accent = settings::get_primary_accent_color();
+        let original_mention = settings::get_highlight_color(HighlightColorKind::Mention);
+
+        settings::set_primary_accent_color("#123456".to_string());
+        settings::set_highlight_color(HighlightColorKind::Mention, "#80A1B2C3".to_string());
+        let first_accent = accent();
+        let first_mention = (mention_bg(), mention_border());
+
+        settings::set_primary_accent_color("#654321".to_string());
+        settings::set_highlight_color(HighlightColorKind::Mention, "#C3B2A1".to_string());
+        let second_accent = accent();
+        let second_mention = (mention_bg(), mention_border());
+
+        settings::set_primary_accent_color(original_accent);
+        settings::set_highlight_color(HighlightColorKind::Mention, original_mention);
+
+        if current_theme() != ThemeMode::ThemeFile {
+            assert_eq!(first_accent, hex_to_hsla("#123456").unwrap());
+            assert_eq!(second_accent, hex_to_hsla("#654321").unwrap());
+        }
+        assert_eq!(first_mention.0, hex_to_hsla_argb("#80A1B2C3", 0.0).unwrap());
+        assert_eq!(first_mention.1, hex_to_hsla("#A1B2C3").unwrap());
+        assert_eq!(
+            second_mention.0,
+            hex_to_hsla_argb("#C3B2A1", highlight_alpha::MENTION).unwrap()
+        );
+        assert_eq!(second_mention.1, hex_to_hsla("#C3B2A1").unwrap());
+    }
+}
+
 /// Create an HSLA color from components
 /// h: 0.0-1.0 (hue)
 /// s: 0.0-1.0 (saturation)
 /// l: 0.0-1.0 (lightness)
 /// a: 0.0-1.0 (alpha)
-fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {
+const fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {
     Hsla { h, s, l, a }
 }

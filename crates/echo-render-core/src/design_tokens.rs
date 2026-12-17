@@ -186,12 +186,40 @@ impl FontSize {
 // ============================================================================
 
 /// Standard sizes for common UI elements
+///
+/// # Icon scale
+/// - `ICON_XS` (12px): Inline glyphs in chips and dense rows
+/// - `ICON_SM` (14px): Icons beside body text, small buttons
+/// - `ICON_MD` (16px): Standard toolbar and button icons
+/// - `ICON_LG` (24px): Empty states, prominent actions
+///
+/// # Control height scale
+/// - `CONTROL_XS` (22px): Chips, inline tags, dense toggles
+/// - `CONTROL_SM` (24px): Compact buttons in toolbars and rows
+/// - `CONTROL_MD` (28px): Standard buttons and inputs (same as `BUTTON_SM`)
+/// - `CONTROL_LG` (32px): Prominent buttons, dialog actions
 pub struct Sizes;
 
 impl Sizes {
     // Icons
+    /// Extra small icon: 12px - Chips, dense rows
+    pub const ICON_XS: f32 = 12.0;
+    /// Small icon: 14px - Beside body text, small buttons
+    pub const ICON_SM: f32 = 14.0;
+    /// Medium icon: 16px - Toolbar and button icons
+    pub const ICON_MD: f32 = 16.0;
     /// Large icon: 24px
     pub const ICON_LG: f32 = 24.0;
+
+    // Controls
+    /// Extra small control height: 22px - Chips, inline tags
+    pub const CONTROL_XS: f32 = 22.0;
+    /// Small control height: 24px - Compact toolbar buttons
+    pub const CONTROL_SM: f32 = 24.0;
+    /// Medium control height: 28px - Standard buttons and inputs
+    pub const CONTROL_MD: f32 = 28.0;
+    /// Large control height: 32px - Prominent buttons, dialog actions
+    pub const CONTROL_LG: f32 = 32.0;
 
     // Buttons
     /// Button height small: 28px
@@ -277,5 +305,25 @@ mod tests {
             FontSize::DISPLAY,
         ]);
         assert_eq!(FontSize::XS, 11.0);
+    }
+
+    #[test]
+    fn icon_and_control_scales_are_ordered() {
+        assert_strictly_increasing(&[
+            Sizes::ICON_XS,
+            Sizes::ICON_SM,
+            Sizes::ICON_MD,
+            Sizes::ICON_LG,
+        ]);
+        assert_strictly_increasing(&[
+            Sizes::CONTROL_XS,
+            Sizes::CONTROL_SM,
+            Sizes::CONTROL_MD,
+            Sizes::CONTROL_LG,
+        ]);
+        assert_eq!(Sizes::CONTROL_MD, Sizes::BUTTON_SM);
+        // An icon must fit inside the control it is sized for.
+        assert_strictly_increasing(&[Sizes::ICON_XS, Sizes::CONTROL_XS]);
+        assert_strictly_increasing(&[Sizes::ICON_MD, Sizes::CONTROL_MD]);
     }
 }
