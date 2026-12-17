@@ -91,6 +91,7 @@ fn merged_feed_signature(
     backend::streamer_mode::should_hide_mod_actions().hash(&mut hasher);
     backend::streamer_mode::should_hide_automod_terms().hash(&mut hasher);
     colors::render_key().hash(&mut hasher);
+    colors::highlight_render_key().hash(&mut hasher);
     unread_mentions.len().hash(&mut hasher);
 
     mentions.len().hash(&mut hasher);

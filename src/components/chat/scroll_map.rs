@@ -520,6 +520,7 @@ mod tests {
 
     #[test]
     fn kept_marker_decisions_match_a_full_recompute_for_every_change_of_rows() {
+        let _live_colors = crate::theme::colors::live_color_test_lock();
         let mut classified_incrementally = 0usize;
         let mut rows_seen = 0usize;
         for seed in 0..30 {

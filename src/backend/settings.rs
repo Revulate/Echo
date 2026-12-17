@@ -51,6 +51,7 @@ static LAYOUT_SETTINGS_VERSION: AtomicU64 = AtomicU64::new(0);
 /// Theme lookups run for every painted color, so their caches gate on this
 /// atomic instead of reading the theme string out of the settings mutex.
 static THEME_SETTINGS_VERSION: AtomicU64 = AtomicU64::new(0);
+static HIGHLIGHT_COLORS_VERSION: AtomicU64 = AtomicU64::new(0);
 
 /// Bumped whenever the filter rule set changes. The ignore-phrase replace pass
 /// caches its compiled Replace rules keyed by this version so it only recompiles
@@ -957,12 +958,22 @@ pub fn get_layout_settings_version() -> u64 {
 
 /// Current theme settings version (monotonic).
 ///
-/// Bumped by every `ThemeChanged`, `AccentChanged` and `HighlightColorChanged`
-/// broadcast, so theme caches (including the parsed accent and highlight
-/// colors) can key on it without locking the settings mutex per color lookup.
+/// Bumped by every `ThemeChanged` and `AccentChanged` broadcast, so theme
+/// caches (including the parsed accent) can key on it without locking the
+/// settings mutex per color lookup.
 #[inline]
 pub fn get_theme_settings_version() -> u64 {
     THEME_SETTINGS_VERSION.load(Ordering::Acquire)
+}
+
+/// Highlight color version (monotonic), bumped by every
+/// `HighlightColorChanged` broadcast.
+///
+/// Kept apart from [`get_theme_settings_version`] so a highlight color drag
+/// does not rebuild retained UI that only depends on the theme.
+#[inline]
+pub fn get_highlight_colors_version() -> u64 {
+    HIGHLIGHT_COLORS_VERSION.load(Ordering::Acquire)
 }
 
 /// Broadcast a settings change event to all subscribers.
@@ -976,11 +987,12 @@ pub fn broadcast_settings_event(event: SettingsEvent) {
     }
     if matches!(
         event,
-        SettingsEvent::ThemeChanged
-            | SettingsEvent::AccentChanged
-            | SettingsEvent::HighlightColorChanged
+        SettingsEvent::ThemeChanged | SettingsEvent::AccentChanged
     ) {
         THEME_SETTINGS_VERSION.fetch_add(1, Ordering::Release);
+    }
+    if matches!(event, SettingsEvent::HighlightColorChanged) {
+        HIGHLIGHT_COLORS_VERSION.fetch_add(1, Ordering::Release);
     }
     let count = SETTINGS_BROADCAST_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     if let Some(tx) = SETTINGS_TX.get() {

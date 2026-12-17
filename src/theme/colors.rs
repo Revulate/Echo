@@ -211,15 +211,22 @@ pub fn normalize_user_color(color: Hsla) -> Hsla {
 
 /// The surface a username's contrast is measured against.
 ///
-/// On a light chat background that is the background under the light hover
-/// wash, the darkest fill a row routinely shows (the zebra overlay is
-/// lighter). Measured against the bare background, pale names (tan, cyan,
-/// periwinkle) landed on the 4.5:1 boundary, dipped below it after 8-bit
-/// rounding, and fell to about 4:1 on hovered or zebra rows. Dark chat keeps
-/// the bare background.
+/// Where names are darkened (black reads better on the background, and still
+/// does under the wash) that is the background under the light hover wash,
+/// the darkest fill a row routinely shows (the zebra overlay is lighter).
+/// A darker name only gains contrast on the lighter bare background, so one
+/// target covers both. Measured against the bare background, pale names (tan,
+/// cyan, periwinkle) landed on the 4.5:1 boundary, dipped below it after 8-bit
+/// rounding, and fell to about 4:1 on hovered or zebra rows.
+///
+/// Where names are lightened the reference stays the bare background: a
+/// darker reference would stop a lightened name short of 4.5:1 on it. The
+/// direction is decided by luminance, as [`readable_user_color`] decides it,
+/// not by HSL lightness, which calls a saturated blue such as #4040FF light.
 fn user_color_reference(chat_background: Hsla) -> Hsla {
-    if chat_background.l > 0.5 {
-        opaque_composite(chat_background, hsla(0.0, 0.0, 0.0, LIGHT_HOVER_WASH))
+    let washed = opaque_composite(chat_background, hsla(0.0, 0.0, 0.0, LIGHT_HOVER_WASH));
+    if text_on_aa(chat_background).l == 0.0 && text_on_aa(washed).l == 0.0 {
+        washed
     } else {
         chat_background
     }
@@ -436,15 +443,14 @@ pub struct ThemePreviewSurfaces {
     pub text: Hsla,
 }
 
-/// Preview colors for `mode`, whichever theme is active.
+/// Preview colors for a built-in theme, whichever theme is active.
 ///
-/// Built-in themes read the same constants the live theme resolves from, so a
-/// card cannot drift from its theme. Custom and theme-file modes read their
-/// stored palettes, falling back to Dark for an unparseable entry. Window
-/// transparency is ignored.
+/// Reads the same constants the live theme resolves from, so a card cannot
+/// drift from its theme. Window transparency is ignored. Custom and theme-file
+/// modes have no fixed preview and get Dark's.
 pub fn theme_preview_surfaces(mode: ThemeMode) -> ThemePreviewSurfaces {
     match mode {
-        ThemeMode::Dark => ThemePreviewSurfaces {
+        ThemeMode::Dark | ThemeMode::Custom | ThemeMode::ThemeFile => ThemePreviewSurfaces {
             background: DARK_SURFACES.void,
             sidebar: DARK_SURFACES.plate,
             border: DARK_BORDER,
@@ -462,24 +468,6 @@ pub fn theme_preview_surfaces(mode: ThemeMode) -> ThemePreviewSurfaces {
             border: LIGHT_BORDER,
             text: LIGHT_TEXT_PRIMARY,
         },
-        ThemeMode::Custom | ThemeMode::ThemeFile => {
-            let palette = if mode == ThemeMode::ThemeFile {
-                settings::get_custom_theme_file_palette()
-                    .unwrap_or_else(settings::get_custom_palette)
-            } else {
-                settings::get_custom_palette()
-            };
-            let dark = theme_preview_surfaces(ThemeMode::Dark);
-            let slot = |slot: PaletteSlot, fallback: Hsla| {
-                hex_to_hsla(slot.hex(&palette)).unwrap_or(fallback)
-            };
-            ThemePreviewSurfaces {
-                background: slot(PaletteSlot::BgVoid, dark.background),
-                sidebar: slot(PaletteSlot::BgPlate, dark.sidebar),
-                border: slot(PaletteSlot::Border, dark.border),
-                text: slot(PaletteSlot::TextPrimary, dark.text),
-            }
-        }
     }
 }
 
@@ -682,13 +670,14 @@ fn switch_accent() -> Hsla {
 /// One highlight color as stored, parsed but not yet given a default alpha.
 type StoredRgba = Option<(u8, u8, u8, Option<u8>)>;
 
-/// Accent and highlight colors parsed from settings once per theme cache key.
+/// Accent and highlight colors parsed from settings once per
+/// [`SettingsColorsKey`].
 ///
 /// The row paint path resolves highlight tints and borders per visible
 /// highlighted row; reading them straight from settings took the settings
-/// mutex and cloned a string each time. Accent and highlight edits broadcast
-/// `AccentChanged` / `HighlightColorChanged`, which bump the settings-side
-/// theme version, so the next read after an edit sees the new value.
+/// mutex and cloned a string each time. `AccentChanged` bumps the theme
+/// version and `HighlightColorChanged` the separate highlight version, so the
+/// next read after an edit sees the new value.
 #[derive(Clone, Copy)]
 struct SettingsColors {
     accent: Hsla,
@@ -697,12 +686,22 @@ struct SettingsColors {
 }
 
 thread_local! {
-    static SETTINGS_COLORS_CACHE: Cell<Option<(ThemeCacheKey, SettingsColors)>> =
+    static SETTINGS_COLORS_CACHE: Cell<Option<(SettingsColorsKey, SettingsColors)>> =
         const { Cell::new(None) };
 }
 
+/// The theme cache key plus the highlight color version.
+type SettingsColorsKey = (ThemeCacheKey, u64);
+
+/// Version of the user's highlight colors, for retained UI that holds a
+/// painted highlight color (a tab's mention tint, an activity row's source
+/// bar). Theme and accent changes are covered by [`render_key`] instead.
+pub fn highlight_render_key() -> u64 {
+    settings::get_highlight_colors_version()
+}
+
 fn settings_colors() -> SettingsColors {
-    let key = theme_cache_key();
+    let key = (theme_cache_key(), highlight_render_key());
     SETTINGS_COLORS_CACHE.with(|cache| {
         if let Some((cached_key, colors)) = cache.get()
             && cached_key == key
@@ -923,11 +922,17 @@ struct SurfacePair {
 }
 
 impl SurfacePair {
-    /// Classifies by the resolved surface rather than the [`ThemeMode`], so a
-    /// light custom palette or theme file gets the variant tuned for light
-    /// surfaces instead of one tuned for dark chat.
+    /// The variant for colors drawn on the app surfaces.
     fn resolve(&self) -> Hsla {
-        if is_light_surface() {
+        self.resolve_on(bg_surface())
+    }
+
+    /// Classifies by the background the color is painted on rather than the
+    /// [`ThemeMode`], so a light custom palette or theme file gets the variant
+    /// tuned for light backgrounds. Luminance decides, as it does for text on
+    /// a fill; HSL lightness would call a saturated blue light.
+    fn resolve_on(&self, background: Hsla) -> Hsla {
+        if text_on_aa(background).l == 0.0 {
             self.light
         } else {
             self.dark
@@ -1056,11 +1061,12 @@ pub fn border() -> Hsla {
     )
 }
 
-/// Dark rules sit about as far above Dark's surfaces as Midnight's sit above
-/// its own: `border` clears [`CONTRAST_RULE_MIN`] on `bg_elevated`,
-/// `border_subtle` clears [`CONTRAST_SUBTLE_RULE_MIN`] there.
-const DARK_BORDER: Hsla = hsla(240.0 / 360.0, 0.04, 0.27, 1.0);
-const DARK_BORDER_SUBTLE: Hsla = hsla(240.0 / 360.0, 0.04, 0.20, 1.0);
+/// The lightest values that keep Dark's rules visible on every Dark fill up
+/// to `bg_hover` (hovered rows draw rules too): `border` clears
+/// [`CONTRAST_RULE_MIN`] there, `border_subtle` clears
+/// [`CONTRAST_SUBTLE_RULE_MIN`].
+const DARK_BORDER: Hsla = hsla(240.0 / 360.0, 0.04, 0.28, 1.0);
+const DARK_BORDER_SUBTLE: Hsla = hsla(240.0 / 360.0, 0.04, 0.23, 1.0);
 const LIGHT_BORDER: Hsla = hsla(0.0, 0.0, 0.72, 1.0);
 const MIDNIGHT_BORDER: Hsla = hsla(240.0 / 360.0, 0.10, 0.24, 1.0);
 
@@ -1151,13 +1157,15 @@ const SIGNAL_YELLOW: SurfacePair = SurfacePair {
 };
 
 /// Link color (info blue)
+///
+/// Links are painted on the chat background, so they classify by it.
 pub fn link() -> Hsla {
-    LINK.resolve()
+    LINK.resolve_on(bg_void())
 }
 
 /// A link launched from Echo during this session; kept legible in both themes.
 pub fn opened_link() -> Hsla {
-    OPENED_LINK.resolve()
+    OPENED_LINK.resolve_on(bg_void())
 }
 
 /// Success color
@@ -2274,6 +2282,19 @@ mod user_color_tests {
         }
     }
 
+    #[test]
+    fn names_lightened_on_a_saturated_chat_background_clear_aa_on_it() {
+        // HSL lightness 0.63, but white reads better than black on it.
+        let blue = rgb_hex(0x4040FF);
+        assert_eq!(user_color_reference(blue), blue);
+        let mut colors: Vec<Hsla> = PINNED.iter().map(|&(input, _, _)| rgb_hex(input)).collect();
+        colors.extend([0xD2B48C, 0x00FFFF, 0xCCCCFF].map(rgb_hex));
+        for color in colors {
+            let out = readable_user_color(color, user_color_reference(blue));
+            assert!(contrast_ratio(out, blue) >= CONTRAST_TEXT_MIN, "{color:?}");
+        }
+    }
+
     fn assert_readable(color: Hsla, surface: Hsla) {
         let out = readable_user_color(color, surface);
         let context = format!("color={color:?}, surface={surface:?}, out={out:?}");
@@ -2328,6 +2349,15 @@ mod user_color_tests {
             }
         }
     }
+}
+
+/// Held by a test that edits the live accent or highlight colors, and by any
+/// test that compares two reads of them, so the edits cannot land in between.
+#[cfg(test)]
+pub(crate) fn live_color_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -2397,9 +2427,19 @@ mod palette_tests {
                 "{surface:?}"
             );
         }
+        let mut ruled = stack(&DARK_SURFACES).to_vec();
+        ruled.push(DARK_HOVER);
+        for surface in ruled {
+            assert!(
+                contrast_ratio(DARK_BORDER, surface) >= CONTRAST_RULE_MIN,
+                "{surface:?}"
+            );
+            assert!(
+                contrast_ratio(DARK_BORDER_SUBTLE, surface) >= CONTRAST_SUBTLE_RULE_MIN,
+                "{surface:?}"
+            );
+        }
         for surface in stack(&DARK_SURFACES) {
-            assert!(contrast_ratio(DARK_BORDER, surface) >= CONTRAST_RULE_MIN);
-            assert!(contrast_ratio(DARK_BORDER_SUBTLE, surface) >= CONTRAST_SUBTLE_RULE_MIN);
             let hovered = opaque_composite(surface, hsla(0.0, 0.0, 1.0, 0.06));
             assert!(contrast_ratio(hovered, surface) >= 1.1, "{surface:?}");
         }
@@ -2425,6 +2465,7 @@ mod palette_tests {
             (&SIGNAL_YELLOW, CONTRAST_NON_TEXT_MIN),
         ] {
             for surface in light_surfaces {
+                assert_eq!(pair.resolve_on(surface), pair.light);
                 assert!(
                     contrast_ratio(pair.light, surface) >= minimum,
                     "{:?} on {surface:?}",
@@ -2433,7 +2474,13 @@ mod palette_tests {
                 // The dark variant is what a light custom palette used to get.
                 assert!(contrast_ratio(pair.light, surface) > contrast_ratio(pair.dark, surface));
             }
+            // Saturated blue: HSL lightness 0.63 but a dark background.
+            assert_eq!(
+                pair.resolve_on(hsla(240.0 / 360.0, 1.0, 0.63, 1.0)),
+                pair.dark
+            );
             for &surface in &dark_surfaces {
+                assert_eq!(pair.resolve_on(surface), pair.dark);
                 assert!(
                     contrast_ratio(pair.dark, surface) >= minimum,
                     "{:?} on {surface:?}",
@@ -2445,8 +2492,27 @@ mod palette_tests {
 
     #[test]
     fn accent_and_highlight_edits_are_visible_on_the_next_read() {
-        let original_accent = settings::get_primary_accent_color();
-        let original_mention = settings::get_highlight_color(HighlightColorKind::Mention);
+        /// Puts the live accent and mention color back even if the test
+        /// panics, so tests running in parallel never see the test values.
+        struct Restore {
+            accent: String,
+            mention: String,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                settings::set_primary_accent_color(std::mem::take(&mut self.accent));
+                settings::set_highlight_color(
+                    HighlightColorKind::Mention,
+                    std::mem::take(&mut self.mention),
+                );
+            }
+        }
+        let _live_colors = live_color_test_lock();
+        let restore = Restore {
+            accent: settings::get_primary_accent_color(),
+            mention: settings::get_highlight_color(HighlightColorKind::Mention),
+        };
+        let highlight_version = highlight_render_key();
 
         settings::set_primary_accent_color("#123456".to_string());
         settings::set_highlight_color(HighlightColorKind::Mention, "#80A1B2C3".to_string());
@@ -2458,9 +2524,9 @@ mod palette_tests {
         let second_accent = accent();
         let second_mention = (mention_bg(), mention_border());
 
-        settings::set_primary_accent_color(original_accent);
-        settings::set_highlight_color(HighlightColorKind::Mention, original_mention);
+        drop(restore);
 
+        assert!(highlight_render_key() > highlight_version);
         if current_theme() != ThemeMode::ThemeFile {
             assert_eq!(first_accent, hex_to_hsla("#123456").unwrap());
             assert_eq!(second_accent, hex_to_hsla("#654321").unwrap());
