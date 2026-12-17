@@ -31,7 +31,7 @@ use crate::state::{
     is_placeholder,
 };
 use crate::theme::colors;
-use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes, Spacing};
 pub(crate) use crate::utils::apply_main_window_always_on_top;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -3636,7 +3636,8 @@ impl EchoApp {
     /// the pointer so chat rows, usernames, links and tooltips underneath do not
     /// react to a pointer that is only passing through. Because it also hides
     /// the root's mouse handlers, it tracks the drop target and finishes the
-    /// drop itself, and it paints the full-span edge drop preview.
+    /// drop itself, and it paints the container-edge drop targets and the
+    /// preview of a hovered one.
     fn render_pane_drag_shield(
         &self,
         cursor: Option<CursorStyle>,
@@ -3646,8 +3647,7 @@ impl EchoApp {
         if !layout.is_dragging_pane() {
             return None;
         }
-        let split_area = layout.split_area_bounds();
-        let edge_preview = layout.root_edge_preview();
+        let split_layout = self.split_layout.clone();
         let accent = colors::accent();
         Some(
             div()
@@ -3672,31 +3672,41 @@ impl EchoApp {
                 .child(
                     canvas(
                         |_bounds, _window, _cx| {},
-                        move |_bounds, _: (), window, _cx| {
-                            // Thin edge hints say the outer edges are drop targets too.
-                            if let Some(area) = split_area {
-                                let hint = px(3.0);
-                                let hints = [
-                                    Bounds::new(area.origin, size(area.size.width, hint)),
-                                    Bounds::new(
-                                        point(area.origin.x, area.bottom() - hint),
-                                        size(area.size.width, hint),
+                        move |_bounds, _: (), window, cx| {
+                            // The split tree renders after this shield is
+                            // built and lays the bands out then, so read them
+                            // at paint time to draw this frame's.
+                            let layout = split_layout.read(cx);
+                            let edge_preview = layout.edge_drop_preview();
+                            // A thin line on the outer side of each edge band
+                            // says that container edge is a drop target too.
+                            let hint = px(3.0);
+                            for band in &layout.edge_bands().bands {
+                                let direction = band.direction;
+                                let band = band.bounds;
+                                let line = match direction {
+                                    AddSplitDirection::Top => {
+                                        Bounds::new(band.origin, size(band.size.width, hint))
+                                    }
+                                    AddSplitDirection::Bottom => Bounds::new(
+                                        point(band.origin.x, band.bottom() - hint),
+                                        size(band.size.width, hint),
                                     ),
-                                    Bounds::new(area.origin, size(hint, area.size.height)),
-                                    Bounds::new(
-                                        point(area.right() - hint, area.origin.y),
-                                        size(hint, area.size.height),
+                                    AddSplitDirection::Left => {
+                                        Bounds::new(band.origin, size(hint, band.size.height))
+                                    }
+                                    AddSplitDirection::Right => Bounds::new(
+                                        point(band.right() - hint, band.origin.y),
+                                        size(hint, band.size.height),
                                     ),
-                                ];
-                                for bounds in hints {
-                                    window.paint_quad(fill(bounds, accent.opacity(0.35)));
-                                }
+                                };
+                                window.paint_quad(fill(line, accent.opacity(0.35)));
                             }
                             if let Some(preview) = edge_preview {
-                                window.paint_quad(fill(preview, accent.opacity(0.18)));
+                                window.paint_quad(fill(preview, colors::split_preview_fill()));
                                 window.paint_quad(outline(
                                     preview,
-                                    accent.opacity(0.85),
+                                    colors::split_preview_border(),
                                     BorderStyle::Solid,
                                 ));
                             }
@@ -4524,12 +4534,15 @@ impl EchoApp {
         let layout_locked = self.app_state.read(cx).active_tab().is_locked;
         let split_ctx = {
             let layout_state = self.split_layout.read(cx);
-            let drop = layout_state.drop_target().map(|t| {
-                (
-                    crate::managers::SplitLayoutManager::path_key(&t.target_path),
-                    t.zone,
-                )
-            });
+            let drop = layout_state
+                .drop_target()
+                .filter(|t| !t.container_edge)
+                .map(|t| {
+                    (
+                        crate::managers::SplitLayoutManager::path_key(&t.target_path),
+                        t.zone,
+                    )
+                });
             SplitRenderContext {
                 highlights_enabled,
                 is_dragging: layout_state.is_dragging_pane(),
@@ -4539,6 +4552,13 @@ impl EchoApp {
                 hovered: layout_state.hovered_split().cloned(),
             }
         };
+
+        let show_edge_bands = split_ctx.add_split_mode && !split_ctx.is_dragging;
+        let edge_bands_needed = show_edge_bands || split_ctx.is_dragging;
+        self.split_layout.update(cx, |manager, _| {
+            manager.refresh_edge_bands(layout, layout_locked, edge_bands_needed);
+        });
+        let edge_band_layer = self.render_edge_band_layer(show_edge_bands, cx);
 
         self.split_layout
             .update(cx, |layout, _| layout.begin_hit_area_pass());
@@ -4630,6 +4650,7 @@ impl EchoApp {
             .gap_0()
             .bg(colors::bg_void())
             .child(split_tree)
+            .children(edge_band_layer)
             .children(activity_sidebar)
     }
 
@@ -4759,12 +4780,14 @@ impl EchoApp {
                             move |bounds, _window, cx| {
                                 entity.update(cx, |app, cx| {
                                     let hover_changed = app.split_layout.update(cx, |layout, _| {
-                                        layout.register_leaf_bounds(
+                                        let moved = layout.register_leaf_bounds(
                                             bounds_split_id,
                                             path_key,
                                             bounds,
                                         );
-                                        layout.recompute_hovered_split()
+                                        // Edge bands are laid out from these
+                                        // bounds, so a move redraws them.
+                                        (layout.recompute_hovered_split() || moved)
                                             && layout.is_add_split_mode_active()
                                     });
                                     if hover_changed {
@@ -5563,12 +5586,14 @@ impl EchoApp {
                             app.file_drop_targets
                                 .insert(split_id, (drop_channel.clone(), bounds));
                             let hover_changed = app.split_layout.update(cx, |layout, _| {
-                                layout.register_leaf_bounds(
+                                let moved = layout.register_leaf_bounds(
                                     Some(split_id),
                                     path_key_for_canvas.clone(),
                                     bounds,
                                 );
-                                layout.recompute_hovered_split()
+                                // Edge bands are laid out from these bounds,
+                                // so a move redraws them.
+                                (layout.recompute_hovered_split() || moved)
                                     && layout.is_add_split_mode_active()
                             });
                             if hover_changed {
@@ -6590,8 +6615,8 @@ impl EchoApp {
 
         self.app_state.update(cx, |state, _cx| {
             let workspace = state.active_tab_mut();
-            if target.root_edge {
-                workspace.move_split_to_edge(&source_path, zone);
+            if target.container_edge {
+                workspace.move_split_to_container_edge(&source_path, &target_path, zone);
                 return;
             }
             match zone {
@@ -6664,20 +6689,208 @@ impl EchoApp {
         direction: AddSplitDirection,
         cx: &mut Context<Self>,
     ) {
+        self.add_placeholder_split(cx, |tab| {
+            tab.insert_placeholder_split_adjacent_to_path(&target_path, direction)
+        });
+    }
+
+    /// Insert an empty split into the active tab with `insert`, which returns
+    /// the new split's path, then focus it and save the layout.
+    fn add_placeholder_split(
+        &mut self,
+        cx: &mut Context<Self>,
+        insert: impl FnOnce(&mut crate::state::TabState) -> Option<Vec<usize>>,
+    ) {
         if self.refuse_locked_split_layout(cx) {
             return;
         }
-        let new_path = self.app_state.update(cx, |state, _cx| {
-            state
-                .active_tab_mut()
-                .insert_placeholder_split_adjacent_to_path(&target_path, direction)
-        });
+        let new_path = self
+            .app_state
+            .update(cx, |state, _cx| insert(state.active_tab_mut()));
 
         if let Some(path) = new_path {
             self.set_active_split(path, cx);
         }
         self.save_workspace_layout(cx);
         cx.notify();
+    }
+
+    /// Add a new empty split along one edge of the container at
+    /// `container_path` (the whole tab when empty), spanning that edge.
+    pub fn add_split_at_container_edge(
+        &mut self,
+        container_path: Vec<usize>,
+        direction: AddSplitDirection,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_placeholder_split(cx, |tab| {
+            tab.insert_placeholder_split_at_container_edge(&container_path, direction)
+        });
+    }
+
+    /// The Ctrl+Alt "+" bands along the container edges of the active tab,
+    /// with the area a hovered band's new split will take, as one absolute
+    /// layer over the split tree. The panes underneath keep their size, so
+    /// holding or releasing the chord never re-lays out chat.
+    fn render_edge_band_layer(
+        &mut self,
+        visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !visible {
+            let stale = self
+                .split_layout
+                .update(cx, |layout, _| layout.take_hovered_edge_band());
+            if let Some((path, direction)) = stale {
+                crate::components::overlays::clear_global_tooltip_if_source(
+                    &crate::managers::split_layout_manager::EdgeBand::tooltip_source(
+                        &path, direction,
+                    ),
+                );
+            }
+            return None;
+        }
+
+        let (area, bands, hovered) = {
+            let layout = self.split_layout.read(cx);
+            let edge_bands = layout.edge_bands();
+            (
+                edge_bands.area?,
+                edge_bands.bands.clone(),
+                layout.hovered_edge_band().cloned(),
+            )
+        };
+        let is_hovered = |band: &crate::managers::split_layout_manager::EdgeBand| {
+            hovered.as_ref().is_some_and(|(path, direction)| {
+                *path == band.container_path && *direction == band.direction
+            })
+        };
+        let preview = bands
+            .iter()
+            .find(|band| is_hovered(band))
+            .map(|band| band.preview);
+
+        let mut layer = div().absolute().inset_0();
+        if let Some(preview) = preview {
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(preview.origin.x - area.origin.x)
+                    .top(preview.origin.y - area.origin.y)
+                    .w(preview.size.width)
+                    .h(preview.size.height)
+                    .bg(colors::split_preview_fill())
+                    .border_1()
+                    .border_color(colors::split_preview_border()),
+            );
+        }
+        for band in bands {
+            layer = layer.child(self.render_edge_band(band, area.origin, cx));
+        }
+        Some(layer.into_any_element())
+    }
+
+    /// One edge band: a "+" button spanning its container's edge.
+    fn render_edge_band(
+        &self,
+        band: crate::managers::split_layout_manager::EdgeBand,
+        origin: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        /// Below this the "+" no longer reads, so a thin band shows only its fill.
+        const MIN_BAND_ICON_PX: f32 = 6.0;
+
+        let width: f32 = band.bounds.size.width.into();
+        let height: f32 = band.bounds.size.height.into();
+        let icon_px = (width.min(height) - 2.0 * Spacing::XXS).min(Sizes::ICON_SM);
+        let direction = band.direction;
+        let label = band.label();
+        let path_key = SplitLayoutManager::path_key(&band.container_path);
+        let tooltip_source = crate::managers::split_layout_manager::EdgeBand::tooltip_source(
+            &band.container_path,
+            direction,
+        );
+        let hover_key = (band.container_path.clone(), direction);
+        let container_path = band.container_path;
+        let accent = colors::accent();
+        // The bands exist only while the chord is held, so they take pointer
+        // and assistive-technology activation but never a place in Tab order.
+        let activate = Rc::new(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+            crate::components::overlays::clear_global_tooltip();
+            this.split_layout.update(cx, |layout, _| {
+                layout.dismiss_add_split_overlay_until_release();
+            });
+            this.add_split_at_container_edge(container_path.clone(), direction, cx);
+            cx.stop_propagation();
+        }));
+        let a11y_activate = Rc::clone(&activate);
+
+        div()
+            .id(ElementId::Name(
+                format!("edge-band-{direction:?}-{path_key}").into(),
+            ))
+            .absolute()
+            .left(band.bounds.origin.x - origin.x)
+            .top(band.bounds.origin.y - origin.y)
+            .w(band.bounds.size.width)
+            .h(band.bounds.size.height)
+            .rounded(Radii::sm())
+            .bg(accent.opacity(0.22))
+            .border_1()
+            .border_color(accent.opacity(0.6))
+            .hover(move |style| {
+                style
+                    .bg(accent.opacity(0.45))
+                    .border_color(accent.opacity(0.95))
+            })
+            .cursor_pointer()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .role(Role::Button)
+            .aria_label(label)
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                if *hovered {
+                    crate::components::overlays::show_text_tooltip(
+                        window.window_handle(),
+                        tooltip_source.clone(),
+                        label.to_string(),
+                        window.mouse_position(),
+                    );
+                } else {
+                    crate::components::overlays::clear_global_tooltip_if_source_in_window(
+                        window.window_handle(),
+                        &tooltip_source,
+                    );
+                }
+                let changed = this.split_layout.update(cx, |layout, _| {
+                    if *hovered {
+                        layout.set_hovered_edge_band(Some(hover_key.clone()))
+                    } else if layout.hovered_edge_band() == Some(&hover_key) {
+                        layout.set_hovered_edge_band(None)
+                    } else {
+                        false
+                    }
+                });
+                if changed {
+                    cx.notify();
+                }
+            }))
+            .on_activate_without_tab_stop(move |event, window, cx| activate(event, window, cx))
+            .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
+                a11y_activate(&ClickEvent::default(), window, cx)
+            })
+            .when(icon_px >= MIN_BAND_ICON_PX, |band_element| {
+                band_element.child(
+                    svg()
+                        .path("icons/plus.svg")
+                        .size(px(icon_px))
+                        .flex_shrink_0()
+                        .text_color(colors::text_on_accent_contrast()),
+                )
+            })
+            .into_any_element()
     }
 
     /// Render the drag ghost when dragging a split pane
@@ -6698,8 +6911,9 @@ impl EchoApp {
     /// Draws a translucent scrim over the split, directional add-split buttons
     /// anchored to the four edges, a centered move handle that starts a drag,
     /// and a half-pane preview of where the new split will land while a
-    /// directional button is hovered. Edge buttons hide on panes too small to
-    /// show them.
+    /// directional button is hovered. The buttons keep clear of the edge bands
+    /// that run along the split's sides, and edge buttons hide when the room
+    /// left between those bands is too small to show them.
     fn render_add_split_buttons(
         &self,
         path: Vec<usize>,
@@ -6713,12 +6927,20 @@ impl EchoApp {
         const EDGE_INSET_PX: f32 = 12.0;
 
         let path_key = SplitLayoutManager::path_key(&path);
-        let wide_enough = pane_width > MIN_BUTTON_AXIS_PX;
-        let high_enough = pane_height > MIN_BUTTON_AXIS_PX;
+        let (hovered_direction, band_insets) = {
+            let layout = self.split_layout.read(cx);
+            (
+                layout.hovered_add_direction(),
+                layout.edge_bands().leaf_insets(&path_key),
+            )
+        };
+        let inner_width = (pane_width - band_insets.left - band_insets.right).max(0.0);
+        let inner_height = (pane_height - band_insets.top - band_insets.bottom).max(0.0);
+        let wide_enough = inner_width > MIN_BUTTON_AXIS_PX;
+        let high_enough = inner_height > MIN_BUTTON_AXIS_PX;
 
-        let center_x = (pane_width - BUTTON_PX) / 2.0;
-        let center_y = (pane_height - BUTTON_PX) / 2.0;
-        let hovered_direction = self.split_layout.read(cx).hovered_add_direction();
+        let center_x = band_insets.left + (inner_width - BUTTON_PX) / 2.0;
+        let center_y = band_insets.top + (inner_height - BUTTON_PX) / 2.0;
 
         let mut overlay = modal_backdrop_style()
             .id(ElementId::Name(format!("split-overlay-{path_key}").into()))
@@ -6729,7 +6951,6 @@ impl EchoApp {
         if let Some(direction) = hovered_direction {
             let (left, top, width, height) =
                 SplitLayoutManager::add_split_preview_rect(direction, pane_width, pane_height);
-            let accent = colors::accent();
             overlay = overlay.child(
                 div()
                     .absolute()
@@ -6737,26 +6958,34 @@ impl EchoApp {
                     .top(px(top))
                     .w(px(width))
                     .h(px(height))
-                    .bg(accent.opacity(0.18))
+                    .bg(colors::split_preview_fill())
                     .border_1()
-                    .border_color(accent.opacity(0.85)),
+                    .border_color(colors::split_preview_border()),
             );
         }
 
         let mut buttons: Vec<(AddSplitDirection, f32, f32)> = Vec::with_capacity(4);
         if high_enough {
-            buttons.push((AddSplitDirection::Top, center_x, EDGE_INSET_PX));
+            buttons.push((
+                AddSplitDirection::Top,
+                center_x,
+                band_insets.top + EDGE_INSET_PX,
+            ));
             buttons.push((
                 AddSplitDirection::Bottom,
                 center_x,
-                pane_height - BUTTON_PX - EDGE_INSET_PX,
+                pane_height - band_insets.bottom - BUTTON_PX - EDGE_INSET_PX,
             ));
         }
         if wide_enough {
-            buttons.push((AddSplitDirection::Left, EDGE_INSET_PX, center_y));
+            buttons.push((
+                AddSplitDirection::Left,
+                band_insets.left + EDGE_INSET_PX,
+                center_y,
+            ));
             buttons.push((
                 AddSplitDirection::Right,
-                pane_width - BUTTON_PX - EDGE_INSET_PX,
+                pane_width - band_insets.right - BUTTON_PX - EDGE_INSET_PX,
                 center_y,
             ));
         }
@@ -6788,11 +7017,11 @@ impl EchoApp {
         size: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let icon = match direction {
-            AddSplitDirection::Top => "↑",
-            AddSplitDirection::Bottom => "↓",
-            AddSplitDirection::Left => "←",
-            AddSplitDirection::Right => "→",
+        let (label, icon) = match direction {
+            AddSplitDirection::Top => ("Add split above", "icons/chevron-up.svg"),
+            AddSplitDirection::Bottom => ("Add split below", "icons/chevron-down.svg"),
+            AddSplitDirection::Left => ("Add split to the left", "icons/chevron-left.svg"),
+            AddSplitDirection::Right => ("Add split to the right", "icons/chevron-right.svg"),
         };
 
         let path_key = SplitLayoutManager::path_key(&path);
@@ -6816,6 +7045,8 @@ impl EchoApp {
             .justify_center()
             .hover(|s| s.bg(colors::accent_hover()))
             .shadow_md()
+            .role(Role::Button)
+            .aria_label(label)
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 let next = hovered.then_some(direction);
                 let changed = this.split_layout.update(cx, |layout, _| {
@@ -6837,11 +7068,11 @@ impl EchoApp {
                 cx.stop_propagation();
             }))
             .child(
-                div()
-                    .text_size(px(FontSize::MD))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(colors::text_on_accent_contrast())
-                    .child(icon),
+                svg()
+                    .path(icon)
+                    .size(px(Sizes::ICON_MD))
+                    .flex_shrink_0()
+                    .text_color(colors::text_on_accent_contrast()),
             )
     }
 

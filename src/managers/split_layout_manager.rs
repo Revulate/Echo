@@ -5,6 +5,7 @@
 //! - Resize drag operations (divider drag)
 //! - Pane drag-drop (Ctrl+drag to reorder)
 //! - Drop zone visualization
+//! - Container edge bands (Ctrl+Alt add-split and drag drop targets)
 //! - Active split tracking
 //! - Hit testing and bounds tracking
 
@@ -120,6 +121,10 @@ pub struct SplitPaneDrag {
     /// A move also starts by simply dragging the split header past a
     /// threshold, and such a drag must survive the modifier being released.
     pub ctrl_initiated: bool,
+    /// Whether the pointer has left the dragged split since the drag began.
+    /// Edge bands lie over the panes, the source's own header included, so
+    /// until then a release must stay the no-op it is over the source.
+    pub left_source: bool,
 }
 
 /// A header press that becomes a pane drag once the pointer moves far enough.
@@ -137,20 +142,424 @@ pub struct PendingPaneDrag {
 /// Pointer travel required before a header press turns into a pane drag.
 pub const PANE_DRAG_THRESHOLD_PX: f32 = 15.0;
 
-/// Width of the band along each outer edge of the split area that drops a
-/// dragged split across the whole layout instead of beside one split.
-pub const ROOT_EDGE_DROP_BAND_PX: f32 = 24.0;
+/// Thickest an edge band grows.
+const EDGE_BAND_MAX_PX: f32 = 24.0;
+
+/// Share of a container's free cross size that one of its edge bands takes
+/// below [`EDGE_BAND_MAX_PX`].
+const EDGE_BAND_FRACTION: f32 = 0.1;
+
+/// Thinnest edge band still offered. A container too small for one shows no
+/// bands of its own and leaves the room to the containers inside it.
+const EDGE_BAND_MIN_PX: f32 = 8.0;
+
+/// Shortest edge band still offered, measured along its edge.
+const EDGE_BAND_MIN_LENGTH_PX: f32 = 32.0;
 
 /// Drop target when dragging a split
 #[derive(Clone)]
 pub struct SplitDropTarget {
-    /// Path to the target split
+    /// Path to the target split, or to the container for an edge drop.
     pub target_path: Vec<usize>,
     /// Drop zone within the target
     pub zone: DropZone,
-    /// The drop spans the whole layout along `zone` (a container edge drop);
-    /// `target_path` is then the root.
-    pub root_edge: bool,
+    /// The drop spans the whole container at `target_path` along `zone` (an
+    /// edge band drop) instead of landing beside one split.
+    pub container_edge: bool,
+}
+
+/// One "+" band along an edge of a split container (or of a tab holding a
+/// single split). Clicking it in add-split mode inserts a new split spanning
+/// that edge; dropping a dragged split on it moves the split there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EdgeBand {
+    /// Container whose edge the band lies on; empty for the whole tab.
+    pub container_path: Vec<usize>,
+    pub direction: AddSplitDirection,
+    /// Window-space rect that paints the band and takes its clicks and drops.
+    pub bounds: Bounds<Pixels>,
+    /// Window-space area the inserted split will occupy.
+    pub preview: Bounds<Pixels>,
+    /// Window-space rect of the container the band belongs to.
+    pub container_bounds: Bounds<Pixels>,
+    /// Children the container already stacks along `direction`, when the
+    /// inserted split joins them with an equal share instead of taking half.
+    pub stacked_children: Option<usize>,
+}
+
+impl EdgeBand {
+    pub fn drop_zone(&self) -> DropZone {
+        match self.direction {
+            AddSplitDirection::Top => DropZone::Top,
+            AddSplitDirection::Bottom => DropZone::Bottom,
+            AddSplitDirection::Left => DropZone::Left,
+            AddSplitDirection::Right => DropZone::Right,
+        }
+    }
+
+    /// Area a split dragged from `source_path` takes when dropped here. A
+    /// split dragged out of this container's own stack leaves it first, so
+    /// the stack it rejoins is one shorter than the one a new split joins.
+    pub fn drop_preview(&self, source_path: &[usize]) -> Bounds<Pixels> {
+        let leaves_this_stack = source_path
+            .split_last()
+            .is_some_and(|(_, parent)| parent == self.container_path.as_slice());
+        match self.stacked_children {
+            Some(children) if leaves_this_stack && children > 0 => edge_share_rect(
+                EdgeRect::from_bounds(self.container_bounds),
+                self.direction,
+                1.0 / children as f32,
+            )
+            .to_bounds(),
+            _ => self.preview,
+        }
+    }
+
+    /// Accessible name and tooltip. Below the tab level only a row (splits
+    /// side by side) has top and bottom bands and only a column has left and
+    /// right ones.
+    pub fn label(&self) -> &'static str {
+        match (self.container_path.is_empty(), self.direction) {
+            (true, AddSplitDirection::Top) => "Add split across the top of the tab",
+            (true, AddSplitDirection::Bottom) => "Add split across the bottom of the tab",
+            (true, AddSplitDirection::Left) => "Add split along the left of the tab",
+            (true, AddSplitDirection::Right) => "Add split along the right of the tab",
+            (false, AddSplitDirection::Top) => "Add split above this row",
+            (false, AddSplitDirection::Bottom) => "Add split below this row",
+            (false, AddSplitDirection::Left) => "Add split left of this column",
+            (false, AddSplitDirection::Right) => "Add split right of this column",
+        }
+    }
+
+    /// Global-tooltip source id, unique per band.
+    pub fn tooltip_source(container_path: &[usize], direction: AddSplitDirection) -> String {
+        format!(
+            "edge-band-{direction:?}-{}",
+            PathKey::from_path(container_path)
+        )
+    }
+}
+
+/// Room edge bands take from each side of a leaf, so the leaf's own Ctrl+Alt
+/// buttons stay clear of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EdgeInsets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+/// Every edge band of one split tree, laid out by [`layout_edge_bands`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EdgeBands {
+    /// Window-space bounds of the whole split area.
+    pub area: Option<Bounds<Pixels>>,
+    /// Bands in tree order, outer containers first. No two overlap.
+    pub bands: Vec<EdgeBand>,
+    pub leaf_insets: HashMap<PathKey, EdgeInsets>,
+}
+
+impl EdgeBands {
+    pub fn band_at(&self, pos: Point<Pixels>) -> Option<&EdgeBand> {
+        self.bands.iter().find(|band| band.bounds.contains(&pos))
+    }
+
+    pub fn band(
+        &self,
+        container_path: &[usize],
+        direction: AddSplitDirection,
+    ) -> Option<&EdgeBand> {
+        self.bands
+            .iter()
+            .find(|band| band.direction == direction && band.container_path == container_path)
+    }
+
+    pub fn leaf_insets(&self, leaf: &PathKey) -> EdgeInsets {
+        self.leaf_insets.get(leaf).copied().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EdgeRect {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl EdgeRect {
+    fn from_bounds(bounds: Bounds<Pixels>) -> Self {
+        Self {
+            left: bounds.origin.x.into(),
+            top: bounds.origin.y.into(),
+            right: bounds.right().into(),
+            bottom: bounds.bottom().into(),
+        }
+    }
+
+    fn width(self) -> f32 {
+        (self.right - self.left).max(0.0)
+    }
+
+    fn height(self) -> f32 {
+        (self.bottom - self.top).max(0.0)
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
+    fn to_bounds(self) -> Bounds<Pixels> {
+        Bounds::new(
+            point(px(self.left), px(self.top)),
+            size(px(self.width()), px(self.height())),
+        )
+    }
+}
+
+/// Lay out the edge bands of `root` from its painted leaf bounds.
+///
+/// Every container gets a band along both edges of its cross axis (a row
+/// above and below, a column left and right), and the tab itself along all
+/// four, so a single split can be flanked on every side. A container's
+/// bands sit inside its own bounds, below any band of an ancestor that runs
+/// along the same edge, so bands nest inward level by level and never
+/// overlap. A band is `EDGE_BAND_FRACTION` of the container's free cross
+/// size, at most [`EDGE_BAND_MAX_PX`]; a container left with less room than
+/// [`EDGE_BAND_MIN_PX`] or `EDGE_BAND_MIN_LENGTH_PX` gets no band on that
+/// edge. Nothing is laid out for a locked tab or while any leaf of the tree
+/// has no painted bounds.
+pub fn layout_edge_bands(
+    root: &SplitNode,
+    locked: bool,
+    leaf_bounds: impl Fn(&[usize]) -> Option<Bounds<Pixels>>,
+) -> EdgeBands {
+    if locked {
+        return EdgeBands::default();
+    }
+    let mut rects = HashMap::new();
+    let Some(area) = collect_node_rects(root, &mut Vec::new(), &leaf_bounds, &mut rects) else {
+        return EdgeBands::default();
+    };
+    let mut result = EdgeBands {
+        area: Some(area.to_bounds()),
+        ..EdgeBands::default()
+    };
+    place_edge_bands(
+        root,
+        &mut Vec::new(),
+        &rects,
+        EdgeInsets::default(),
+        &mut result,
+    );
+    result
+}
+
+fn collect_node_rects(
+    node: &SplitNode,
+    path: &mut Vec<usize>,
+    leaf_bounds: &impl Fn(&[usize]) -> Option<Bounds<Pixels>>,
+    rects: &mut HashMap<PathKey, EdgeRect>,
+) -> Option<EdgeRect> {
+    let rect = match node {
+        SplitNode::Leaf { .. } => EdgeRect::from_bounds(leaf_bounds(path.as_slice())?),
+        SplitNode::Split { children, .. } => {
+            let mut union: Option<EdgeRect> = None;
+            for (idx, child) in children.iter().enumerate() {
+                path.push(idx);
+                let child_rect = collect_node_rects(child, path, leaf_bounds, rects);
+                path.pop();
+                let child_rect = child_rect?;
+                union = Some(match union {
+                    Some(union) => union.union(child_rect),
+                    None => child_rect,
+                });
+            }
+            union?
+        }
+    };
+    rects.insert(PathKey::from_path(path), rect);
+    Some(rect)
+}
+
+fn edge_band_thickness(free_extent: f32) -> Option<f32> {
+    let thickness = (free_extent * EDGE_BAND_FRACTION).min(EDGE_BAND_MAX_PX);
+    (thickness >= EDGE_BAND_MIN_PX).then_some(thickness)
+}
+
+/// Children `node` already stacks along `direction`, when a split inserted
+/// on that edge joins them with an equal share. Mirrors
+/// `SplitNode::insert_node_at_container_edge`, which otherwise gives the new
+/// split half of the node.
+fn edge_stacked_children(node: &SplitNode, direction: AddSplitDirection) -> Option<usize> {
+    let stacked = match direction {
+        AddSplitDirection::Left | AddSplitDirection::Right => SplitOrientation::Vertical,
+        AddSplitDirection::Top | AddSplitDirection::Bottom => SplitOrientation::Horizontal,
+    };
+    match node {
+        SplitNode::Split {
+            orientation,
+            children,
+            ..
+        } if *orientation == stacked => Some(children.len()),
+        _ => None,
+    }
+}
+
+/// Area a split inserted on `direction`'s edge of `node` takes.
+fn edge_band_preview(node: &SplitNode, rect: EdgeRect, direction: AddSplitDirection) -> EdgeRect {
+    let share =
+        edge_stacked_children(node, direction).map_or(0.5, |children| 1.0 / (children + 1) as f32);
+    edge_share_rect(rect, direction, share)
+}
+
+/// The `share` of `rect` that lies against its `direction` edge.
+fn edge_share_rect(rect: EdgeRect, direction: AddSplitDirection, share: f32) -> EdgeRect {
+    match direction {
+        AddSplitDirection::Top => EdgeRect {
+            bottom: rect.top + rect.height() * share,
+            ..rect
+        },
+        AddSplitDirection::Bottom => EdgeRect {
+            top: rect.bottom - rect.height() * share,
+            ..rect
+        },
+        AddSplitDirection::Left => EdgeRect {
+            right: rect.left + rect.width() * share,
+            ..rect
+        },
+        AddSplitDirection::Right => EdgeRect {
+            left: rect.right - rect.width() * share,
+            ..rect
+        },
+    }
+}
+
+fn place_edge_bands(
+    node: &SplitNode,
+    path: &mut Vec<usize>,
+    rects: &HashMap<PathKey, EdgeRect>,
+    inherited: EdgeInsets,
+    out: &mut EdgeBands,
+) {
+    let Some(&rect) = rects.get(&PathKey::from_path(path)) else {
+        return;
+    };
+    let (rows, columns) = match node {
+        _ if path.is_empty() => (true, true),
+        SplitNode::Split {
+            orientation: SplitOrientation::Vertical,
+            ..
+        } => (true, false),
+        SplitNode::Split {
+            orientation: SplitOrientation::Horizontal,
+            ..
+        } => (false, true),
+        SplitNode::Leaf { .. } => (false, false),
+    };
+
+    let free = EdgeRect {
+        left: rect.left + inherited.left,
+        top: rect.top + inherited.top,
+        right: rect.right - inherited.right,
+        bottom: rect.bottom - inherited.bottom,
+    };
+    let across = if rows && free.width() >= EDGE_BAND_MIN_LENGTH_PX {
+        edge_band_thickness(free.height())
+    } else {
+        None
+    };
+    let top = across.unwrap_or(0.0);
+    let bottom = top;
+    let along = if columns && free.height() - top - bottom >= EDGE_BAND_MIN_LENGTH_PX {
+        edge_band_thickness(free.width())
+    } else {
+        None
+    };
+    let left = along.unwrap_or(0.0);
+    let right = left;
+
+    let mut push = |direction: AddSplitDirection, band: EdgeRect| {
+        out.bands.push(EdgeBand {
+            container_path: path.clone(),
+            direction,
+            bounds: band.to_bounds(),
+            preview: edge_band_preview(node, rect, direction).to_bounds(),
+            container_bounds: rect.to_bounds(),
+            stacked_children: edge_stacked_children(node, direction),
+        });
+    };
+    if across.is_some() {
+        push(
+            AddSplitDirection::Top,
+            EdgeRect {
+                bottom: free.top + top,
+                ..free
+            },
+        );
+        push(
+            AddSplitDirection::Bottom,
+            EdgeRect {
+                top: free.bottom - bottom,
+                ..free
+            },
+        );
+    }
+    if along.is_some() {
+        let span = EdgeRect {
+            top: free.top + top,
+            bottom: free.bottom - bottom,
+            ..free
+        };
+        push(
+            AddSplitDirection::Left,
+            EdgeRect {
+                right: span.left + left,
+                ..span
+            },
+        );
+        push(
+            AddSplitDirection::Right,
+            EdgeRect {
+                left: span.right - right,
+                ..span
+            },
+        );
+    }
+
+    let inner = EdgeRect {
+        left: free.left + left,
+        top: free.top + top,
+        right: free.right - right,
+        bottom: free.bottom - bottom,
+    };
+    let insets_within = |outer: EdgeRect| EdgeInsets {
+        top: (inner.top - outer.top).max(0.0),
+        right: (outer.right - inner.right).max(0.0),
+        bottom: (outer.bottom - inner.bottom).max(0.0),
+        left: (inner.left - outer.left).max(0.0),
+    };
+    match node {
+        SplitNode::Leaf { .. } => {
+            out.leaf_insets
+                .insert(PathKey::from_path(path), insets_within(rect));
+        }
+        SplitNode::Split { children, .. } => {
+            for (idx, child) in children.iter().enumerate() {
+                path.push(idx);
+                if let Some(&child_rect) = rects.get(&PathKey::from_path(path)) {
+                    place_edge_bands(child, path, rects, insets_within(child_rect), out);
+                }
+                path.pop();
+            }
+        }
+    }
 }
 
 /// Manager entity for split layout state and behavior
@@ -197,6 +606,13 @@ pub struct SplitLayoutManager {
     /// half-pane drop preview.
     pub hovered_add_direction: Option<AddSplitDirection>,
 
+    /// Edge bands of the active tab, laid out while add-split mode or a pane
+    /// drag needs them and empty otherwise.
+    edge_bands: EdgeBands,
+    /// Edge band under the pointer in add-split mode, which drives its
+    /// preview, as its container path and direction.
+    hovered_edge_band: Option<(Vec<usize>, AddSplitDirection)>,
+
     pub split_bounds: HashMap<PathKey, (f32, f32)>,
     split_minimums: HashMap<PathKey, (f32, f32)>,
 
@@ -225,6 +641,8 @@ impl SplitLayoutManager {
             hit_area_generation: 0,
             hovered_split: None,
             hovered_add_direction: None,
+            edge_bands: EdgeBands::default(),
+            hovered_edge_band: None,
             split_bounds: HashMap::new(),
             split_minimums: HashMap::new(),
             last_window_width: 1280.0,
@@ -413,6 +831,7 @@ impl SplitLayoutManager {
             source_path: source_path.clone(),
             channel,
             ctrl_initiated: ctrl,
+            left_source: false,
         });
         self.drag_drop.is_dragging = true;
         self.drag_drop.source_path = Some(source_path);
@@ -473,13 +892,24 @@ impl SplitLayoutManager {
     pub fn update_pane_drop_target(&mut self, pos: Point<Pixels>) {
         self.cursor_position = pos;
 
-        if let Some(zone) = self.root_edge_zone_at(pos) {
+        let over_source = self.pane_drag.as_ref().is_some_and(|drag| {
+            self.hit_area_for(&PathKey::from_path(&drag.source_path))
+                .is_some_and(|bounds| bounds.contains(&pos))
+        });
+        if !over_source && let Some(drag) = self.pane_drag.as_mut() {
+            drag.left_source = true;
+        }
+
+        let edge_target = self
+            .edge_drop_band_at(pos)
+            .map(|band| (band.container_path.clone(), band.drop_zone()));
+        if let Some((target_path, zone)) = edge_target {
+            self.drag_drop.hover_target = Some((target_path.clone(), zone));
             self.drop_target = Some(SplitDropTarget {
-                target_path: Vec::new(),
+                target_path,
                 zone,
-                root_edge: true,
+                container_edge: true,
             });
-            self.drag_drop.hover_target = Some((Vec::new(), zone));
             return;
         }
 
@@ -498,7 +928,7 @@ impl SplitLayoutManager {
                 self.drop_target = Some(SplitDropTarget {
                     target_path,
                     zone,
-                    root_edge: false,
+                    container_edge: false,
                 });
                 self.drag_drop.hover_target = self
                     .drop_target
@@ -511,68 +941,66 @@ impl SplitLayoutManager {
         self.drop_target = None;
     }
 
-    /// Bounds of the whole split area: the union of the live pane hit areas.
-    pub fn split_area_bounds(&self) -> Option<Bounds<Pixels>> {
-        let mut live = self
-            .split_hit_areas
-            .values()
-            .filter(|(_, generation)| self.is_live_generation(*generation))
-            .map(|(bounds, _)| *bounds);
-        let first = live.next()?;
-        Some(live.fold(first, |union, bounds| union.union(&bounds)))
+    /// Lay out the active tab's edge bands from the live pane bounds, or drop
+    /// them when neither add-split mode nor a pane drag needs them.
+    pub fn refresh_edge_bands(&mut self, root: &SplitNode, locked: bool, needed: bool) {
+        self.edge_bands = if needed {
+            layout_edge_bands(root, locked, |path| {
+                self.hit_area_for(&PathKey::from_path(path))
+            })
+        } else {
+            EdgeBands::default()
+        };
     }
 
-    /// The outer edge whose drop band contains `pos`, while a pane drag is
-    /// live and the layout has another pane to span across.
-    fn root_edge_zone_at(&self, pos: Point<Pixels>) -> Option<DropZone> {
+    pub fn edge_bands(&self) -> &EdgeBands {
+        &self.edge_bands
+    }
+
+    pub fn hovered_edge_band(&self) -> Option<&(Vec<usize>, AddSplitDirection)> {
+        self.hovered_edge_band.as_ref()
+    }
+
+    /// Record which edge band is hovered. Returns true when it changed.
+    pub fn set_hovered_edge_band(&mut self, band: Option<(Vec<usize>, AddSplitDirection)>) -> bool {
+        if self.hovered_edge_band == band {
+            return false;
+        }
+        self.hovered_edge_band = band;
+        true
+    }
+
+    /// Forget the hovered edge band once its layer is gone; a removed element
+    /// never reports that the pointer left it.
+    pub fn take_hovered_edge_band(&mut self) -> Option<(Vec<usize>, AddSplitDirection)> {
+        self.hovered_edge_band.take()
+    }
+
+    /// The edge band under `pos` that a live pane drag can drop on: none
+    /// until the pointer has left the dragged split once, and none while the
+    /// tab holds a single split.
+    fn edge_drop_band_at(&self, pos: Point<Pixels>) -> Option<&EdgeBand> {
         let drag = self.pane_drag.as_ref()?;
-        if drag.source_path.is_empty() {
+        if drag.source_path.is_empty() || !drag.left_source {
             return None;
         }
-        let area = self.split_area_bounds()?;
-        if !area.contains(&pos) {
-            return None;
-        }
-        let width: f32 = area.size.width.into();
-        let height: f32 = area.size.height.into();
-        let band_x = ROOT_EDGE_DROP_BAND_PX.min(width * 0.2);
-        let band_y = ROOT_EDGE_DROP_BAND_PX.min(height * 0.2);
-        let left: f32 = (pos.x - area.origin.x).into();
-        let top: f32 = (pos.y - area.origin.y).into();
-        let distances = [
-            (top, band_y, DropZone::Top),
-            (height - top, band_y, DropZone::Bottom),
-            (left, band_x, DropZone::Left),
-            (width - left, band_x, DropZone::Right),
-        ];
-        distances
-            .into_iter()
-            .filter(|(distance, band, _)| distance < band)
-            .min_by(|a, b| (a.0 / a.1).total_cmp(&(b.0 / b.1)))
-            .map(|(_, _, zone)| zone)
+        self.edge_bands.band_at(pos)
     }
 
-    /// Where a root-edge drop would land, in window coordinates: a quarter of
-    /// the split area along the hovered edge, spanning it fully.
-    pub fn root_edge_preview(&self) -> Option<Bounds<Pixels>> {
-        let target = self.drop_target.as_ref().filter(|t| t.root_edge)?;
-        let area = self.split_area_bounds()?;
-        let width = area.size.width;
-        let height = area.size.height;
-        let (origin, size) = match target.zone {
-            DropZone::Top => (area.origin, size(width, height * 0.25)),
-            DropZone::Bottom => (
-                point(area.origin.x, area.origin.y + height * 0.75),
-                size(width, height * 0.25),
-            ),
-            DropZone::Left => (area.origin, size(width * 0.25, height)),
-            DropZone::Right => (
-                point(area.origin.x + width * 0.75, area.origin.y),
-                size(width * 0.25, height),
-            ),
+    /// Where the current edge-band drop would land, in window coordinates.
+    pub fn edge_drop_preview(&self) -> Option<Bounds<Pixels>> {
+        let target = self.drop_target.as_ref().filter(|t| t.container_edge)?;
+        let drag = self.pane_drag.as_ref()?;
+        let direction = match target.zone {
+            DropZone::Top => AddSplitDirection::Top,
+            DropZone::Bottom => AddSplitDirection::Bottom,
+            DropZone::Left => AddSplitDirection::Left,
+            DropZone::Right => AddSplitDirection::Right,
             DropZone::Center => return None,
         };
-        Some(Bounds { origin, size })
+        self.edge_bands
+            .band(&target.target_path, direction)
+            .map(|band| band.drop_preview(&drag.source_path))
     }
 
     pub fn end_pane_drag(&mut self) -> Option<(SplitPaneDrag, SplitDropTarget)> {
@@ -593,22 +1021,27 @@ impl SplitLayoutManager {
         self.pane_drag.is_some()
     }
 
-    pub fn register_split_bounds(&mut self, path_key: PathKey, bounds: Bounds<Pixels>) {
+    /// Returns true when the split's bounds differ from the ones it last
+    /// registered.
+    pub fn register_split_bounds(&mut self, path_key: PathKey, bounds: Bounds<Pixels>) -> bool {
         self.split_hit_areas
-            .insert(path_key, (bounds, self.hit_area_generation));
+            .insert(path_key, (bounds, self.hit_area_generation))
+            .is_none_or(|(previous, _)| previous != bounds)
     }
 
+    /// Returns true when the leaf's bounds differ from the ones it last
+    /// registered.
     pub fn register_leaf_bounds(
         &mut self,
         split_id: Option<crate::state::SplitId>,
         path: PathKey,
         bounds: Bounds<Pixels>,
-    ) {
+    ) -> bool {
         if let Some(split_id) = split_id {
             self.painted_leaves
                 .insert(split_id, (path.clone(), bounds, self.hit_area_generation));
         }
-        self.register_split_bounds(path, bounds);
+        self.register_split_bounds(path, bounds)
     }
 
     pub fn painted_leaf_bounds(&self, root: &SplitNode) -> Option<Vec<(Vec<usize>, [f32; 4])>> {
@@ -1314,5 +1747,474 @@ impl SplitLayoutManager {
 impl Default for SplitLayoutManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn leaf(name: &str) -> SplitNode {
+        SplitNode::leaf(name.to_string())
+    }
+
+    fn stack(orientation: SplitOrientation, children: Vec<SplitNode>) -> SplitNode {
+        let count = children.len();
+        SplitNode::split(orientation, children, vec![1.0 / count as f32; count])
+    }
+
+    fn row(children: Vec<SplitNode>) -> SplitNode {
+        stack(SplitOrientation::Vertical, children)
+    }
+
+    fn column(children: Vec<SplitNode>) -> SplitNode {
+        stack(SplitOrientation::Horizontal, children)
+    }
+
+    fn rect(left: f32, top: f32, right: f32, bottom: f32) -> EdgeRect {
+        EdgeRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    /// Leaf bounds for `root` laid out over `width` x `height` by its ratios.
+    fn painted(root: &SplitNode, width: f32, height: f32) -> HashMap<Vec<usize>, Bounds<Pixels>> {
+        fn walk(
+            node: &SplitNode,
+            area: EdgeRect,
+            path: &mut Vec<usize>,
+            out: &mut HashMap<Vec<usize>, Bounds<Pixels>>,
+        ) {
+            match node {
+                SplitNode::Leaf { .. } => {
+                    out.insert(path.clone(), area.to_bounds());
+                }
+                SplitNode::Split {
+                    orientation,
+                    children,
+                    ratios,
+                    ..
+                } => {
+                    let mut start = match orientation {
+                        SplitOrientation::Vertical => area.left,
+                        SplitOrientation::Horizontal => area.top,
+                    };
+                    for (idx, child) in children.iter().enumerate() {
+                        let child_area = match orientation {
+                            SplitOrientation::Vertical => {
+                                let end = start + area.width() * ratios[idx];
+                                EdgeRect {
+                                    left: start,
+                                    right: end,
+                                    ..area
+                                }
+                            }
+                            SplitOrientation::Horizontal => {
+                                let end = start + area.height() * ratios[idx];
+                                EdgeRect {
+                                    top: start,
+                                    bottom: end,
+                                    ..area
+                                }
+                            }
+                        };
+                        start = match orientation {
+                            SplitOrientation::Vertical => child_area.right,
+                            SplitOrientation::Horizontal => child_area.bottom,
+                        };
+                        path.push(idx);
+                        walk(child, child_area, path, out);
+                        path.pop();
+                    }
+                }
+            }
+        }
+
+        let mut out = HashMap::new();
+        walk(
+            root,
+            rect(0.0, 0.0, width, height),
+            &mut Vec::new(),
+            &mut out,
+        );
+        out
+    }
+
+    fn bands_for(root: &SplitNode, width: f32, height: f32) -> EdgeBands {
+        let painted = painted(root, width, height);
+        layout_edge_bands(root, false, |path| painted.get(path).copied())
+    }
+
+    fn band_rect(bands: &EdgeBands, path: &[usize], direction: AddSplitDirection) -> EdgeRect {
+        let band = bands
+            .band(path, direction)
+            .unwrap_or_else(|| panic!("no {direction:?} band on {path:?}"));
+        EdgeRect::from_bounds(band.bounds)
+    }
+
+    fn preview_rect(bands: &EdgeBands, path: &[usize], direction: AddSplitDirection) -> EdgeRect {
+        EdgeRect::from_bounds(bands.band(path, direction).expect("band exists").preview)
+    }
+
+    fn insets(top: f32, right: f32, bottom: f32, left: f32) -> EdgeInsets {
+        EdgeInsets {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
+    fn assert_disjoint_and_inside(bands: &EdgeBands) {
+        let area = EdgeRect::from_bounds(bands.area.expect("laid out"));
+        for (idx, first) in bands.bands.iter().enumerate() {
+            let a = EdgeRect::from_bounds(first.bounds);
+            assert!(
+                a.left >= area.left
+                    && a.top >= area.top
+                    && a.right <= area.right
+                    && a.bottom <= area.bottom
+                    && a.width().min(a.height()) >= EDGE_BAND_MIN_PX,
+                "{first:?} is outside the split area or thinner than the minimum"
+            );
+            for second in &bands.bands[idx + 1..] {
+                let b = EdgeRect::from_bounds(second.bounds);
+                let overlap_w = a.right.min(b.right) - a.left.max(b.left);
+                let overlap_h = a.bottom.min(b.bottom) - a.top.max(b.top);
+                assert!(
+                    overlap_w <= 0.0 || overlap_h <= 0.0,
+                    "{first:?} overlaps {second:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tab_with_one_split_gets_a_band_on_every_edge() {
+        let root = leaf("a");
+        let bands = bands_for(&root, 800.0, 600.0);
+
+        assert_eq!(bands.bands.len(), 4);
+        assert_eq!(
+            band_rect(&bands, &[], AddSplitDirection::Top),
+            rect(0.0, 0.0, 800.0, 24.0)
+        );
+        assert_eq!(
+            band_rect(&bands, &[], AddSplitDirection::Bottom),
+            rect(0.0, 576.0, 800.0, 600.0)
+        );
+        assert_eq!(
+            band_rect(&bands, &[], AddSplitDirection::Left),
+            rect(0.0, 24.0, 24.0, 576.0)
+        );
+        assert_eq!(
+            band_rect(&bands, &[], AddSplitDirection::Right),
+            rect(776.0, 24.0, 800.0, 576.0)
+        );
+        assert_eq!(
+            preview_rect(&bands, &[], AddSplitDirection::Left),
+            rect(0.0, 0.0, 400.0, 600.0)
+        );
+        assert_eq!(
+            bands.leaf_insets(&PathKey::from_path(&[])),
+            insets(24.0, 24.0, 24.0, 24.0)
+        );
+        assert_disjoint_and_inside(&bands);
+    }
+
+    #[test]
+    fn tab_bands_preview_an_equal_share_along_the_root_stack() {
+        let root = row(vec![leaf("a"), leaf("b")]);
+        let bands = bands_for(&root, 900.0, 600.0);
+
+        assert_eq!(bands.bands.len(), 4);
+        assert_eq!(
+            preview_rect(&bands, &[], AddSplitDirection::Left),
+            rect(0.0, 0.0, 300.0, 600.0)
+        );
+        assert_eq!(
+            preview_rect(&bands, &[], AddSplitDirection::Right),
+            rect(600.0, 0.0, 900.0, 600.0)
+        );
+        assert_eq!(
+            preview_rect(&bands, &[], AddSplitDirection::Top),
+            rect(0.0, 0.0, 900.0, 300.0)
+        );
+        assert_eq!(
+            bands.leaf_insets(&PathKey::from_path(&[0])),
+            insets(24.0, 0.0, 24.0, 24.0)
+        );
+        assert_eq!(
+            bands.leaf_insets(&PathKey::from_path(&[1])),
+            insets(24.0, 24.0, 24.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_nested_row_gets_top_and_bottom_bands_inside_the_tab_bands() {
+        let root = column(vec![row(vec![leaf("a"), leaf("b")]), leaf("c")]);
+        let bands = bands_for(&root, 800.0, 600.0);
+
+        assert_eq!(bands.bands.len(), 6);
+        assert!(bands.band(&[0], AddSplitDirection::Left).is_none());
+        assert_eq!(
+            band_rect(&bands, &[0], AddSplitDirection::Top),
+            rect(24.0, 24.0, 776.0, 48.0)
+        );
+        assert_eq!(
+            band_rect(&bands, &[0], AddSplitDirection::Bottom),
+            rect(24.0, 276.0, 776.0, 300.0)
+        );
+        assert_eq!(
+            preview_rect(&bands, &[0], AddSplitDirection::Bottom),
+            rect(0.0, 150.0, 800.0, 300.0)
+        );
+        assert_eq!(
+            bands.leaf_insets(&PathKey::from_path(&[0, 0])),
+            insets(48.0, 0.0, 24.0, 24.0)
+        );
+        assert_eq!(
+            bands.leaf_insets(&PathKey::from_path(&[1])),
+            insets(0.0, 24.0, 24.0, 24.0)
+        );
+        assert_disjoint_and_inside(&bands);
+    }
+
+    #[test]
+    fn a_nested_column_gets_left_and_right_bands() {
+        let root = row(vec![column(vec![leaf("a"), leaf("b")]), leaf("c")]);
+        let bands = bands_for(&root, 800.0, 600.0);
+
+        assert_eq!(bands.bands.len(), 6);
+        assert!(bands.band(&[0], AddSplitDirection::Top).is_none());
+        assert_eq!(
+            band_rect(&bands, &[0], AddSplitDirection::Left),
+            rect(24.0, 24.0, 48.0, 576.0)
+        );
+        assert_eq!(
+            band_rect(&bands, &[0], AddSplitDirection::Right),
+            rect(376.0, 24.0, 400.0, 576.0)
+        );
+        assert_eq!(
+            bands
+                .band(&[0], AddSplitDirection::Left)
+                .map(EdgeBand::label),
+            Some("Add split left of this column")
+        );
+        assert_disjoint_and_inside(&bands);
+    }
+
+    #[test]
+    fn bands_three_containers_deep_nest_inward_and_never_overlap() {
+        // row [ column [ row [ column [a, b], c ], d ], e ]
+        let root = row(vec![
+            column(vec![
+                row(vec![column(vec![leaf("a"), leaf("b")]), leaf("c")]),
+                leaf("d"),
+            ]),
+            leaf("e"),
+        ]);
+        let bands = bands_for(&root, 1600.0, 1200.0);
+
+        assert_eq!(bands.bands.len(), 10);
+        assert_eq!(
+            band_rect(&bands, &[0], AddSplitDirection::Left),
+            rect(24.0, 24.0, 48.0, 1176.0)
+        );
+        assert_eq!(
+            band_rect(&bands, &[0, 0], AddSplitDirection::Top),
+            rect(48.0, 24.0, 776.0, 48.0)
+        );
+        assert_eq!(
+            band_rect(&bands, &[0, 0, 0], AddSplitDirection::Left),
+            rect(48.0, 48.0, 72.0, 576.0)
+        );
+        assert_eq!(
+            bands.leaf_insets(&PathKey::from_path(&[0, 0, 0, 0])),
+            insets(48.0, 24.0, 0.0, 72.0)
+        );
+        assert_disjoint_and_inside(&bands);
+    }
+
+    #[test]
+    fn coincident_edges_keep_every_level_reachable() {
+        let root = column(vec![row(vec![leaf("a"), leaf("b")]), leaf("c")]);
+        let bands = bands_for(&root, 800.0, 600.0);
+
+        let tab_top = bands.band_at(point(px(400.0), px(12.0))).expect("tab band");
+        assert!(tab_top.container_path.is_empty());
+        assert_eq!(tab_top.direction, AddSplitDirection::Top);
+
+        let row_top = bands.band_at(point(px(400.0), px(36.0))).expect("row band");
+        assert_eq!(row_top.container_path, vec![0]);
+        assert_eq!(row_top.direction, AddSplitDirection::Top);
+
+        assert!(bands.band_at(point(px(400.0), px(150.0))).is_none());
+    }
+
+    #[test]
+    fn a_container_too_small_for_a_band_leaves_the_tab_bands_alone() {
+        let root = SplitNode::split(
+            SplitOrientation::Horizontal,
+            vec![row(vec![leaf("a"), leaf("b")]), leaf("c")],
+            vec![0.1, 0.9],
+        );
+        let bands = bands_for(&root, 800.0, 600.0);
+
+        assert_eq!(bands.bands.len(), 4);
+        assert!(bands.band(&[0], AddSplitDirection::Top).is_none());
+        assert_eq!(
+            bands.leaf_insets(&PathKey::from_path(&[0, 0])),
+            insets(24.0, 0.0, 0.0, 24.0)
+        );
+    }
+
+    #[test]
+    fn a_small_tab_gets_thinner_bands_then_none() {
+        let thin = bands_for(&leaf("a"), 120.0, 150.0);
+        assert_eq!(
+            band_rect(&thin, &[], AddSplitDirection::Top),
+            rect(0.0, 0.0, 120.0, 15.0)
+        );
+        assert_eq!(
+            band_rect(&thin, &[], AddSplitDirection::Left),
+            rect(0.0, 15.0, 12.0, 135.0)
+        );
+
+        let none = bands_for(&leaf("a"), 70.0, 70.0);
+        assert!(none.bands.is_empty());
+        assert_eq!(
+            none.leaf_insets(&PathKey::from_path(&[])),
+            EdgeInsets::default()
+        );
+    }
+
+    #[test]
+    fn a_grid_block_gets_bands_on_both_columns() {
+        let root = row(vec![
+            column(vec![leaf("a"), leaf("b")]),
+            column(vec![leaf("c"), leaf("d")]),
+        ]);
+        assert!(root.is_exact_2x2_block());
+        let bands = bands_for(&root, 800.0, 600.0);
+
+        assert_eq!(bands.bands.len(), 8);
+        assert_eq!(
+            band_rect(&bands, &[0], AddSplitDirection::Right),
+            rect(376.0, 24.0, 400.0, 576.0)
+        );
+        assert_eq!(
+            band_rect(&bands, &[1], AddSplitDirection::Left),
+            rect(400.0, 24.0, 424.0, 576.0)
+        );
+        assert_eq!(
+            preview_rect(&bands, &[0], AddSplitDirection::Right),
+            rect(200.0, 0.0, 400.0, 600.0)
+        );
+        assert_disjoint_and_inside(&bands);
+    }
+
+    #[test]
+    fn a_locked_tab_or_an_unpainted_leaf_lays_out_no_bands() {
+        let root = row(vec![leaf("a"), leaf("b")]);
+        let painted = painted(&root, 800.0, 600.0);
+
+        let locked = layout_edge_bands(&root, true, |path| painted.get(path).copied());
+        assert_eq!(locked, EdgeBands::default());
+
+        let unpainted = layout_edge_bands(&root, false, |path| {
+            if path == [1_usize].as_slice() {
+                None
+            } else {
+                painted.get(path).copied()
+            }
+        });
+        assert_eq!(unpainted, EdgeBands::default());
+    }
+
+    #[test]
+    fn bands_name_their_drop_zone_and_scope() {
+        let root = column(vec![row(vec![leaf("a"), leaf("b")]), leaf("c")]);
+        let bands = bands_for(&root, 800.0, 600.0);
+
+        let tab_left = bands.band(&[], AddSplitDirection::Left).expect("tab band");
+        assert_eq!(tab_left.drop_zone(), DropZone::Left);
+        assert_eq!(tab_left.label(), "Add split along the left of the tab");
+
+        let row_bottom = bands
+            .band(&[0], AddSplitDirection::Bottom)
+            .expect("row band");
+        assert_eq!(row_bottom.drop_zone(), DropZone::Bottom);
+        assert_eq!(row_bottom.label(), "Add split below this row");
+        assert_ne!(
+            EdgeBand::tooltip_source(&[0], AddSplitDirection::Bottom),
+            EdgeBand::tooltip_source(&[], AddSplitDirection::Bottom)
+        );
+    }
+
+    #[test]
+    fn a_split_dragged_out_of_the_stack_previews_the_share_it_lands_with() {
+        let root = row(vec![leaf("a"), leaf("b")]);
+        let bands = bands_for(&root, 900.0, 600.0);
+        let tab_right = bands.band(&[], AddSplitDirection::Right).expect("tab band");
+
+        assert_eq!(
+            EdgeRect::from_bounds(tab_right.drop_preview(&[0])),
+            rect(450.0, 0.0, 900.0, 600.0),
+            "a leaves the row first, so it rejoins a row of one"
+        );
+
+        let nested = row(vec![column(vec![leaf("a"), leaf("x")]), leaf("b")]);
+        let bands = bands_for(&nested, 900.0, 600.0);
+        let tab_right = bands.band(&[], AddSplitDirection::Right).expect("tab band");
+        assert_eq!(
+            tab_right.drop_preview(&[0, 0]),
+            tab_right.preview,
+            "the row keeps both children when a nested split leaves"
+        );
+
+        let tab_top = bands.band(&[], AddSplitDirection::Top).expect("tab band");
+        assert_eq!(
+            tab_top.drop_preview(&[1]),
+            tab_top.preview,
+            "a wrap always takes half"
+        );
+    }
+
+    #[test]
+    fn a_drag_ignores_edge_bands_until_it_leaves_its_own_split() {
+        let root = column(vec![row(vec![leaf("a"), leaf("b")]), leaf("c")]);
+        let mut manager = SplitLayoutManager::new();
+        for (path, bounds) in painted(&root, 800.0, 600.0) {
+            manager.register_split_bounds(PathKey::from_path(&path), bounds);
+        }
+        manager.refresh_edge_bands(&root, false, true);
+        manager.start_pane_drag("tab".to_string(), vec![0, 0], "a".to_string(), false);
+
+        let own_header = point(px(100.0), px(10.0));
+        manager.update_pane_drop_target(own_header);
+        assert!(
+            manager.drop_target().is_none(),
+            "releasing over the source's own header moves nothing"
+        );
+
+        manager.update_pane_drop_target(point(px(600.0), px(150.0)));
+        assert!(
+            manager
+                .drop_target()
+                .is_some_and(|target| !target.container_edge && target.target_path == [0, 1])
+        );
+
+        manager.update_pane_drop_target(own_header);
+        assert!(
+            manager
+                .drop_target()
+                .is_some_and(|target| target.container_edge && target.target_path.is_empty()),
+            "coming back to the tab's top band is a deliberate edge drop"
+        );
     }
 }

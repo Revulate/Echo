@@ -1075,24 +1075,39 @@ impl SplitNode {
         self.insert_node_relative(path, direction, SplitNode::leaf(new_placeholder()))
     }
 
-    /// Insert `new_node` along an outer edge of this whole layout so it spans
-    /// the full width (Top/Bottom) or height (Left/Right), as when a split is
-    /// dropped on the layout's outer edge. A root already stacked in that
-    /// direction gains a sibling with an equal share; any other root is wrapped
-    /// half and half.
-    pub fn insert_node_at_edge(&mut self, direction: AddSplitDirection, new_node: SplitNode) {
+    /// Insert `new_node` along one outer edge of the node at `path` (the whole
+    /// layout when `path` is empty) so it spans that node's full width
+    /// (Top/Bottom) or height (Left/Right), as when a split is added or
+    /// dropped on a container's edge.
+    ///
+    /// A split already stacked in that direction gains a sibling with an
+    /// equal share. Any other node gives up half of its own area: when its
+    /// parent is stacked in that direction the new node joins the parent
+    /// beside it, taking half of the node's share, and otherwise the node is
+    /// wrapped half and half. Joining the parent paints the same as wrapping
+    /// but keeps a split from nesting inside one of its own orientation.
+    /// Returns false when `path` does not resolve.
+    pub fn insert_node_at_container_edge(
+        &mut self,
+        path: &[usize],
+        direction: AddSplitDirection,
+        new_node: SplitNode,
+    ) -> bool {
         let orientation = match direction {
             AddSplitDirection::Left | AddSplitDirection::Right => SplitOrientation::Vertical,
             AddSplitDirection::Top | AddSplitDirection::Bottom => SplitOrientation::Horizontal,
         };
         let insert_first = matches!(direction, AddSplitDirection::Left | AddSplitDirection::Top);
 
+        let Some(target) = self.node_at_path_mut(path) else {
+            return false;
+        };
         if let SplitNode::Split {
             orientation: existing_orientation,
             children,
             ratios,
             ..
-        } = self
+        } = target
             && *existing_orientation == orientation
         {
             let share = 1.0 / (children.len() + 1) as f32;
@@ -1108,10 +1123,30 @@ impl SplitNode {
                 children.push(new_node);
                 ratios.push(share);
             }
-            return;
+            return true;
         }
 
-        self.insert_node_relative(&[], direction, new_node);
+        if let Some((&idx, parent_path)) = path.split_last()
+            && let Some(SplitNode::Split {
+                orientation: parent_orientation,
+                children,
+                ratios,
+                ..
+            }) = self.node_at_path_mut(parent_path)
+            && *parent_orientation == orientation
+            && idx < children.len()
+        {
+            let mut shares: Vec<f32> = effective_ratios(ratios, children.len()).collect();
+            let half = shares[idx] * 0.5;
+            shares[idx] = half;
+            let at = if insert_first { idx } else { idx + 1 };
+            children.insert(at, new_node);
+            shares.insert(at, half);
+            *ratios = shares;
+            return true;
+        }
+
+        self.insert_node_relative(path, direction, new_node)
     }
 
     /// Insert an existing node at the given path with a direction.
@@ -1207,7 +1242,11 @@ mod tests {
             ],
             vec![0.8, 0.0],
         );
-        layout.insert_node_at_edge(AddSplitDirection::Top, SplitNode::leaf("c".to_string()));
+        assert!(layout.insert_node_at_container_edge(
+            &[],
+            AddSplitDirection::Top,
+            SplitNode::leaf("c".to_string())
+        ));
         let SplitNode::Split { ratios, .. } = &layout else {
             panic!("root should be a split");
         };
@@ -1215,6 +1254,158 @@ mod tests {
         assert!((ratios[0] - 1.0 / 3.0).abs() < 1e-5);
         assert!(ratios.iter().all(|ratio| *ratio > 0.0));
         assert!((ratios.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+    }
+
+    fn leaf(name: &str) -> SplitNode {
+        SplitNode::leaf(name.to_string())
+    }
+
+    fn ratios_at(layout: &SplitNode, path: &[usize]) -> Vec<f32> {
+        match layout.node_at_path(path) {
+            Some(SplitNode::Split { ratios, .. }) => ratios.clone(),
+            other => panic!("expected a split at {path:?}, found {other:?}"),
+        }
+    }
+
+    #[test]
+    fn container_edge_insert_on_a_root_leaf_wraps_it_half_and_half() {
+        let mut layout = leaf("a");
+
+        assert!(layout.insert_node_at_container_edge(&[], AddSplitDirection::Right, leaf("new")));
+
+        assert_eq!(layout.channels(), vec!["a", "new"]);
+        assert!(matches!(
+            &layout,
+            SplitNode::Split {
+                orientation: SplitOrientation::Vertical,
+                ..
+            }
+        ));
+        assert_eq!(ratios_at(&layout, &[]), vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn container_edge_insert_on_a_nested_row_joins_the_parent_column() {
+        let mut layout = SplitNode::split(
+            SplitOrientation::Horizontal,
+            vec![
+                SplitNode::split(
+                    SplitOrientation::Vertical,
+                    vec![leaf("a"), leaf("b")],
+                    vec![0.5, 0.5],
+                ),
+                leaf("c"),
+            ],
+            vec![0.6, 0.4],
+        );
+
+        assert!(layout.insert_node_at_container_edge(&[0], AddSplitDirection::Bottom, leaf("new")));
+
+        assert_eq!(layout.channel_at_path(&[1]).as_deref(), Some("new"));
+        assert_eq!(layout.channel_at_path(&[0, 1]).as_deref(), Some("b"));
+        assert_eq!(layout.channel_at_path(&[2]).as_deref(), Some("c"));
+        let ratios = ratios_at(&layout, &[]);
+        assert_eq!(ratios.len(), 3);
+        assert!((ratios[0] - 0.3).abs() < 1e-5);
+        assert!((ratios[1] - 0.3).abs() < 1e-5);
+        assert!((ratios[2] - 0.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn container_edge_insert_on_a_nested_column_joins_the_parent_row_before_it() {
+        let mut layout = SplitNode::split(
+            SplitOrientation::Vertical,
+            vec![
+                leaf("a"),
+                SplitNode::split(
+                    SplitOrientation::Horizontal,
+                    vec![leaf("b"), leaf("c")],
+                    vec![0.5, 0.5],
+                ),
+            ],
+            vec![0.5, 0.5],
+        );
+
+        assert!(layout.insert_node_at_container_edge(&[1], AddSplitDirection::Left, leaf("new")));
+
+        assert_eq!(layout.channels(), vec!["a", "new", "b", "c"]);
+        assert_eq!(layout.channel_at_path(&[1]).as_deref(), Some("new"));
+        assert_eq!(ratios_at(&layout, &[]), vec![0.5, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn container_edge_insert_three_levels_deep_only_touches_that_container() {
+        // row [ column [ row [a, b], c ], d ]
+        let mut layout = SplitNode::split(
+            SplitOrientation::Vertical,
+            vec![
+                SplitNode::split(
+                    SplitOrientation::Horizontal,
+                    vec![
+                        SplitNode::split(
+                            SplitOrientation::Vertical,
+                            vec![leaf("a"), leaf("b")],
+                            vec![0.5, 0.5],
+                        ),
+                        leaf("c"),
+                    ],
+                    vec![0.5, 0.5],
+                ),
+                leaf("d"),
+            ],
+            vec![0.5, 0.5],
+        );
+
+        assert!(layout.insert_node_at_container_edge(&[0, 0], AddSplitDirection::Top, leaf("new")));
+
+        assert_eq!(layout.channel_at_path(&[0, 0]).as_deref(), Some("new"));
+        assert_eq!(layout.channel_at_path(&[0, 1, 0]).as_deref(), Some("a"));
+        assert_eq!(layout.channel_at_path(&[0, 2]).as_deref(), Some("c"));
+        assert_eq!(ratios_at(&layout, &[0]), vec![0.25, 0.25, 0.5]);
+        assert_eq!(ratios_at(&layout, &[]), vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn container_edge_insert_wraps_a_container_whose_parent_runs_the_other_way() {
+        // A row nested in a row: its top edge cannot join the parent.
+        let mut layout = SplitNode::split(
+            SplitOrientation::Vertical,
+            vec![
+                SplitNode::split(
+                    SplitOrientation::Vertical,
+                    vec![leaf("a"), leaf("b")],
+                    vec![0.5, 0.5],
+                ),
+                leaf("c"),
+            ],
+            vec![0.5, 0.5],
+        );
+
+        assert!(layout.insert_node_at_container_edge(&[0], AddSplitDirection::Top, leaf("new")));
+
+        assert!(matches!(
+            layout.node_at_path(&[0]),
+            Some(SplitNode::Split {
+                orientation: SplitOrientation::Horizontal,
+                ..
+            })
+        ));
+        assert_eq!(layout.channel_at_path(&[0, 0]).as_deref(), Some("new"));
+        assert_eq!(layout.channel_at_path(&[0, 1, 1]).as_deref(), Some("b"));
+        assert_eq!(ratios_at(&layout, &[0]), vec![0.5, 0.5]);
+        assert_eq!(ratios_at(&layout, &[]), vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn container_edge_insert_rejects_a_path_that_does_not_resolve() {
+        let mut layout = SplitNode::split(
+            SplitOrientation::Vertical,
+            vec![leaf("a"), leaf("b")],
+            vec![0.5, 0.5],
+        );
+
+        assert!(!layout.insert_node_at_container_edge(&[5], AddSplitDirection::Top, leaf("new")));
+        assert_eq!(layout.channels(), vec!["a", "b"]);
     }
 
     #[test]

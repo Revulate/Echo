@@ -1332,6 +1332,16 @@ const DEFAULT_ACCENT: Hsla = Hsla {
 };
 
 /// Primary accent color - reads from settings
+/// Fill of the area a new or dropped split will take.
+pub fn split_preview_fill() -> Hsla {
+    accent().opacity(0.18)
+}
+
+/// Outline of the area a new or dropped split will take.
+pub fn split_preview_border() -> Hsla {
+    accent().opacity(0.85)
+}
+
 pub fn accent() -> Hsla {
     settings_colors().accent
 }

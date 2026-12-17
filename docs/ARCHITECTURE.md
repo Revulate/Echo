@@ -277,6 +277,21 @@ flowchart TD
 - **Split dividers.** Dragging a divider adjusts the split ratios through
   `TabState::adjust_ratio` (`crates/echo-core/src/tab_state.rs`), which
   respects each pane's minimum size and leaves a locked tab unchanged.
+- **Adding and moving splits.** Holding Ctrl+Alt shows a "+" band along the
+  cross-axis edges of every split container (above and below a row of
+  splits, left and right of a column) and along all four edges of the tab,
+  plus the hovered split's own add buttons and move handle. Clicking a band
+  inserts an empty split spanning that container's edge
+  (`TabState::insert_placeholder_split_at_container_edge`); while a split is
+  dragged the same bands are drop targets
+  (`TabState::move_split_to_container_edge`), ahead of the per-split zones,
+  once the pointer has left the dragged split (the bands lie over its own
+  header, where a release must stay a no-op).
+  `layout_edge_bands` (`src/managers/split_layout_manager.rs`) lays the
+  bands out from the painted leaf bounds: nested bands sit inside their
+  ancestors' bands, never overlap, and thin out or disappear in small
+  containers. They paint as one absolute layer over the split tree, so the
+  chord never changes a pane's size, and a locked tab shows none.
 
 ## Native windows
 

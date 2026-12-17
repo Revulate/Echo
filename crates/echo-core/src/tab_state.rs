@@ -904,15 +904,50 @@ impl TabState {
         true
     }
 
-    /// Move a split to an outer edge of the whole layout, spanning it fully.
-    pub fn move_split_to_edge(
+    /// Insert an empty placeholder split along one edge of the container at
+    /// `container_path` (the whole layout when empty), spanning that
+    /// container's full width or height, and make it the active split.
+    ///
+    /// Returns the placeholder's path, or `None` for a locked tab or a path
+    /// that does not resolve.
+    pub fn insert_placeholder_split_at_container_edge(
+        &mut self,
+        container_path: &[usize],
+        direction: AddSplitDirection,
+    ) -> Option<Vec<usize>> {
+        if self.is_locked {
+            return None;
+        }
+        self.layout.node_at_path(container_path)?;
+        let placeholder = SplitNode::leaf(new_placeholder());
+        let placeholder_id = placeholder.split_id()?;
+        if !Arc::make_mut(&mut self.layout).insert_node_at_container_edge(
+            container_path,
+            direction,
+            placeholder,
+        ) {
+            return None;
+        }
+        let path = self.split_path_for_id(placeholder_id)?;
+        self.active_split_path = path.clone();
+        Some(path)
+    }
+
+    /// Move a split to one edge of the container at `container_path` (the
+    /// whole layout when empty), spanning that container fully.
+    ///
+    /// The container is found again after the split leaves it: by its own id
+    /// when it survives, or, when it held only the moved split and one other
+    /// node and so collapsed into that node, by the node that took its place.
+    pub fn move_split_to_container_edge(
         &mut self,
         source_path: &[usize],
+        container_path: &[usize],
         zone: crate::workspace::DropZone,
     ) -> bool {
-        use crate::workspace::{AddSplitDirection, DropZone};
+        use crate::workspace::DropZone;
 
-        if self.is_locked {
+        if self.is_locked || source_path == container_path {
             return false;
         }
         let direction = match zone {
@@ -928,18 +963,45 @@ impl TabState {
         if !matches!(source_node, SplitNode::Leaf { .. }) {
             return false;
         }
+        let Some(container) = self.layout.node_at_path(container_path) else {
+            return false;
+        };
+        let container_id = container.split_id();
+        let survivor_id = match (container, source_path.split_last()) {
+            (SplitNode::Split { children, .. }, Some((&source_idx, source_parent)))
+                if source_parent == container_path && children.len() == 2 && source_idx < 2 =>
+            {
+                children[1 - source_idx].split_id()
+            }
+            _ => None,
+        };
         let active_split_id = self
             .layout
             .split_id_at_path(&self.valid_active_split_path());
         let Some(mut compacted) = self.layout.as_ref().clone().remove_at_path(source_path) else {
             return false;
         };
-        compacted.insert_node_at_edge(direction, source_node);
+        let target_path = if container_path.is_empty() {
+            Some(Vec::new())
+        } else {
+            container_id
+                .and_then(|id| Self::find_path_by_split_id(&compacted, id))
+                .or_else(|| survivor_id.and_then(|id| Self::find_path_by_split_id(&compacted, id)))
+        };
+        let Some(target_path) = target_path else {
+            return false;
+        };
+        if !compacted.insert_node_at_container_edge(&target_path, direction, source_node) {
+            return false;
+        }
 
         self.layout = Arc::new(compacted);
         self.active_split_path = active_split_id
             .and_then(|id| self.split_path_for_id(id))
             .unwrap_or_else(|| self.valid_active_split_path());
+        // Wrapping a lone survivor can complete a 2x2 block, as a drop beside
+        // one split can.
+        self.normalize_completed_grid_block(&target_path);
         true
     }
 
@@ -1295,7 +1357,7 @@ mod tests {
         let active_id = tab.layout.split_id_at_path(&[1]);
         let moved_id = tab.layout.split_id_at_path(&[0]);
 
-        assert!(tab.move_split_to_edge(&[0], DropZone::Bottom));
+        assert!(tab.move_split_to_container_edge(&[0], &[], DropZone::Bottom));
 
         let SplitNode::Split {
             orientation,
@@ -1331,7 +1393,7 @@ mod tests {
             vec![0.5, 0.25, 0.25],
         ));
 
-        assert!(tab.move_split_to_edge(&[2], DropZone::Top));
+        assert!(tab.move_split_to_container_edge(&[2], &[], DropZone::Top));
 
         let SplitNode::Split {
             orientation,
@@ -1361,10 +1423,122 @@ mod tests {
             vec![0.5, 0.5],
         ));
 
-        assert!(tab.move_split_to_edge(&[1], DropZone::Top));
+        assert!(tab.move_split_to_container_edge(&[1], &[], DropZone::Top));
 
         assert_eq!(tab.layout.channel_at_path(&[0]).as_deref(), Some("b"));
         assert_eq!(tab.layout.channel_at_path(&[1]).as_deref(), Some("a"));
-        assert!(!tab.move_split_to_edge(&[0], DropZone::Center));
+        assert!(!tab.move_split_to_container_edge(&[0], &[], DropZone::Center));
+    }
+
+    /// column [ row [a, b], c ]
+    fn row_over_leaf() -> TabState {
+        TabState::with_layout(SplitNode::split(
+            SplitOrientation::Horizontal,
+            vec![
+                SplitNode::split(
+                    SplitOrientation::Vertical,
+                    vec![
+                        SplitNode::leaf("a".to_string()),
+                        SplitNode::leaf("b".to_string()),
+                    ],
+                    vec![0.5, 0.5],
+                ),
+                SplitNode::leaf("c".to_string()),
+            ],
+            vec![0.5, 0.5],
+        ))
+    }
+
+    #[test]
+    fn container_edge_placeholder_spans_the_nested_row_and_becomes_active() {
+        let mut tab = row_over_leaf();
+
+        let path = tab
+            .insert_placeholder_split_at_container_edge(&[0], AddSplitDirection::Bottom)
+            .expect("the row resolves");
+
+        assert_eq!(path, vec![1]);
+        assert_eq!(tab.active_split_path, vec![1]);
+        assert!(is_placeholder(
+            &tab.layout.channel_at_path(&path).expect("placeholder leaf")
+        ));
+        assert_eq!(tab.layout.channel_at_path(&[0, 0]).as_deref(), Some("a"));
+        assert_eq!(tab.layout.channel_at_path(&[2]).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn container_edge_placeholder_on_a_locked_tab_changes_nothing() {
+        let mut tab = row_over_leaf();
+        tab.is_locked = true;
+        let before = tab.layout.channels();
+
+        assert_eq!(
+            tab.insert_placeholder_split_at_container_edge(&[], AddSplitDirection::Top),
+            None
+        );
+        assert_eq!(
+            tab.insert_placeholder_split_at_container_edge(&[9], AddSplitDirection::Top),
+            None
+        );
+        assert_eq!(tab.layout.channels(), before);
+        assert!(!tab.move_split_to_container_edge(&[1], &[0], DropZone::Top));
+    }
+
+    #[test]
+    fn moving_a_split_onto_the_edge_of_the_row_it_leaves_lands_where_the_row_was() {
+        let mut tab = row_over_leaf();
+        let moved_id = tab.layout.split_id_at_path(&[0, 0]);
+
+        assert!(tab.move_split_to_container_edge(&[0, 0], &[0], DropZone::Top));
+
+        assert_eq!(tab.layout.split_id_at_path(&[0]), moved_id);
+        assert_eq!(tab.layout.channel_at_path(&[1]).as_deref(), Some("b"));
+        assert_eq!(tab.layout.channel_at_path(&[2]).as_deref(), Some("c"));
+        let SplitNode::Split { ratios, .. } = tab.layout.as_ref() else {
+            panic!("root should be a split");
+        };
+        assert_eq!(ratios, &vec![0.25, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn moving_a_split_onto_a_nested_column_follows_the_column_after_paths_shift() {
+        // row [ a, d, column [b, c] ]
+        let mut tab = TabState::with_layout(SplitNode::split(
+            SplitOrientation::Vertical,
+            vec![
+                SplitNode::leaf("a".to_string()),
+                SplitNode::leaf("d".to_string()),
+                SplitNode::split(
+                    SplitOrientation::Horizontal,
+                    vec![
+                        SplitNode::leaf("b".to_string()),
+                        SplitNode::leaf("c".to_string()),
+                    ],
+                    vec![0.5, 0.5],
+                ),
+            ],
+            vec![1.0 / 3.0; 3],
+        ));
+        let column_id = tab.layout.split_id_at_path(&[2]);
+
+        assert!(tab.move_split_to_container_edge(&[0], &[2], DropZone::Left));
+
+        assert_eq!(tab.layout.channel_at_path(&[0]).as_deref(), Some("d"));
+        assert_eq!(tab.layout.channel_at_path(&[1]).as_deref(), Some("a"));
+        assert_eq!(tab.layout.split_id_at_path(&[2]), column_id);
+        let SplitNode::Split { ratios, .. } = tab.layout.as_ref() else {
+            panic!("root should be a split");
+        };
+        assert!((ratios[0] - 0.5).abs() < 1e-5);
+        assert!((ratios[1] - 0.25).abs() < 1e-5);
+        assert!((ratios[2] - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_split_cannot_be_moved_onto_its_own_edge() {
+        let mut tab = row_over_leaf();
+
+        assert!(!tab.move_split_to_container_edge(&[1], &[1], DropZone::Top));
+        assert_eq!(tab.layout.channel_at_path(&[1]).as_deref(), Some("c"));
     }
 }
