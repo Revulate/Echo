@@ -122,8 +122,11 @@ impl LayoutCacheKey {
 // Layout Constants
 // ============================================================================
 
-/// Base line height for messages (at Normal density)
-pub const LINE_HEIGHT_BASE: f32 = 26.0;
+/// Base line height for messages (at Normal density). Together with
+/// [`MESSAGE_PADDING_VERTICAL`] it keeps a one-line row at 30 px while the
+/// pitch between two messages (line + both paddings) stays clearly larger
+/// than the pitch between wrapped lines of one message.
+pub const LINE_HEIGHT_BASE: f32 = 24.0;
 
 /// Current line height for the chat density and font scale settings.
 #[inline]
@@ -132,7 +135,7 @@ pub fn line_height() -> f32 {
 }
 
 /// Vertical padding on message (top and bottom)
-pub const MESSAGE_PADDING_VERTICAL: f32 = 2.0;
+pub const MESSAGE_PADDING_VERTICAL: f32 = 3.0;
 
 /// Horizontal padding on left side of message
 pub const MESSAGE_PADDING_LEFT: f32 = 6.0;
@@ -293,6 +296,20 @@ pub const REPLY_INDICATOR_HEIGHT_BASE: f32 = 20.0;
 #[inline]
 pub fn reply_indicator_height() -> f32 {
     REPLY_INDICATOR_HEIGHT_BASE * ports::font_scale()
+}
+
+/// Leading of a message line the reply row does not mirror above itself.
+const REPLY_INDICATOR_TOP_GAP_ALLOWANCE: f32 = 4.0;
+
+/// Space between a row's top padding and its reply-context row.
+///
+/// Message text is bottom-aligned in its line, so the first line's leading
+/// sits between the reply row and the message text. Mirroring most of that
+/// leading above the reply row keeps it closer to its own message than to
+/// the previous one at every density.
+#[inline]
+pub fn reply_indicator_top_gap() -> f32 {
+    (line_height() - text_height() - REPLY_INDICATOR_TOP_GAP_ALLOWANCE).max(0.0)
 }
 
 /// Left offset for reply connector line from message edge

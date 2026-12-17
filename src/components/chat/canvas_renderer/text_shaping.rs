@@ -44,7 +44,7 @@ use super::layout::{
     ShapedLineData, TIMESTAMP_GAP, TextRunData, badge_gap, badge_margin_right, badge_size,
     calculate_emote_dimensions, emoji_size, emote_size, get_cached_color, get_cached_timestamp,
     hash_gpui_text_runs, is_animated_url, is_svg_image_url, line_height, reply_indicator_height,
-    timestamp_width,
+    reply_indicator_top_gap, timestamp_width,
 };
 use super::seventv_paint::SevenTvLinePaint;
 use super::trace_span::{TRACE_SLOW_MS, TraceSpan, trace_switches};
@@ -504,7 +504,7 @@ pub fn build_message_layout(
             reply.parent_msg_id
         );
         build_reply_indicator(&mut layout, reply, container_width);
-        reply_indicator_height()
+        reply_indicator_top_gap() + reply_indicator_height()
     } else {
         0.0
     };
@@ -1375,10 +1375,11 @@ fn build_reply_indicator(
     let text_x = connector_x + REPLY_CONNECTOR_ARM + REPLY_CONNECTOR_GAP;
     let available_width = container_width - text_x - MESSAGE_PADDING_RIGHT;
     let parent_display_name = SharedString::from(presented_parent_name);
+    let indicator_y = MESSAGE_PADDING_VERTICAL + reply_indicator_top_gap();
 
     layout.segments.push(LayoutSegment::ReplyIndicator {
         connector_x,
-        connector_y: MESSAGE_PADDING_VERTICAL,
+        connector_y: indicator_y,
         connector_height: reply_indicator_height() - 4.0,
         parent_display_name: parent_display_name.clone(),
         parent_color,
@@ -1389,7 +1390,7 @@ fn build_reply_indicator(
 
     layout.hitbox_regions.push(HitboxRegion {
         bounds: Bounds::new(
-            point(px(MESSAGE_PADDING_LEFT), px(MESSAGE_PADDING_VERTICAL)),
+            point(px(MESSAGE_PADDING_LEFT), px(indicator_y)),
             size(
                 px(container_width - MESSAGE_PADDING_LEFT - MESSAGE_PADDING_RIGHT),
                 px(reply_indicator_height()),
