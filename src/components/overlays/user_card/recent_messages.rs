@@ -165,7 +165,7 @@ impl UserCard {
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::text_primary())
-                                .child("Recent Messages"),
+                                .child("Recent messages"),
                         ),
                     )
                     .when(!hide_user_details, |el| {
@@ -314,7 +314,11 @@ fn render_rich_message_row(
             RecentMessagePart::Mention { text, color } => content.child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(color.unwrap_or_else(colors::accent))
+                    .text_color(
+                        color
+                            .map(colors::normalize_user_color)
+                            .unwrap_or_else(colors::accent_text),
+                    )
                     .child(text.clone()),
             ),
             RecentMessagePart::Emoji { url, image_id } => content.child(render_inline_image(

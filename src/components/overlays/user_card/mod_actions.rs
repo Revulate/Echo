@@ -394,7 +394,7 @@ fn render_compact_mod_button(
                 .text_xs()
                 .when(is_ban, |t| t.font_weight(FontWeight::SEMIBOLD))
                 .text_color(if is_ban {
-                    colors::text_on_accent()
+                    colors::text_on_aa(color)
                 } else {
                     color
                 })

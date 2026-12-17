@@ -8,6 +8,7 @@ use crate::components::overlays::text_tooltip_on_hover;
 use crate::theme::colors;
 use crate::theme::tokens::{Radii, RadiiPixels};
 use echo_core::badge_key::badge_display_name;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 /// Render a badge image
@@ -123,6 +124,7 @@ pub(super) fn render_7tv_badge(badge: &SevenTvBadge) -> AnyElement {
             18.0,
             ObjectFit::Contain,
             badge.is_animated,
+            None,
         ))
         .into_any_element()
 }
@@ -143,28 +145,31 @@ fn seven_tv_badge_tooltip_text(badge: &SevenTvBadge) -> String {
     parts.join(" - ")
 }
 
+/// `radius` rounds the image itself: a rounded, clipped parent does not clip
+/// a GPUI `img()`.
 pub(super) fn render_cosmetic_image(
     url: &str,
     size_px: f32,
     object_fit: ObjectFit,
     is_animated: bool,
+    radius: Option<Pixels>,
 ) -> AnyElement {
     let size = px(size_px);
+    let styled = |image: Img| {
+        image
+            .size(size)
+            .object_fit(object_fit)
+            .when_some(radius, |image, radius| image.rounded(radius))
+    };
     if is_animated {
         if let Some(render_image) = image_cache::get_current_animated_render_image(url) {
             if let Some(metadata) = image_cache::get_animation_metadata(url) {
                 crate::emote_renderer::register_visible_metadata(metadata);
             }
-            return img(render_image)
-                .size(size)
-                .object_fit(object_fit)
-                .into_any_element();
+            return styled(img(render_image)).into_any_element();
         }
         if let Some(render_image) = image_cache::get_cached_render_image(url) {
-            return img(render_image)
-                .size(size)
-                .object_fit(object_fit)
-                .into_any_element();
+            return styled(img(render_image)).into_any_element();
         }
         if matches!(
             image_cache::get_animated_cache_state(url),
@@ -175,19 +180,14 @@ pub(super) fn render_cosmetic_image(
     }
 
     if is_animated {
-        return img(SharedString::from(url))
+        return styled(img(SharedString::from(url)))
             .id((
                 "user-card-cosmetic-animation",
                 stable_image_instance_id(url),
             ))
-            .size(size)
-            .object_fit(object_fit)
             .into_any_element();
     }
-    img(SharedString::from(url))
-        .size(size)
-        .object_fit(object_fit)
-        .into_any_element()
+    styled(img(SharedString::from(url))).into_any_element()
 }
 
 fn stable_image_instance_id(url: &str) -> u64 {

@@ -13,7 +13,7 @@ use crate::components::overlays::text_tooltip_on_hover;
 use crate::components::overlays::traits::OverlayPointerIsolation;
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Sizes};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes};
 use crate::utils::{copy_text, parse_hex_color_opt, truncate_text};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -41,8 +41,6 @@ struct HeaderModel {
     is_live: bool,
     user_id: Option<String>,
     meta_lines: Vec<String>,
-    /// Meta rows reserved on the first frame so late results never shrink the card.
-    reserved_meta_lines: usize,
     bio: Option<String>,
     /// `None` hides the meta/bio block; `Some(true)` while the profile is loading.
     profile_pending: Option<bool>,
@@ -58,6 +56,11 @@ struct UserInfoModel {
     follow_status: UserCardFetchStatus,
     subscription_status: UserCardFetchStatus,
     twitch_block_action: Option<TwitchBlockAction>,
+    /// No Twitch account is signed in, so login-gated details collapse into
+    /// one neutral note instead of a warning per lookup.
+    signed_out: bool,
+    /// The follow date would be shown to a signed-in moderator.
+    follow_date_needs_login: bool,
 }
 
 impl Render for UserCard {
@@ -371,7 +374,7 @@ impl UserCard {
         let header_user_color = if hide_user_details {
             colors::text_secondary()
         } else {
-            user_color
+            colors::normalize_user_color(user_color)
         };
         let header_badges = if hide_user_details {
             Vec::new()
@@ -405,8 +408,9 @@ impl UserCard {
         } else {
             target_user_id.clone()
         };
+        let signed_out = !backend::is_authenticated();
         let can_view_follow_date = backend::settings::get_show_follow_date()
-            && backend::is_authenticated()
+            && !signed_out
             && !backend::irc::is_anonymous_mode()
             && backend::irc::can_moderate_channel(&channel)
             && !(follow_status.auth_generation == backend::auth::credential_generation()
@@ -442,6 +446,7 @@ impl UserCard {
                         .unwrap_or_default(),
                 );
             } else if backend::settings::get_show_follow_date()
+                && !signed_out
                 && !backend::irc::can_moderate_channel(&channel)
             {
                 header_meta_lines
@@ -464,14 +469,6 @@ impl UserCard {
                 );
             }
         }
-        // Late empty/forbidden results must not shrink the card after its first frame.
-        let header_meta_reserved_lines = if hide_user_details {
-            0
-        } else {
-            *self
-                .header_meta_reserved_lines
-                .get_or_insert(header_meta_lines.len())
-        };
         let header_bio = if hide_user_details {
             None
         } else {
@@ -494,7 +491,6 @@ impl UserCard {
                 is_live: header_is_live,
                 user_id: header_user_id,
                 meta_lines: header_meta_lines,
-                reserved_meta_lines: header_meta_reserved_lines,
                 bio: header_bio,
                 profile_pending: (!hide_user_details).then_some(matches!(
                     profile_status.state,
@@ -511,6 +507,10 @@ impl UserCard {
                 follow_status,
                 subscription_status,
                 twitch_block_action,
+                signed_out,
+                follow_date_needs_login: signed_out
+                    && !hide_user_details
+                    && backend::settings::get_show_follow_date(),
             },
             channel,
             username,
@@ -558,7 +558,6 @@ impl UserCard {
             is_live,
             user_id,
             meta_lines,
-            reserved_meta_lines,
             bio,
             profile_pending,
         } = header;
@@ -630,12 +629,14 @@ impl UserCard {
                             .child(
                                 div()
                                     .id("user-card-copy-name")
+                                    .role(Role::Button)
+                                    .aria_label("Copy username")
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(user_color)
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.8))
-                                    .on_activate({
+                                    .on_accessible_activate({
                                         let login = login_for_copy.clone();
                                         move |_, _, _| copy_text(&login)
                                     })
@@ -677,11 +678,13 @@ impl UserCard {
                             .child(
                                 div()
                                     .id("user-card-copy-login")
+                                    .role(Role::Button)
+                                    .aria_label("Copy login")
                                     .text_xs()
                                     .text_color(colors::text_muted())
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(colors::text_secondary()))
-                                    .on_activate({
+                                    .on_accessible_activate({
                                         let login = login_for_copy.clone();
                                         move |_, _, _| copy_text(&login)
                                     })
@@ -691,22 +694,37 @@ impl UserCard {
                                 el.child(
                                     div()
                                         .id("user-card-copy-id")
+                                        .group("user-card-copy-id")
+                                        .role(Role::Button)
+                                        .aria_label("Copy user ID")
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
                                         .text_xs()
                                         .text_color(colors::text_muted())
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(colors::text_secondary()))
-                                        .on_activate({
+                                        .on_accessible_activate({
                                             let id_text = id.clone();
                                             move |_, _, _| copy_text(&id_text)
                                         })
-                                        .child(format!("ID: {} \u{29C9}", id)),
+                                        .child(format!("ID: {id}"))
+                                        .child(
+                                            svg()
+                                                .path("icons/copy.svg")
+                                                .size(px(FontSize::XS))
+                                                .flex_none()
+                                                .text_color(colors::text_muted())
+                                                .group_hover("user-card-copy-id", |s| {
+                                                    s.text_color(colors::text_secondary())
+                                                }),
+                                        ),
                                 )
                             }),
                     )
                     .when(profile_pending.is_some(), |el| {
                         let bio_tooltip = bio.clone();
                         let show_bio_block = bio.is_some() || bio_loading;
-                        let _ = reserved_meta_lines;
                         el.child(
                             div()
                                 .flex_none()
@@ -832,10 +850,22 @@ impl UserCard {
         let metadata_status_rows = if hide_user_details {
             Vec::new()
         } else {
-            vec![
+            let needs_login = |status: &UserCardFetchStatus| {
+                info.signed_out
+                    && matches!(
+                        status.state,
+                        backend::twitch_api::UserCardFetchState::AuthRequired
+                    )
+            };
+            let profile_needs_login = needs_login(&info.profile_status);
+            let follow_needs_login =
+                info.follow_date_needs_login || needs_login(&info.follow_status);
+            let mut rows = vec![
                 build_metadata_status_row("Profile", &info.profile_status, info.has_profile)
-                    .filter(|row| matches!(row.tone, InlineStatusTone::Warning)),
-                build_metadata_status_row("Follow", &info.follow_status, info.has_follow),
+                    .filter(|row| matches!(row.tone, InlineStatusTone::Warning))
+                    .filter(|_| !profile_needs_login),
+                build_metadata_status_row("Follow", &info.follow_status, info.has_follow)
+                    .filter(|_| !follow_needs_login),
                 build_metadata_status_row(
                     "Subscription",
                     &info.subscription_status,
@@ -844,7 +874,21 @@ impl UserCard {
             ]
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+            let login_note = match (profile_needs_login, follow_needs_login) {
+                (true, true) => Some("Log in to Twitch to see profile and follow details"),
+                (true, false) => Some("Log in to Twitch to see profile details"),
+                (false, true) => Some("Log in to Twitch to see follow details"),
+                (false, false) => None,
+            };
+            if let Some(message) = login_note {
+                rows.push(MetadataStatusRow {
+                    label: "Logged out",
+                    message: message.to_string(),
+                    tone: InlineStatusTone::Neutral,
+                });
+            }
+            rows
         };
         div()
             .px_3()
@@ -908,13 +952,15 @@ impl UserCard {
 
         div()
             .id("user-card-mention")
+            .role(Role::Button)
+            .aria_label("Mention")
             .px_2p5()
             .py_1()
             .rounded(Radii::sm())
             .bg(accent)
             .cursor_pointer()
             .hover(move |s| s.bg(accent.opacity(0.88)))
-            .on_activate(cx.listener(move |this, _, _window, cx| {
+            .on_accessible_activate(cx.listener(move |this, _, _window, cx| {
                 backend::push_ui_action(backend::UiAction::InsertMention {
                     username: username.clone(),
                     channel: channel.clone(),
@@ -930,52 +976,28 @@ impl UserCard {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors::text_on_accent())
+                    .text_color(colors::text_on_accent_contrast())
                     .child("@ Mention"),
             )
             .into_any_element()
     }
 
-    fn render_whisper_button(
-        &self,
-        username: &str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_whisper_button(&self, username: &str, cx: &mut Context<Self>) -> AnyElement {
         let username = username.to_string();
         let channel = self.state.channel.clone();
-        let color = colors::accent();
 
-        div()
-            .id("user-card-whisper")
-            .px_2()
-            .py_1()
-            .rounded(Radii::sm())
-            .bg(color.opacity(0.1))
-            .cursor_pointer()
-            .hover(|s| s.bg(color.opacity(0.2)))
-            .on_activate(cx.listener({
-                let username = username.clone();
-                let channel = channel.clone();
-                move |this, _, _window, cx| {
-                    backend::push_ui_action(backend::UiAction::ComposeWhisper {
-                        username: username.clone(),
-                        channel: channel.clone(),
-                    });
-                    this.update_state(UserCardState::default());
-                    cx.notify();
-                }
-            }))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_1p5()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color)
-                    .child("Whisper"),
-            )
+        self.render_secondary_action_button(
+            "Whisper",
+            colors::text_primary(),
+            cx.listener(move |this, _, _window, cx| {
+                backend::push_ui_action(backend::UiAction::ComposeWhisper {
+                    username: username.clone(),
+                    channel: channel.clone(),
+                });
+                this.update_state(UserCardState::default());
+                cx.notify();
+            }),
+        )
     }
 
     fn render_twitch_block_button(
@@ -1099,6 +1121,8 @@ impl UserCard {
     {
         div()
             .id(label)
+            .role(Role::Button)
+            .aria_label(label)
             .px_2()
             .py_0p5()
             .rounded(Radii::sm())
@@ -1107,7 +1131,7 @@ impl UserCard {
             .bg(colors::bg_surface())
             .cursor_pointer()
             .hover(|s| s.bg(colors::bg_hover()))
-            .on_activate(on_click)
+            .on_accessible_activate(on_click)
             .flex()
             .items_center()
             .justify_center()
@@ -1357,6 +1381,7 @@ fn render_user_card_avatar(
             56.0,
             ObjectFit::Cover,
             avatar_is_animated,
+            Some(Radii::lg()),
         ))
         .into_any_element()
     } else {

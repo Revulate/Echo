@@ -211,7 +211,6 @@ pub struct UserCard {
     cosmetic_animation_waker_running: bool,
     metadata_refresh_generation: u64,
     metadata_refresh_task: Option<Task<()>>,
-    header_meta_reserved_lines: Option<usize>,
     ban_confirmation: Option<PendingBanConfirmation>,
     note: NoteEditor,
     /// Reason field for Warn; Twitch shows the reason to the warned user, so
@@ -250,7 +249,6 @@ impl UserCard {
             cosmetic_animation_waker_running: false,
             metadata_refresh_generation: 0,
             metadata_refresh_task: None,
-            header_meta_reserved_lines: None,
             ban_confirmation: None,
             note: NoteEditor::default(),
             warn_input: None,
@@ -267,7 +265,6 @@ impl UserCard {
     }
 
     pub fn update_state(&mut self, state: UserCardState) {
-        self.header_meta_reserved_lines = None;
         self.ban_confirmation = None;
         self.metadata_refresh_task = None;
         self.metadata_refresh_generation = self.metadata_refresh_generation.wrapping_add(1);
