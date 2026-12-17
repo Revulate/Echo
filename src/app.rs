@@ -4557,7 +4557,9 @@ impl EchoApp {
                         header_height: header,
                         show_input: split_input,
                         is_active: split_id.is_some() && split_id == active_split,
-                        pane_width: 120.0,
+                        // The minimum must hold at any width the split can
+                        // reach, so ask at one where a pinned strip fits.
+                        pane_width: f32::INFINITY,
                     },
                     cx,
                 );
@@ -5279,10 +5281,14 @@ impl EchoApp {
         };
         let concrete_channel = backend::browser_watching::resolve_layout_channel(channel);
         let channel = concrete_channel.as_deref().unwrap_or(channel);
-        let pinned = if header_height == 0.0
-            || pane_width <= 30.0
-            || pane.is_none()
+        let header_collapsed = header_height == 0.0;
+        let pinned = if pane.is_none()
             || backend::whispers::is_whispers_channel(channel)
+            || crate::components::chat::chat_pane::pinned_chat_bubble_max_width(
+                pane_width,
+                header_collapsed,
+            )
+            .is_none()
         {
             0.0
         } else if let Some(pinned) = backend::pinned_chat::get_cached(channel) {

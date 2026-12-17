@@ -76,11 +76,17 @@ impl ChannelHeaderLayout {
 ///
 /// | Band | Width | Persistent content |
 /// |---|---|---|
-/// | `Wide` | `>=720` | dot, channel, title, LIVE/OFFLINE chip, category, uptime, viewers, pin, chatters, add split, menu, close |
+/// | `Wide` | `>=720` | dot, channel, title, LIVE/OFFLINE chip, category, uptime, viewers, chatters, add split, pin, hide header, menu, close |
 /// | `Medium` | `480-719` | as `Wide` without chatters |
 /// | `Narrow` | `320-479` | as `Medium` with compact metadata labels, without add split (and without the chip in one-line mode) |
 /// | `Tiny` | `240-319` | as `Narrow` |
-/// | `Micro` | `<240` | channel, compact uptime and viewers, pin, menu (close moves into the menu) |
+/// | `Micro` | `<240` | channel, compact uptime and viewers, pin, hide header, menu (close moves into the menu) |
+///
+/// The pin toggle is in every band whenever the channel has a pinned message,
+/// and never moves into the menu. It sits just left of hide header, so the
+/// band-gated buttons come and go to its left. The `Edit` and `Shared N`
+/// buttons and the MOD chip are not band-gated: they stay while the row has
+/// room for them and give way before anything else ([`HeaderActionPlan`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HeaderWidthBand {
     Micro,
@@ -485,21 +491,55 @@ fn render_mod_mode_chip() -> AnyElement {
 ///
 /// `dismissed` mirrors the split-local dismissal the floating pinned bubble
 /// honors, so the header button re-opens a dismissed bubble and hides an open
-/// one through the same `SplitPane` state.
+/// one through the same `SplitPane` state. `bubble_fits` is false in a split
+/// too narrow for the bubble: the button stays, as the sign that a pin exists
+/// and with the pin in its tooltip, but it has nothing to show or hide.
 pub struct PinnedHeaderToggle {
     pub split_pane: Entity<crate::state::SplitPane>,
     pub message: std::sync::Arc<crate::backend::pinned_chat::PinnedChatMessage>,
     pub dismissed: bool,
+    pub bubble_fits: bool,
 }
 
 impl PinnedHeaderToggle {
-    fn tooltip(&self) -> String {
-        const PREVIEW_CHARS: usize = 120;
-        let action = if self.dismissed {
+    /// Whether the floating pinned bubble is on in this split.
+    pub fn shown(&self) -> bool {
+        self.bubble_fits && !self.dismissed
+    }
+
+    pub fn label(&self) -> &'static str {
+        if !self.bubble_fits {
+            "Pinned message (widen the split to show it)"
+        } else if self.dismissed {
             "Show pinned message"
         } else {
             "Hide pinned message"
-        };
+        }
+    }
+
+    /// Hide the pinned bubble in this split, or show it again.
+    pub fn toggle(&self, cx: &mut App) {
+        if !self.bubble_fits {
+            return;
+        }
+        let message = &self.message;
+        self.split_pane.update(cx, |pane, pane_cx| {
+            if self.dismissed {
+                pane.clear_dismissed_pinned_chat(pane_cx);
+            } else {
+                pane.dismiss_pinned_chat(
+                    &message.message_id,
+                    message.updated_at.as_deref(),
+                    &message.text,
+                    pane_cx,
+                );
+            }
+        });
+    }
+
+    pub fn tooltip(&self) -> String {
+        const PREVIEW_CHARS: usize = 120;
+        let action = self.label();
         if crate::backend::streamer_mode::is_streamer_mode_active() {
             return action.to_string();
         }
@@ -577,18 +617,8 @@ impl ChatHeaderRenderer {
 
         let header_tooltip_source = format!("header-stream-info-{}", path_key.stable_hash());
         let band = HeaderWidthBand::for_width(available_width);
-        let show_chatters_button = band.shows_chatters_button()
-            && !is_placeholder
-            && !backend::whispers::is_whispers_channel(channel);
-        let show_add_split_button =
-            band.shows_add_split_button() && !is_placeholder && !layout_locked;
-        let show_close_button = band.shows_close_button() && !layout_locked;
-        let pinned =
-            pinned.filter(|_| !is_placeholder && !backend::whispers::is_whispers_channel(channel));
         let pin_tooltip_source = format!("header-pin-{}", path_key.stable_hash());
         let header_height = main_split_header_height(compact_one_line);
-        let header_padding_x = if compact_one_line { 4.0 } else { 8.0 };
-        let action_button_size = header_action_size(compact_one_line).height();
         let header_surface = if is_active_split {
             colors::active_split_header_bg()
         } else {
@@ -605,32 +635,23 @@ impl ChatHeaderRenderer {
         let shared_label = shared_participants
             .as_ref()
             .map(|participants| format!("Shared {}", participants.len()));
-        let action_count = 2
-            + usize::from(pinned.is_some())
-            + usize::from(show_chatters_button)
-            + usize::from(show_add_split_button)
-            + usize::from(show_close_button);
-        let text_buttons_width: f32 = show_edit_button
-            .then_some("Edit")
-            .into_iter()
-            .chain(shared_label.as_deref())
-            .map(|label| header_text_button_width(label) + Spacing::XS)
-            .sum();
-        let actions_width = action_count as f32 * action_button_size
-            + action_count.saturating_sub(1) as f32 * Spacing::XS
-            + text_buttons_width;
-        let show_mod_chip = mod_mode && !is_placeholder;
-        let mod_chip_width = if show_mod_chip {
-            MOD_MODE_CHIP_WIDTH_PX
-        } else {
-            0.0
-        };
-        let info_width = (available_width
-            - header_padding_x * 2.0
-            - header_padding_x
-            - actions_width
-            - mod_chip_width)
-            .max(0.0);
+        let plan = HeaderActionPlan::new(HeaderActionInputs {
+            width: available_width,
+            compact: compact_one_line,
+            is_placeholder,
+            is_whispers: backend::whispers::is_whispers_channel(channel),
+            layout_locked,
+            has_pin: pinned.is_some(),
+            wants_edit: show_edit_button,
+            shared_width: shared_label
+                .as_deref()
+                .map(|label| header_text_button_width(label) + Spacing::XS),
+            mod_mode,
+        });
+        let pinned = pinned.filter(|_| plan.pin);
+        let shared_chat = shared_participants
+            .zip(shared_label)
+            .filter(|_| plan.shared);
         let feedback_path_key = path_key.stable_hash();
         let feedback_header_enabled = crate::bench::ui_fixture::feedback_ui_enabled();
 
@@ -657,19 +678,11 @@ impl ChatHeaderRenderer {
             .h(px(header_height))
             .flex_shrink_0()
             .w_full()
-            .px(px(if compact_one_line {
-                Spacing::XS
-            } else {
-                Spacing::SM
-            }))
+            .px(px(header_inset(compact_one_line)))
             .flex()
             .items_center()
-            .gap(px(if compact_one_line {
-                Spacing::XS
-            } else {
-                Spacing::SM
-            }))
-.bg(header_surface)
+            .gap(px(header_inset(compact_one_line)))
+            .bg(header_surface)
             .border_b_1()
             .border_color(colors::border_subtle())
             .when(is_active_split, |header| {
@@ -744,11 +757,11 @@ impl ChatHeaderRenderer {
                     .flex()
                     .items_center()
                     .gap(px(Spacing::XS))
-                    .when(show_mod_chip, |row| row.child(render_mod_mode_chip()))
+                    .when(plan.mod_chip, |row| row.child(render_mod_mode_chip()))
                     .child(div().flex_1().min_w_0().child(render_split_header_context(
                         channel,
                         band,
-                        info_width,
+                        plan.info_width.max(0.0),
                         compact_one_line,
                         stream_info,
                         is_placeholder,
@@ -762,7 +775,7 @@ impl ChatHeaderRenderer {
                     .items_center()
                     .gap(px(Spacing::XS))
                     .flex_shrink_0()
-                    .when(show_edit_button, |actions| {
+                    .when(plan.edit, |actions| {
                         let ch_edit = channel.to_string();
                         actions.child(
                             Button::new(("edit-stream-info-btn", path_key.stable_hash()), "Edit")
@@ -781,133 +794,74 @@ impl ChatHeaderRenderer {
                                 })),
                         )
                     })
-                    .when_some(
-                        shared_participants.zip(shared_label),
-                        |actions, (participants, label)| {
-                            let current_lower = channel.trim().trim_start_matches('#').to_ascii_lowercase();
-                            let others: Vec<_> = participants
-                                .iter()
-                                .filter(|p| !p.broadcaster_login.eq_ignore_ascii_case(&current_lower))
-                                .collect();
-                            let next_target = others
-                                .first()
-                                .map(|p| p.broadcaster_login.clone())
-                                .unwrap_or_else(|| participants[0].broadcaster_login.clone());
-                            let names_list = participants
-                                .iter()
-                                .map(|p| {
-                                    if p.broadcaster_name.is_empty() {
-                                        p.broadcaster_login.as_str()
-                                    } else {
-                                        p.broadcaster_name.as_str()
-                                    }
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            let tooltip = format!(
-                                "Shared Chat ({}): {names_list} — click to switch to #{next_target}",
-                                participants.len()
-                            );
-                            let shared_tooltip_source = format!(
-                                "header-shared-chat-{}",
-                                path_key.stable_hash()
-                            );
-                            let app = app.clone();
-                            let path_for_shared = path_key.as_slice().to_vec();
-                            let aria_label = format!("Shared chat: switch to #{next_target}");
-                            actions.child(
-                                chip_button(
-                                    ("shared-chat-btn", path_key.stable_hash()),
-                                    label,
-                                    ChipTone::Accent,
-                                    ChipSize::Md,
-                                    cx.listener(move |_this, _, _, cx| {
-                                        clear_global_tooltip();
-                                        app.update(cx, |app, app_cx| {
-                                            app.set_channel_for_path(
-                                                path_for_shared.clone(),
-                                                next_target.clone(),
-                                                app_cx,
-                                            );
-                                        });
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                    .aria_label(aria_label)
-                                    .on_hover(move |hovered, window, _app| {
-                                        if *hovered {
-                                            show_text_tooltip(
-                                                window.window_handle(),
-                                                shared_tooltip_source.clone(),
-                                                tooltip.clone(),
-                                                window.mouse_position(),
-                                            );
-                                        } else {
-                                            clear_global_tooltip_if_source_in_window(
-                                                window.window_handle(),
-                                                &shared_tooltip_source,
-                                            );
-                                        }
-                                    }),
-                            )
-                        },
-                    )
-                    .when_some(pinned, |actions, pinned| {
-                        let tooltip = pinned.tooltip();
-                        let bubble_open = !pinned.dismissed;
-                        let app = app.clone();
-                        actions.child(
-                            header_icon_button(
-                                ("pinned-chat-btn", path_key.stable_hash()),
-                                "icons/pin.svg",
-                                if bubble_open {
-                                    "Hide pinned message"
+                    .when_some(shared_chat, |actions, (participants, label)| {
+                        let current_lower =
+                            channel.trim().trim_start_matches('#').to_ascii_lowercase();
+                        let others: Vec<_> = participants
+                            .iter()
+                            .filter(|p| !p.broadcaster_login.eq_ignore_ascii_case(&current_lower))
+                            .collect();
+                        let next_target = others
+                            .first()
+                            .map(|p| p.broadcaster_login.clone())
+                            .unwrap_or_else(|| participants[0].broadcaster_login.clone());
+                        let names_list = participants
+                            .iter()
+                            .map(|p| {
+                                if p.broadcaster_name.is_empty() {
+                                    p.broadcaster_login.as_str()
                                 } else {
-                                    "Show pinned message"
-                                },
-                                compact_one_line,
-                                header_surface,
-                            )
-                                .toggled(bubble_open)
-                                .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
+                                    p.broadcaster_name.as_str()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let tooltip = format!(
+                            "Shared Chat ({}): {names_list} — click to switch to #{next_target}",
+                            participants.len()
+                        );
+                        let shared_tooltip_source =
+                            format!("header-shared-chat-{}", path_key.stable_hash());
+                        let app = app.clone();
+                        let path_for_shared = path_key.as_slice().to_vec();
+                        let aria_label = format!("Shared chat: switch to #{next_target}");
+                        actions.child(
+                            chip_button(
+                                ("shared-chat-btn", path_key.stable_hash()),
+                                label,
+                                ChipTone::Accent,
+                                ChipSize::Md,
+                                cx.listener(move |_this, _, _, cx| {
                                     clear_global_tooltip();
-                                    let message = &pinned.message;
-                                    pinned.split_pane.update(cx, |pane, pane_cx| {
-                                        if pinned.dismissed {
-                                            pane.clear_dismissed_pinned_chat(pane_cx);
-                                        } else {
-                                            pane.dismiss_pinned_chat(
-                                                &message.message_id,
-                                                message.updated_at.as_deref(),
-                                                &message.text,
-                                                pane_cx,
-                                            );
-                                        }
+                                    app.update(cx, |app, app_cx| {
+                                        app.set_channel_for_path(
+                                            path_for_shared.clone(),
+                                            next_target.clone(),
+                                            app_cx,
+                                        );
                                     });
-                                    app.update(cx, |_app, app_cx| app_cx.notify());
                                     cx.stop_propagation();
-                                }))
-                                .on_hover({
-                                    let source = pin_tooltip_source.clone();
-                                    move |hovered, window, _app| {
-                                        if *hovered {
-                                            show_text_tooltip(
-                                                window.window_handle(),
-                                                source.clone(),
-                                                tooltip.clone(),
-                                                window.mouse_position(),
-                                            );
-                                        } else {
-                                            clear_global_tooltip_if_source_in_window(
-                                                window.window_handle(),
-                                                &source,
-                                            );
-                                        }
-                                    }
                                 }),
+                            )
+                            .aria_label(aria_label)
+                            .on_hover(move |hovered, window, _app| {
+                                if *hovered {
+                                    show_text_tooltip(
+                                        window.window_handle(),
+                                        shared_tooltip_source.clone(),
+                                        tooltip.clone(),
+                                        window.mouse_position(),
+                                    );
+                                } else {
+                                    clear_global_tooltip_if_source_in_window(
+                                        window.window_handle(),
+                                        &shared_tooltip_source,
+                                    );
+                                }
+                            }),
                         )
                     })
-                    .when(show_chatters_button, |actions| {
+                    .when(plan.chatters, |actions| {
                         actions.child(
                             header_icon_button(
                                 ("chatters-btn", path_key_for_chatters.stable_hash()),
@@ -916,36 +870,36 @@ impl ChatHeaderRenderer {
                                 compact_one_line,
                                 header_surface,
                             )
-                                .on_accessible_activate({
-                                    let channel = channel_for_chatters.clone();
-                                    cx.listener(move |_this, _, _, cx| {
-                                        clear_global_tooltip();
-                                        backend::open_chatter_list_async(channel.to_string());
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    })
+                            .on_accessible_activate({
+                                let channel = channel_for_chatters.clone();
+                                cx.listener(move |_this, _, _, cx| {
+                                    clear_global_tooltip();
+                                    backend::open_chatter_list_async(channel.to_string());
+                                    cx.notify();
+                                    cx.stop_propagation();
                                 })
-                                .on_hover({
-                                    let source = chatters_tooltip_source.clone();
-                                    move |hovered, window, _app| {
-                                        if *hovered {
-                                            show_text_tooltip(
-                                                window.window_handle(),
-                                                source.clone(),
-                                                "Open chatters".to_string(),
-                                                window.mouse_position(),
-                                            );
-                                        } else {
-                                            clear_global_tooltip_if_source_in_window(
-                                                window.window_handle(),
-                                                &source,
-                                            );
-                                        }
+                            })
+                            .on_hover({
+                                let source = chatters_tooltip_source.clone();
+                                move |hovered, window, _app| {
+                                    if *hovered {
+                                        show_text_tooltip(
+                                            window.window_handle(),
+                                            source.clone(),
+                                            "Open chatters".to_string(),
+                                            window.mouse_position(),
+                                        );
+                                    } else {
+                                        clear_global_tooltip_if_source_in_window(
+                                            window.window_handle(),
+                                            &source,
+                                        );
                                     }
-                                }),
+                                }
+                            }),
                         )
                     })
-                    .when(show_add_split_button, |actions| {
+                    .when(plan.add_split, |actions| {
                         actions.child(
                             header_icon_button(
                                 ("add-split-btn", path_key_for_add_split.stable_hash()),
@@ -954,39 +908,79 @@ impl ChatHeaderRenderer {
                                 compact_one_line,
                                 header_surface,
                             )
-                                .on_accessible_activate({
-                                    let path = path_for_add_split.clone();
-                                    let app = app_for_add_split.clone();
-                                    cx.listener(move |_this, _, _, cx| {
-                                        clear_global_tooltip();
-                                        app.update(cx, |app, app_cx| {
-                                            app.add_empty_split(
-                                                path.to_vec(),
-                                                crate::state::AddSplitDirection::Right,
-                                                app_cx,
-                                            );
-                                        });
-                                        cx.stop_propagation();
-                                    })
+                            .on_accessible_activate({
+                                let path = path_for_add_split.clone();
+                                let app = app_for_add_split.clone();
+                                cx.listener(move |_this, _, _, cx| {
+                                    clear_global_tooltip();
+                                    app.update(cx, |app, app_cx| {
+                                        app.add_empty_split(
+                                            path.to_vec(),
+                                            crate::state::AddSplitDirection::Right,
+                                            app_cx,
+                                        );
+                                    });
+                                    cx.stop_propagation();
                                 })
-                                .on_hover({
-                                    let source = add_split_tooltip_source.clone();
-                                    move |hovered, window, _app| {
-                                        if *hovered {
-                                            show_text_tooltip(
-                                                window.window_handle(),
-                                                source.clone(),
-                                                "Add split to right".to_string(),
-                                                window.mouse_position(),
-                                            );
-                                        } else {
-                                            clear_global_tooltip_if_source_in_window(
-                                                window.window_handle(),
-                                                &source,
-                                            );
-                                        }
+                            })
+                            .on_hover({
+                                let source = add_split_tooltip_source.clone();
+                                move |hovered, window, _app| {
+                                    if *hovered {
+                                        show_text_tooltip(
+                                            window.window_handle(),
+                                            source.clone(),
+                                            "Add split to right".to_string(),
+                                            window.mouse_position(),
+                                        );
+                                    } else {
+                                        clear_global_tooltip_if_source_in_window(
+                                            window.window_handle(),
+                                            &source,
+                                        );
                                     }
-                                }),
+                                }
+                            }),
+                        )
+                    })
+                    .when_some(pinned, |actions, pinned| {
+                        let tooltip = pinned.tooltip();
+                        let shown = pinned.shown();
+                        let app = app.clone();
+                        actions.child(
+                            header_icon_button(
+                                ("pinned-chat-btn", path_key.stable_hash()),
+                                "icons/pin.svg",
+                                pinned.label(),
+                                compact_one_line,
+                                header_surface,
+                            )
+                            .when(!shown, |button| button.text_color(colors::accent_text()))
+                            .toggled(shown)
+                            .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
+                                clear_global_tooltip();
+                                pinned.toggle(cx);
+                                app.update(cx, |_app, app_cx| app_cx.notify());
+                                cx.stop_propagation();
+                            }))
+                            .on_hover({
+                                let source = pin_tooltip_source.clone();
+                                move |hovered, window, _app| {
+                                    if *hovered {
+                                        show_text_tooltip(
+                                            window.window_handle(),
+                                            source.clone(),
+                                            tooltip.clone(),
+                                            window.mouse_position(),
+                                        );
+                                    } else {
+                                        clear_global_tooltip_if_source_in_window(
+                                            window.window_handle(),
+                                            &source,
+                                        );
+                                    }
+                                }
+                            }),
                         )
                     })
                     .child(
@@ -997,34 +991,34 @@ impl ChatHeaderRenderer {
                             compact_one_line,
                             header_surface,
                         )
-                            .on_accessible_activate({
-                                let path = path_for_hide.clone();
-                                cx.listener(move |_this, _, _, cx| {
-                                    clear_global_tooltip();
-                                    app_for_hide.update(cx, |app, app_cx| {
-                                        app.set_split_header_collapsed(path.to_vec(), true, app_cx);
-                                    });
-                                    cx.stop_propagation();
-                                })
+                        .on_accessible_activate({
+                            let path = path_for_hide.clone();
+                            cx.listener(move |_this, _, _, cx| {
+                                clear_global_tooltip();
+                                app_for_hide.update(cx, |app, app_cx| {
+                                    app.set_split_header_collapsed(path.to_vec(), true, app_cx);
+                                });
+                                cx.stop_propagation();
                             })
-                            .on_hover({
-                                let source = hide_tooltip_source.clone();
-                                move |hovered, window, _app| {
-                                    if *hovered {
-                                        show_text_tooltip(
-                                            window.window_handle(),
-                                            source.clone(),
-                                            "Hide header".to_string(),
-                                            window.mouse_position(),
-                                        );
-                                    } else {
-                                        clear_global_tooltip_if_source_in_window(
-                                            window.window_handle(),
-                                            &source,
-                                        );
-                                    }
+                        })
+                        .on_hover({
+                            let source = hide_tooltip_source.clone();
+                            move |hovered, window, _app| {
+                                if *hovered {
+                                    show_text_tooltip(
+                                        window.window_handle(),
+                                        source.clone(),
+                                        "Hide header".to_string(),
+                                        window.mouse_position(),
+                                    );
+                                } else {
+                                    clear_global_tooltip_if_source_in_window(
+                                        window.window_handle(),
+                                        &source,
+                                    );
                                 }
-                            }),
+                            }
+                        }),
                     )
                     .child(
                         header_icon_button(
@@ -1034,39 +1028,39 @@ impl ChatHeaderRenderer {
                             compact_one_line,
                             header_surface,
                         )
-                            .expanded(split_settings_open)
-                            .on_accessible_activate({
-                                let pk = path_key_for_settings;
-                                let ch = channel_for_settings.clone();
-                                cx.listener(move |_this, _, _, cx| {
-                                    clear_global_tooltip();
-                                    overlay_manager.update(cx, |o, _| {
-                                        o.toggle_split_settings(pk.clone(), ch.to_string());
-                                    });
-                                    cx.notify();
-                                    cx.stop_propagation();
-                                })
+                        .expanded(split_settings_open)
+                        .on_accessible_activate({
+                            let pk = path_key_for_settings;
+                            let ch = channel_for_settings.clone();
+                            cx.listener(move |_this, _, _, cx| {
+                                clear_global_tooltip();
+                                overlay_manager.update(cx, |o, _| {
+                                    o.toggle_split_settings(pk.clone(), ch.to_string());
+                                });
+                                cx.notify();
+                                cx.stop_propagation();
                             })
-                            .on_hover({
-                                let source = settings_tooltip_source.clone();
-                                move |hovered, window, _app| {
-                                    if *hovered {
-                                        show_text_tooltip(
-                                            window.window_handle(),
-                                            source.clone(),
-                                            "Split actions".to_string(),
-                                            window.mouse_position(),
-                                        );
-                                    } else {
-                                        clear_global_tooltip_if_source_in_window(
-                                            window.window_handle(),
-                                            &source,
-                                        );
-                                    }
+                        })
+                        .on_hover({
+                            let source = settings_tooltip_source.clone();
+                            move |hovered, window, _app| {
+                                if *hovered {
+                                    show_text_tooltip(
+                                        window.window_handle(),
+                                        source.clone(),
+                                        "Split actions".to_string(),
+                                        window.mouse_position(),
+                                    );
+                                } else {
+                                    clear_global_tooltip_if_source_in_window(
+                                        window.window_handle(),
+                                        &source,
+                                    );
                                 }
-                            }),
+                            }
+                        }),
                     )
-                    .when(show_close_button, |actions| {
+                    .when(plan.close, |actions| {
                         actions.child(
                             close_split_button_style(compact_one_line)
                                 .id(("close-split-btn", path_key.stable_hash()))
@@ -1140,6 +1134,102 @@ fn header_action_size(compact: bool) -> ButtonSize {
     }
 }
 
+/// The header's horizontal padding, which is also the gap between the channel
+/// context and the action cluster.
+fn header_inset(compact: bool) -> f32 {
+    if compact { Spacing::XS } else { Spacing::SM }
+}
+
+/// What [`HeaderActionPlan::new`] decides from.
+#[derive(Clone, Copy, Debug)]
+struct HeaderActionInputs {
+    /// The split's width.
+    width: f32,
+    compact: bool,
+    is_placeholder: bool,
+    is_whispers: bool,
+    layout_locked: bool,
+    /// The channel has a pinned message.
+    has_pin: bool,
+    /// The `Edit` stream-info button applies to this channel.
+    wants_edit: bool,
+    /// Width of the `Shared N` chip and its gap, while the channel is in a
+    /// shared chat.
+    shared_width: Option<f32>,
+    mod_mode: bool,
+}
+
+/// The split header's actions at one width, and the width left for the
+/// channel context.
+///
+/// This is the one place the header's action rule lives:
+/// - the pin toggle is shown in every band whenever a channel chat (not a
+///   placeholder or whispers) has a pinned message, and gives way to nothing;
+/// - chatters, add split and close move into the ellipsis menu by band;
+/// - the MOD chip, `Shared N` and `Edit` are kept while the row has room for
+///   them, claimed in that order, so `Edit` (also in the split menu) is the
+///   first to give way. Only then does the channel context shrink, down to
+///   nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HeaderActionPlan {
+    pin: bool,
+    chatters: bool,
+    add_split: bool,
+    close: bool,
+    edit: bool,
+    shared: bool,
+    mod_chip: bool,
+    /// The width left for the channel context once padding, the MOD chip and
+    /// every action are placed. Negative means the row overflows the split.
+    info_width: f32,
+}
+
+impl HeaderActionPlan {
+    fn new(inputs: HeaderActionInputs) -> Self {
+        let band = HeaderWidthBand::for_width(inputs.width);
+        let channel_chat = !inputs.is_placeholder && !inputs.is_whispers;
+        let pin = inputs.has_pin && channel_chat;
+        let chatters = band.shows_chatters_button() && channel_chat;
+        let add_split =
+            band.shows_add_split_button() && !inputs.is_placeholder && !inputs.layout_locked;
+        let close = band.shows_close_button() && !inputs.layout_locked;
+        // Hide header and the ellipsis menu are always there.
+        let icons = 2 + [pin, chatters, add_split, close]
+            .into_iter()
+            .filter(|shown| *shown)
+            .count();
+        let icons_width = icons as f32 * header_action_size(inputs.compact).height()
+            + (icons - 1) as f32 * Spacing::XS;
+        // Padding on both sides plus the gap between context and actions.
+        let mut spare = inputs.width - 3.0 * header_inset(inputs.compact) - icons_width;
+        let mut keep = |wanted: bool, width: f32| {
+            let kept = wanted && width <= spare;
+            if kept {
+                spare -= width;
+            }
+            kept
+        };
+        let mod_chip = keep(
+            inputs.mod_mode && !inputs.is_placeholder,
+            MOD_MODE_CHIP_WIDTH_PX,
+        );
+        let shared_width = inputs.shared_width.unwrap_or(0.0);
+        let shared = keep(inputs.shared_width.is_some(), shared_width);
+        let edit_width = header_text_button_width("Edit") + Spacing::XS;
+        let edit = keep(inputs.wants_edit, edit_width);
+        Self {
+            pin,
+            chatters,
+            add_split,
+            close,
+            edit,
+            shared,
+            mod_chip,
+            info_width: spare,
+        }
+    }
+}
+
 /// A header action: a ghost icon button at the header's action size, its
 /// glyph in the header's quieter secondary colour.
 fn header_icon_button(
@@ -1202,6 +1292,128 @@ mod tests {
             false,
             HeaderMetadataPlan::LIVE_STATS,
         ));
+    }
+
+    /// The narrowest split leaf (`update_split_minimums` in `app.rs`).
+    const MIN_SPLIT_WIDTH_PX: f32 = 120.0;
+
+    const BANDS: [HeaderWidthBand; 5] = [
+        HeaderWidthBand::Micro,
+        HeaderWidthBand::Tiny,
+        HeaderWidthBand::Narrow,
+        HeaderWidthBand::Medium,
+        HeaderWidthBand::Wide,
+    ];
+
+    fn band_min_width(band: HeaderWidthBand) -> f32 {
+        match band {
+            HeaderWidthBand::Micro => MIN_SPLIT_WIDTH_PX,
+            HeaderWidthBand::Tiny => 240.0,
+            HeaderWidthBand::Narrow => 320.0,
+            HeaderWidthBand::Medium => 480.0,
+            HeaderWidthBand::Wide => 720.0,
+        }
+    }
+
+    /// A pinned channel chat with every optional header item asked for.
+    fn crowded(width: f32, compact: bool) -> HeaderActionInputs {
+        HeaderActionInputs {
+            width,
+            compact,
+            is_placeholder: false,
+            is_whispers: false,
+            layout_locked: false,
+            has_pin: true,
+            wants_edit: true,
+            shared_width: Some(header_text_button_width("Shared 12") + Spacing::XS),
+            mod_mode: true,
+        }
+    }
+
+    #[test]
+    fn pin_stays_in_the_title_bar_at_every_band_minimum() {
+        for band in BANDS {
+            let width = band_min_width(band);
+            assert_eq!(HeaderWidthBand::for_width(width), band);
+            for compact in [false, true] {
+                for layout_locked in [false, true] {
+                    let plan = HeaderActionPlan::new(HeaderActionInputs {
+                        layout_locked,
+                        ..crowded(width, compact)
+                    });
+                    assert!(
+                        plan.pin,
+                        "{band:?} compact={compact} locked={layout_locked}"
+                    );
+                    assert!(
+                        plan.info_width >= 0.0,
+                        "{band:?} compact={compact} locked={layout_locked} overflows by {}",
+                        -plan.info_width
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn header_row_fits_with_the_pin_at_every_split_width() {
+        for compact in [false, true] {
+            let mut width = MIN_SPLIT_WIDTH_PX;
+            while width <= 1200.0 {
+                let sparse = HeaderActionInputs {
+                    wants_edit: false,
+                    shared_width: None,
+                    mod_mode: false,
+                    ..crowded(width, compact)
+                };
+                for inputs in [crowded(width, compact), sparse] {
+                    let plan = HeaderActionPlan::new(inputs);
+                    assert!(plan.pin, "width={width} compact={compact}");
+                    assert!(plan.info_width >= 0.0, "width={width} compact={compact}");
+                }
+                width += 1.0;
+            }
+        }
+    }
+
+    #[test]
+    fn pin_needs_a_pin_in_a_channel_chat() {
+        for band in BANDS {
+            for compact in [false, true] {
+                let inputs = crowded(band_min_width(band), compact);
+                let without = |inputs| !HeaderActionPlan::new(inputs).pin;
+                assert!(without(HeaderActionInputs {
+                    has_pin: false,
+                    ..inputs
+                }));
+                assert!(without(HeaderActionInputs {
+                    is_whispers: true,
+                    ..inputs
+                }));
+                assert!(without(HeaderActionInputs {
+                    is_placeholder: true,
+                    ..inputs
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn optional_header_items_give_way_before_the_pin() {
+        let roomy = HeaderActionPlan::new(crowded(1200.0, false));
+        assert!(roomy.pin && roomy.mod_chip && roomy.shared && roomy.edit);
+        assert!(roomy.chatters && roomy.add_split && roomy.close);
+
+        let narrowest = HeaderActionPlan::new(crowded(MIN_SPLIT_WIDTH_PX, false));
+        assert!(narrowest.pin);
+        assert!(!narrowest.mod_chip && !narrowest.shared && !narrowest.edit);
+
+        // Room for the MOD chip alone beside the Micro band's three icons.
+        let micro_icons = 3.0 * header_action_size(false).height() + 2.0 * Spacing::XS;
+        let width = 3.0 * header_inset(false) + micro_icons + MOD_MODE_CHIP_WIDTH_PX + 1.0;
+        assert_eq!(HeaderWidthBand::for_width(width), HeaderWidthBand::Micro);
+        let plan = HeaderActionPlan::new(crowded(width, false));
+        assert!(plan.pin && plan.mod_chip && !plan.shared && !plan.edit);
     }
 
     #[test]

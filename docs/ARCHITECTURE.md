@@ -254,6 +254,26 @@ flowchart TD
   (`overlays/image_ready.rs`). The app and the two emote-picker hosts each
   call `take_image_ready` with their own `ImageReadyConsumer`, so each of
   them repaints once per new generation regardless of polling order.
+- **Split header actions and the pinned message.** `HeaderActionPlan`
+  (`components/chat/chat_header_renderer.rs`) decides the header's actions
+  from the split's width: chatters, add split and close move into the
+  ellipsis menu by `HeaderWidthBand`; the MOD chip, `Shared N` and `Edit`
+  stay while the row has room and give way first; the pin toggle stays in
+  every band whenever the channel has a pin and is never in a menu. Its unit
+  tests check that the row fits with the pin at every width down to the
+  120px minimum split. The pin comes from `backend/pinned_chat.rs`, which
+  only the broadcaster or a moderator of the channel can load (Twitch's
+  `GET /helix/chat/pins`); other accounts get no pin and see no toggle. The
+  header button, the collapsed-header capsule's pin segment and the bubble's
+  close button all flip the same split-local dismissal in `SplitPane`, and
+  `pinned_chat_bubble_max_width` (`components/chat/chat_pane.rs`) is the one
+  answer to whether the bubble shows, which `app.rs` uses to reserve the
+  pinned strip above the chat. A collapsed header shows the bubble too, in
+  the strip beside the capsule; in a split too narrow for it the toggle
+  stays, with the pin in its tooltip, and toggles nothing. The polling
+  coordinator's `refresh_pinned_chat` refetches the active tab's pins on the
+  stream-info cadence and repaints when the pin cache version changes, so a
+  pin set or removed in an idle chat still reaches its header.
 - **Split dividers.** Dragging a divider adjusts the split ratios through
   `TabState::adjust_ratio` (`crates/echo-core/src/tab_state.rs`), which
   respects each pane's minimum size and leaves a locked tab unchanged.
@@ -359,7 +379,12 @@ renderer changes, check the relevant items:
   0.5 and 2.0: the reply line sits closer to its own message than to the one
   above, and clicking it still jumps to the parent;
 - message deletions and chat clears with the same channel open in two
-  splits, one of them hidden.
+  splits, one of them hidden;
+- signed in as a moderator, on a channel with a pinned message: the header's
+  pin button shows at every split width down to the narrowest, in both
+  header heights, beside hide header and never in the split menu; it hides
+  and shows the bubble, its accent glyph still marks the pin while hidden,
+  and with the header collapsed the capsule's pin segment does the same.
 
 ## UI primitives
 

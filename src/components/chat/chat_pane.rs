@@ -12,7 +12,7 @@ use crate::components::chat::{ChatHeaderRenderer, ChatInputRenderer};
 use crate::components::overlays::{
     clear_global_tooltip, clear_global_tooltip_if_source_in_window, show_text_tooltip,
 };
-use crate::components::ui::ButtonExt;
+use crate::components::ui::{Button, ButtonExt, ButtonSize, ButtonVariant};
 use crate::managers::{OverlayManager, SplitLayoutManager};
 use crate::state::{ReplyState, SplitId, is_placeholder};
 use crate::theme::colors;
@@ -25,11 +25,39 @@ use crate::log::RENDER_TRACE_VERBOSE;
 /// 14px scroll-map gutter plus an 8px trailing breathing margin. The pin
 /// bubble never reaches into this interactive rail.
 const PINNED_CHAT_BUBBLE_RIGHT_CLEARANCE_PX: f32 = 22.0;
+const PINNED_CHAT_BUBBLE_LEFT_PX: f32 = 8.0;
 const PINNED_CHAT_BUBBLE_MAX_WIDTH_PX: f32 = 420.0;
+/// Narrower than this the bubble would be little more than its close button.
+const PINNED_CHAT_BUBBLE_MIN_WIDTH_PX: f32 = 48.0;
+/// The collapsed-header capsule's `Show` and menu segments.
+const COLLAPSED_HEADER_CAPSULE_WIDTH_PX: f32 = 60.0;
+const COLLAPSED_HEADER_CAPSULE_RIGHT_PX: f32 = 8.0;
+/// The capsule's pin segment: a small icon button and its divider.
+const COLLAPSED_HEADER_PIN_SEGMENT_WIDTH_PX: f32 =
+    ButtonSize::Sm.height() + 2.0 * Spacing::XXS + Spacing::HAIRLINE;
 const PINNED_CHAT_BUBBLE_MAX_EXPANDED_HEIGHT_PX: f32 = 180.0;
 /// The 28px collapsed pin plus its 2px top inset stays above the message viewport. An expanded pin may
 /// intentionally overlay below this retained affordance strip.
 pub(crate) const PINNED_CHAT_COLLAPSED_STRIP_HEIGHT_PX: f32 = 30.0;
+
+/// The pinned bubble's maximum width in a split `pane_width` wide, or `None`
+/// when the split is too narrow to show it. With the header collapsed the
+/// bubble shares its row with the collapsed-header capsule and its pin
+/// segment, so it stops short of them. `app.rs` reserves the pinned strip from
+/// the same answer.
+pub(crate) fn pinned_chat_bubble_max_width(pane_width: f32, header_collapsed: bool) -> Option<f32> {
+    let right_clearance = if header_collapsed {
+        COLLAPSED_HEADER_CAPSULE_WIDTH_PX
+            + COLLAPSED_HEADER_PIN_SEGMENT_WIDTH_PX
+            + COLLAPSED_HEADER_CAPSULE_RIGHT_PX
+            + Spacing::XS
+    } else {
+        PINNED_CHAT_BUBBLE_RIGHT_CLEARANCE_PX
+    };
+    let max_width = (pane_width - PINNED_CHAT_BUBBLE_LEFT_PX - right_clearance)
+        .min(PINNED_CHAT_BUBBLE_MAX_WIDTH_PX);
+    (max_width >= PINNED_CHAT_BUBBLE_MIN_WIDTH_PX).then_some(max_width)
+}
 
 #[derive(Clone)]
 pub struct SplitLeafViewHandles {
@@ -478,7 +506,18 @@ fn render_split_leaf_contents<T: 'static>(
         params.header_collapsed,
         cx,
     );
-    let pinned_header_toggle = pinned_header_toggle(split_pane, &params.channel, cx);
+    let pinned_toggle = pinned_header_toggle(
+        split_pane,
+        &params.channel,
+        params.pane_width,
+        params.header_collapsed,
+        cx,
+    );
+    let (pinned_header_toggle, pinned_capsule_toggle) = if params.header_collapsed {
+        (None, pinned_toggle)
+    } else {
+        (pinned_toggle, None)
+    };
     let pinned_chat_strip_height = if pinned_chat_bubble.is_some() {
         PINNED_CHAT_COLLAPSED_STRIP_HEIGHT_PX
     } else {
@@ -563,7 +602,7 @@ fn render_split_leaf_contents<T: 'static>(
             })
         })
         .when(params.header_collapsed, |pane| {
-            pane.child(render_collapsed_header_capsule(
+            pane.child(collapsed_header_capsule(
                 &app_entity,
                 &handles.overlay_manager,
                 &params.channel,
@@ -571,7 +610,7 @@ fn render_split_leaf_contents<T: 'static>(
                 params.split_id,
                 params.search_height,
                 params.is_active_split,
-                cx,
+                pinned_capsule_toggle,
             ))
         })
         .children(empty_chat_notice)
@@ -687,21 +726,15 @@ fn render_pinned_chat_bubble<T: 'static>(
         );
     });
 
-    if header_collapsed
-        || split_pane.read(cx).is_pinned_chat_dismissed(
-            &pinned.message_id,
-            pinned.updated_at.as_deref(),
-            &pinned.text,
-        )
-    {
+    if split_pane.read(cx).is_pinned_chat_dismissed(
+        &pinned.message_id,
+        pinned.updated_at.as_deref(),
+        &pinned.text,
+    ) {
         return None;
     }
 
-    let max_width = (pane_width - 8.0 - PINNED_CHAT_BUBBLE_RIGHT_CLEARANCE_PX)
-        .min(PINNED_CHAT_BUBBLE_MAX_WIDTH_PX);
-    if max_width <= 0.0 {
-        return None;
-    }
+    let max_width = pinned_chat_bubble_max_width(pane_width, header_collapsed)?;
 
     let redact = crate::backend::streamer_mode::is_streamer_mode_active();
     let expanded = !redact
@@ -773,7 +806,7 @@ fn render_pinned_chat_bubble<T: 'static>(
             .id(("pinned-chat-bubble", split_id.as_u64()))
             .absolute()
             .top(px(header_height + search_height + 2.0))
-            .left(px(8.0))
+            .left(px(PINNED_CHAT_BUBBLE_LEFT_PX))
             .max_w(px(max_width))
             .min_w_0()
             .flex()
@@ -913,7 +946,7 @@ fn render_pinned_chat_bubble<T: 'static>(
                     .justify_center()
                     .cursor_pointer()
                     .role(Role::Button)
-                    .aria_label("Dismiss pinned message")
+                    .aria_label("Hide pinned message")
                     .hover(|style| style.bg(colors::bg_hover()))
                     .on_activate(move |_event, _window, cx| {
                         cx.stop_propagation();
@@ -933,7 +966,7 @@ fn render_pinned_chat_bubble<T: 'static>(
                             show_text_tooltip(
                                 window.window_handle(),
                                 close_tooltip_source_for_hover.clone(),
-                                "Dismiss pinned message".to_string(),
+                                "Hide pinned message".to_string(),
                                 window.mouse_position(),
                             );
                         } else {
@@ -954,15 +987,21 @@ fn render_pinned_chat_bubble<T: 'static>(
     )
 }
 
-/// The header's pin toggle for this split, when the channel has a cached pin.
-/// Call after [`render_pinned_chat_bubble`], which forgets a stale dismissal
-/// once Twitch reports no pin.
+/// The pin toggle for this split's header (or, while the header is collapsed,
+/// its capsule), when the channel has a cached pin. Call after
+/// [`render_pinned_chat_bubble`], which forgets a stale dismissal once Twitch
+/// reports no pin.
 fn pinned_header_toggle<T: 'static>(
     split_pane: Option<Entity<crate::state::SplitPane>>,
     channel: &str,
+    pane_width: f32,
+    header_collapsed: bool,
     cx: &Context<T>,
 ) -> Option<PinnedHeaderToggle> {
-    if crate::backend::whispers::is_whispers_channel(channel) {
+    if crate::backend::whispers::is_whispers_channel(channel)
+        || is_placeholder(channel)
+        || crate::backend::browser_watching::is_watching_channel(channel)
+    {
         return None;
     }
     let split_pane = split_pane?;
@@ -976,11 +1015,13 @@ fn pinned_header_toggle<T: 'static>(
         split_pane,
         message,
         dismissed,
+        bubble_fits: pinned_chat_bubble_max_width(pane_width, header_collapsed).is_some(),
     })
 }
 
 /// A small, always-reachable control for a leaf whose full channel header is
-/// hidden. It is deliberately absolute: it cannot consume chat viewport space
+/// hidden. It is deliberately absolute: it takes no chat viewport space of its
+/// own (a shown pinned bubble reserves the strip it shares with the capsule)
 /// and it never forwards a click to the composer/send path.
 ///
 /// `search_height` is the reserved height of the docked search row (the same
@@ -997,6 +1038,39 @@ pub(crate) fn render_collapsed_header_capsule<T: 'static>(
     is_active: bool,
     _cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
+    collapsed_header_capsule(
+        app,
+        overlay_manager,
+        channel,
+        path,
+        split_id,
+        search_height,
+        is_active,
+        None,
+    )
+}
+
+/// [`render_collapsed_header_capsule`] for a channel split. While the channel
+/// has a pin, a pin toggle sits between `Show` and the menu: the collapsed
+/// header's stand-in for the title bar's pin button.
+fn collapsed_header_capsule(
+    app: &Entity<EchoApp>,
+    overlay_manager: &Entity<OverlayManager>,
+    channel: &str,
+    path: &[usize],
+    split_id: SplitId,
+    search_height: f32,
+    is_active: bool,
+    pinned: Option<PinnedHeaderToggle>,
+) -> Stateful<Div> {
+    let capsule_width = COLLAPSED_HEADER_CAPSULE_WIDTH_PX
+        + if pinned.is_some() {
+            COLLAPSED_HEADER_PIN_SEGMENT_WIDTH_PX
+        } else {
+            0.0
+        };
+    let pin_tooltip = format!("collapsed-header-pin-{}", split_id.as_u64());
+    let app_for_pin = app.clone();
     let path_key = SplitLayoutManager::path_key(path);
     let path: std::sync::Arc<[usize]> = path.into();
     let restore_path = path.clone();
@@ -1013,9 +1087,9 @@ pub(crate) fn render_collapsed_header_capsule<T: 'static>(
         .id(("collapsed-header-capsule", split_id.as_u64()))
         .absolute()
         .top(px(search_height + 6.0))
-        .right(px(8.0))
+        .right(px(COLLAPSED_HEADER_CAPSULE_RIGHT_PX))
         .h(px(28.0))
-        .w(px(60.0))
+        .w(px(capsule_width))
         .flex()
         .items_center()
         .overflow_hidden()
@@ -1073,6 +1147,58 @@ pub(crate) fn render_collapsed_header_capsule<T: 'static>(
                         .child("Show"),
                 ),
         )
+        .when_some(pinned, |capsule, pinned| {
+            let tooltip = pinned.tooltip();
+            let shown = pinned.shown();
+            capsule.child(
+                div()
+                    .h_full()
+                    .w(px(COLLAPSED_HEADER_PIN_SEGMENT_WIDTH_PX))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_l_1()
+                    .border_color(colors::border_subtle())
+                    .child(
+                        Button::icon_only(
+                            ("collapsed-header-pin", split_id.as_u64()),
+                            "icons/pin.svg",
+                            pinned.label(),
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .surface(colors::bg_elevated())
+                        .text_color(if shown {
+                            colors::text_secondary()
+                        } else {
+                            colors::accent_text()
+                        })
+                        .toggled(shown)
+                        .on_accessible_activate(move |_event, _window, cx| {
+                            clear_global_tooltip();
+                            pinned.toggle(cx);
+                            app_for_pin.update(cx, |_app, app_cx| app_cx.notify());
+                            cx.stop_propagation();
+                        })
+                        .on_hover(move |hovered, window, _app| {
+                            if *hovered {
+                                show_text_tooltip(
+                                    window.window_handle(),
+                                    pin_tooltip.clone(),
+                                    tooltip.clone(),
+                                    window.mouse_position(),
+                                );
+                            } else {
+                                clear_global_tooltip_if_source_in_window(
+                                    window.window_handle(),
+                                    &pin_tooltip,
+                                );
+                            }
+                        }),
+                    ),
+            )
+        })
         .child(
             div()
                 .id(("collapsed-header-actions", split_id.as_u64()))
@@ -1233,8 +1359,18 @@ pub fn render_chat_pane(
         header_collapsed,
         cx,
     );
-    let pinned_header_toggle =
-        pinned_header_toggle(app.split_panes.get(&split_id).cloned(), channel, cx);
+    let pinned_toggle = pinned_header_toggle(
+        app.split_panes.get(&split_id).cloned(),
+        channel,
+        pane_width,
+        header_collapsed,
+        cx,
+    );
+    let (pinned_header_toggle, pinned_capsule_toggle) = if header_collapsed {
+        (None, pinned_toggle)
+    } else {
+        (pinned_toggle, None)
+    };
     let pinned_chat_strip_height = if pinned_chat_bubble.is_some() {
         PINNED_CHAT_COLLAPSED_STRIP_HEIGHT_PX
     } else {
@@ -1378,7 +1514,7 @@ pub fn render_chat_pane(
             })
         })
         .when(header_collapsed, |pane| {
-            pane.child(render_collapsed_header_capsule(
+            pane.child(collapsed_header_capsule(
                 &cx.entity(),
                 &app.overlay_manager,
                 channel,
@@ -1386,7 +1522,7 @@ pub fn render_chat_pane(
                 split_id,
                 search_height,
                 is_active,
-                cx,
+                pinned_capsule_toggle,
             ))
         })
         .children(pinned_chat_bubble)

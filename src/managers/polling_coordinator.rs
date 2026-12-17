@@ -460,6 +460,7 @@ struct PollLoop {
     status: Cadence,
     emotes: Cadence,
     stream_info: Cadence,
+    pinned_chat: Cadence,
     live_uptime: Cadence,
     image_cleanup: Cadence,
     layout_cleanup: Cadence,
@@ -469,6 +470,7 @@ struct PollLoop {
     system_theme: Cadence,
 
     last_uptime_fingerprint: u64,
+    tracked_pinned_chat_version: u64,
     tracked_global_emote_version: u32,
     tracked_user_emote_version: u64,
     tracked_channel_emote_versions: FxHashMap<String, u32>,
@@ -491,6 +493,7 @@ impl PollLoop {
             status: Cadence::after(config::status_poll_interval()),
             emotes: Cadence::after(Duration::from_millis(250)),
             stream_info: Cadence::immediate(config::stream_info_interval()),
+            pinned_chat: Cadence::immediate(config::stream_info_interval()),
             live_uptime: Cadence::immediate(Duration::from_secs(1)),
             image_cleanup: Cadence::after(Duration::from_secs(60)),
             layout_cleanup: Cadence::after(Duration::from_secs(30)),
@@ -499,6 +502,7 @@ impl PollLoop {
             theme_file_reload: Cadence::after(Duration::from_secs(2)),
             system_theme: Cadence::after(Duration::from_secs(2)),
             last_uptime_fingerprint: 0,
+            tracked_pinned_chat_version: backend::pinned_chat::version(),
             tracked_global_emote_version: 0,
             tracked_user_emote_version: 0,
             tracked_channel_emote_versions: FxHashMap::default(),
@@ -538,6 +542,7 @@ impl PollLoop {
         }
 
         self.refresh_stream_info(cx);
+        self.refresh_pinned_chat(cx);
         self.idle_housekeeping(cx);
     }
 
@@ -757,6 +762,7 @@ impl PollLoop {
         maybe_reload_custom_theme_file(&mut self.theme_file_reload);
         maybe_refresh_system_theme(&mut self.system_theme);
         self.refresh_stream_info(cx);
+        self.refresh_pinned_chat(cx);
         self.refresh_sidebar_caches(cx);
         self.poll_emote_versions(this, cx);
 
@@ -1071,6 +1077,28 @@ impl PollLoop {
         // set into the notify it already made.
         if self.live_uptime.take_due() || applied_any {
             notify_live_uptime_rollover(&self.app_state, &mut self.last_uptime_fingerprint, cx);
+        }
+    }
+
+    /// Keep the active tab's pinned messages current and repaint when one
+    /// changes. Fetches ride the stream-info cadence, which also bounds how
+    /// long event-driven idle sleeps; a finished fetch wakes the loop itself,
+    /// so a changed pin reaches its split header without waiting for chat
+    /// traffic.
+    fn refresh_pinned_chat(&mut self, cx: &mut AsyncApp) {
+        if self.pinned_chat.take_due_within(IDLE_LANE_SLACK) {
+            let channels = self
+                .app_state
+                .update(cx, |state, _| state.active_tab().channels());
+            for channel in &channels {
+                backend::pinned_chat::queue_refresh(channel);
+            }
+        }
+        let version = backend::pinned_chat::version();
+        if version != self.tracked_pinned_chat_version {
+            self.tracked_pinned_chat_version = version;
+            crate::backend::metrics::record_ui_notify_source("polling.pinned_chat");
+            self.app_state.update(cx, |_state, cx| cx.notify());
         }
     }
 
