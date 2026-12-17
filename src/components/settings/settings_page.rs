@@ -499,8 +499,17 @@ impl SettingsPageScroll {
     /// Selection updates immediately so the tree and breadcrumb respond on the
     /// same frame as the click, and the target is marked pending so scroll-spy
     /// ignores the stale pre-jump layout until a laid-out frame confirms it.
+    ///
+    /// The first anchor resolves to offset zero: `scroll_to_top_of_item`
+    /// aligns the block with the container's outer edge, which would scroll
+    /// past the content padding and border and open the page slightly
+    /// scrolled.
     pub fn scroll_to(&mut self, index: usize) -> bool {
-        self.handle.scroll_to_top_of_item(index);
+        if index == 0 {
+            self.handle.set_offset(Point::default());
+        } else {
+            self.handle.scroll_to_top_of_item(index);
+        }
         self.pending = Some(index);
         self.set_active(index)
     }
@@ -548,5 +557,23 @@ impl SettingsPageScroll {
         }
 
         self.set_active(candidate.min(last))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn scroll_to_first_anchor_returns_to_page_top() {
+        let mut scroll = SettingsPageScroll::new();
+        scroll.handle().set_offset(point(px(0.0), px(-240.0)));
+        scroll.set_active(2);
+
+        assert!(scroll.scroll_to(0));
+        assert_eq!(scroll.handle().offset(), Point::default());
+        assert_eq!(scroll.active(), 0);
+        assert_eq!(scroll.pending, Some(0));
     }
 }

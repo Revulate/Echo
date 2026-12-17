@@ -177,7 +177,9 @@ impl<T: 'static> DraftField<T> {
         div()
             .w_full()
             .min_w_0()
-            .when(self.monospace, |element| element.font_family("monospace"))
+            .when(self.monospace, |element| {
+                element.font_family(echo_chat_render::text_run_intern::mono_font_family())
+            })
             .when(
                 self.on_escape.is_some() || self.escape_focus.is_some(),
                 |element| {

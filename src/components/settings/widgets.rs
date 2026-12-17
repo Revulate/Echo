@@ -260,7 +260,7 @@ impl SettingRowAnchor {
             bounds.size.height.into(),
             offset.y.into(),
             self.scroll.max_offset().y.into(),
-            Spacing::XS,
+            SettingsMetrics::ROW_MIN_HEIGHT,
         ) else {
             return false;
         };
@@ -411,7 +411,13 @@ impl Element for SettingTargetElement {
             } else {
                 colors::settings_group_rule(colors::bg_surface())
             };
-            window.paint_quad(fill(Bounds::new(bounds.origin, size(width, height)), color));
+            // Rows carry no horizontal padding (the group holds the inset), so
+            // the marker sits centred in that gutter instead of over the label.
+            let origin = point(
+                bounds.left() - px(Spacing::MD / 2.0) - width / 2.0,
+                bounds.top(),
+            );
+            window.paint_quad(fill(Bounds::new(origin, size(width, height)), color));
         }
     }
 }
@@ -1043,9 +1049,8 @@ pub fn quiet_action_button<T: 'static>(
         id,
         label,
         Rc::new(move |_, cx| entity.update(cx, |_, cx| on_click(cx))),
-        focus.clone(),
+        focus,
     )
-    .track_focus(&focus)
     .px(px(Spacing::SM))
     .py(px(Spacing::XS))
     .min_h(px(SettingsMetrics::CONTROL_MIN_HEIGHT))
@@ -1239,10 +1244,9 @@ pub fn setting_reset_with_window<T: 'static>(
         &label,
         Rc::new(move |window, cx| entity.update(cx, |_, cx| on_reset(window, cx))),
         Some(focus.clone()),
-        focus.clone(),
+        focus,
     )
     .aria_description("Restore this setting's default value")
-    .track_focus(&focus)
     .capture_key_down(move |event, window, cx| {
         if is_activation_key(event) && !event.is_held && keyboard_focus.is_focused(window) {
             window.focus_prev(cx);
@@ -1417,12 +1421,6 @@ pub fn settings_disclosure_with_layout<T: 'static, C: IntoElement>(
                 }),
                 state.trigger_focus.clone(),
             )
-            .track_focus(&state.trigger_focus)
-            .focus_visible(|style| {
-                style
-                    .bg(colors::settings_group_surface())
-                    .shadow(focus_ring(colors::settings_group_surface()))
-            })
             .aria_expanded(expanded)
             .when(!detail.is_empty(), |trigger| {
                 trigger.aria_description(SharedString::from(detail.clone()))
@@ -1441,7 +1439,9 @@ pub fn settings_disclosure_with_layout<T: 'static, C: IntoElement>(
             .child(
                 div()
                     .min_w_0()
-                    .flex_1()
+                    // Beside the title, the summary takes whatever width the
+                    // title does not need; the title keeps its natural width.
+                    .when(stacked || summary.is_none(), |column| column.flex_1())
                     .flex()
                     .flex_col()
                     .gap(px(Spacing::XXS))
@@ -1482,11 +1482,11 @@ pub fn settings_disclosure_with_layout<T: 'static, C: IntoElement>(
                     row.child(
                         div()
                             .min_w_0()
-                            .max_w(relative(0.30))
+                            .flex_1()
+                            .text_right()
                             .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
                             .text_color(colors::text_secondary())
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .truncate()
                             .child(summary.to_string()),
                     )
                 })
@@ -1608,12 +1608,6 @@ pub fn settings_summary_disclosure<T: 'static, C: IntoElement>(
                     toggle.set_expanded(!toggle.is_expanded(), window, cx);
                 },
             )
-            .track_focus(&state.trigger_focus)
-            .focus_visible(|style| {
-                style
-                    .bg(colors::settings_group_surface())
-                    .shadow(focus_ring(colors::settings_group_surface()))
-            })
             .aria_expanded(expanded)
             .on_a11y_action(AccessibleAction::Expand, move |_, window, cx| {
                 expand.set_expanded(true, window, cx);
@@ -1663,12 +1657,6 @@ pub fn settings_editor_row<T: 'static, C: IntoElement>(
         }),
         state.trigger_focus.clone(),
     )
-    .track_focus(&state.trigger_focus)
-    .focus_visible(|style| {
-        style
-            .bg(colors::settings_group_surface())
-            .shadow(focus_ring(colors::settings_group_surface()))
-    })
     .aria_expanded(expanded)
     .on_a11y_action(AccessibleAction::Expand, move |_, window, cx| {
         expand.set_expanded(true, window, cx);
@@ -1879,7 +1867,9 @@ pub fn button_keyed<T: 'static, F: Fn(&mut Context<T>) + 'static, I: Into<Shared
     let key_listener = cx.listener(move |_this, event: &KeyDownEvent, _window, cx| {
         if is_activation_key(event) {
             cx.stop_propagation();
-            (*keyboard)(cx);
+            if !event.is_held {
+                (*keyboard)(cx);
+            }
         }
     });
 
@@ -1992,7 +1982,9 @@ pub fn action_button_keyed<T: 'static, F: Fn(&mut Context<T>) + 'static, I: Into
     let key_listener = cx.listener(move |_this, event: &KeyDownEvent, _window, cx| {
         if is_activation_key(event) {
             cx.stop_propagation();
-            (*keyboard)(cx);
+            if !event.is_held {
+                (*keyboard)(cx);
+            }
         }
     });
 
@@ -2369,7 +2361,6 @@ fn render_settings_choice_menu<T: 'static>(
     } else {
         Role::Button
     })
-    .track_focus(&state.focus)
     .aria_expanded(is_open)
     .when(selected.is_some(), |trigger| {
         trigger.aria_value(SharedString::from(display.to_string()))
@@ -2453,23 +2444,15 @@ fn render_settings_choice_menu<T: 'static>(
                     .overflow_y_scroll()
                     .children(options.iter().zip(actions).enumerate().map(
                         |(index, (option, action))| {
-                            let accessible = action.clone();
                             menu_item(
                                 SharedString::from(format!("{id}-option-{index}")),
                                 index,
                                 &state.nav,
                                 action,
                             )
-                            .role(Role::MenuItem)
                             .aria_label(SharedString::from(option.label.clone()))
                             .when(selected.is_some(), |item| {
                                 item.aria_selected(selected == Some(option.value.as_str()))
-                            })
-                            .when(state.nav.is_highlighted(index), |row| {
-                                row.aria_active_descendant()
-                            })
-                            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                                accessible(window, cx);
                             })
                             .text_size(px(SettingsMetrics::ROW_LABEL_TEXT))
                             .text_color(colors::text_primary())
@@ -2549,6 +2532,9 @@ pub fn select_buttons<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'stat
         cx,
         None,
     )
+    // Hug the segments in a column parent too, instead of stretching across it.
+    .self_start()
+    .max_w_full()
     .flex()
     .flex_wrap()
     .items_center()
@@ -2746,9 +2732,12 @@ pub fn slider<
     let on_change_minus = on_change.clone();
     let on_change_plus = on_change.clone();
     let on_change_drag = on_change.clone();
+    let on_change_click = on_change.clone();
     let on_change_keys = on_change.clone();
     let on_change_increment = on_change.clone();
     let on_change_decrement = on_change;
+    let track_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+    let track_bounds_for_prepaint = Rc::clone(&track_bounds);
 
     let page = ((max - min) / 10.0).max(step);
     let current = Cell::new(value);
@@ -2834,6 +2823,9 @@ pub fn slider<
     )
     .child(
         div()
+            .on_children_prepainted(move |child_bounds, _window, _cx| {
+                track_bounds_for_prepaint.set(child_bounds.first().copied());
+            })
             .id(id_str.clone())
             .flex_1()
             .min_w(px(128.0))
@@ -2892,8 +2884,18 @@ pub fn slider<
                     ))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |_this, _event, _window, cx| {
+                        cx.listener(move |_this, event: &MouseDownEvent, _window, cx| {
                             cx.stop_propagation();
+                            let Some(bounds) = track_bounds.get() else {
+                                return;
+                            };
+                            let relative_x: f32 = (event.position.x - bounds.origin.x).into();
+                            let width: f32 = bounds.size.width.into();
+                            let norm = (relative_x / width.max(1.0)).clamp(0.0, 1.0);
+                            let next = snap_slider_value(min + norm * (max - min), min, max, step);
+                            if (next - value).abs() > f32::EPSILON {
+                                on_change_click(next, cx);
+                            }
                         }),
                     ),
             )
@@ -3094,9 +3096,6 @@ fn render_color_editor<T: 'static, F: Fn(Option<String>, &mut Context<T>) + Clon
                 surface,
              cx, Some(trigger_focus.clone()))
                 .w_full()
-                .track_focus(&trigger_focus)
-                .a11y_synthetic_children(crate::components::ui::accessibility::apply_description)
-                .child(crate::components::ui::accessibility::focus_marker(trigger_focus.clone()))
                 .flex()
                 .items_center()
                 .gap_2()
@@ -3375,8 +3374,10 @@ fn color_editor_action<T: 'static, F: Fn(&mut Window, &mut Context<T>) + 'static
     let key_listener = cx.listener(move |_this, event: &KeyDownEvent, window, cx| {
         if is_activation_key(event) {
             cx.stop_propagation();
-            (*keyboard)(window, cx);
-            cx.notify();
+            if !event.is_held {
+                (*keyboard)(window, cx);
+                cx.notify();
+            }
         }
     });
 
@@ -3611,6 +3612,22 @@ fn release_color_editor_input(key: &str) {
             return None;
         }
         inputs.borrow_mut().remove(key)
+    });
+    drop(removed);
+}
+
+/// Release every colour editor's draft and input owned by `host`, so a
+/// settings surface that closes with an editor still open leaves nothing behind.
+pub(crate) fn release_color_editors_for_host(host: EntityId) {
+    let prefix = format!("{host:?}:");
+    if let Some(states) = COLOR_EDITOR_STATE.lock_or_recover().as_mut() {
+        states.retain(|key, _| !key.starts_with(&prefix));
+    }
+    let removed: Vec<_> = COLOR_EDITOR_INPUTS.with(|inputs| {
+        inputs
+            .borrow_mut()
+            .extract_if(|key, _| key.starts_with(&prefix))
+            .collect()
     });
     drop(removed);
 }
@@ -4345,7 +4362,7 @@ fn color_text_field<T: 'static, F: Fn(Option<String>, &mut Context<T>) + Clone +
                     .flex()
                     .items_center()
                     .text_size(px(SettingsMetrics::LABEL_TEXT))
-                    .font_family("monospace")
+                    .font_family(echo_chat_render::text_run_intern::mono_font_family())
                     .child(Input::new(&input).accessibility_label(label)),
             ),
             None => field.child(
@@ -4361,7 +4378,7 @@ fn color_text_field<T: 'static, F: Fn(Option<String>, &mut Context<T>) + Clone +
                     .border_color(colors::border())
                     .cursor_text()
                     .text_size(px(SettingsMetrics::LABEL_TEXT))
-                    .font_family("monospace")
+                    .font_family(echo_chat_render::text_run_intern::mono_font_family())
                     .text_color(colors::text_primary())
                     .child(display_value),
             ),
@@ -4480,6 +4497,9 @@ fn color_presets<T: 'static, F: Fn(Option<String>, &mut Context<T>) + Clone + 's
                                         return;
                                     }
                                     cx.stop_propagation();
+                                    if event.is_held {
+                                        return;
+                                    }
                                     set_color_editor_value(&key_for_keys, color, false);
                                     if let Some(value) = commit_color_editor(&key_for_keys, mode) {
                                         on_change_for_keys(value, cx);

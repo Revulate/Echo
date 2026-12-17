@@ -425,6 +425,7 @@ struct SearchRestore {
 impl Drop for SettingsSurface {
     fn drop(&mut self) {
         sections::release_host_editor_state(self.host_id);
+        super::widgets::release_color_editors_for_host(self.host_id);
     }
 }
 
@@ -717,6 +718,7 @@ impl SettingsSurface {
     /// reopened surface should land where the user left it.
     pub fn reset_session(&mut self) -> bool {
         sections::release_host_editor_state(self.host_id);
+        super::widgets::release_color_editors_for_host(self.host_id);
         self._diagnostics_refresh_task = None;
         self.last_rendered_section = None;
         self.uploader_inputs = None;
@@ -1811,6 +1813,7 @@ fn render_modified_filter_chip<T: SettingsSurfaceHost>(
 ) -> impl IntoElement {
     let active = host.surface().modified_only;
     let count = collect_modified_settings().len();
+    let idle = !active && count == 0;
     div()
         .id("settings-modified-filter")
         .role(Role::Button)
@@ -1827,6 +1830,8 @@ fn render_modified_filter_chip<T: SettingsSurfaceHost>(
         .border_1()
         .border_color(if active {
             colors::accent()
+        } else if idle {
+            colors::border_subtle()
         } else {
             colors::border()
         })
@@ -1854,6 +1859,8 @@ fn render_modified_filter_chip<T: SettingsSurfaceHost>(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if active {
                     colors::text_primary()
+                } else if idle {
+                    colors::text_muted()
                 } else {
                     colors::text_secondary()
                 })
@@ -2384,7 +2391,8 @@ fn render_tree<T: SettingsSurfaceHost>(
     let focused = host.surface().focused;
     let focus = host.surface().tree_focus.clone();
     let is_focused = focus.is_focused(window);
-    let show_tree_focus_ring = is_focused && host.surface().tree_focus_visible;
+    let show_tree_focus_ring =
+        is_focused && host.surface().tree_focus_visible && window.last_input_was_keyboard();
     let query = host.surface().query.clone();
     let searching = host.surface().is_searching();
     let sidebar_width = settings_sidebar_width(host.surface().chrome, window);

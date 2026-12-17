@@ -1381,7 +1381,7 @@ const MODERATION_SUBSECTIONS: &[SettingsSubsectionDescriptor] = &[
     SettingsSubsectionDescriptor {
         id: SettingsSubsectionId::UserCard,
         slug: "user-card",
-        label: "User cards",
+        label: "User cards & moderation",
         keywords: USER_CARD_KEYWORDS,
         settings: MODERATION_USER_CARD_SETTINGS,
     },
@@ -3510,10 +3510,24 @@ impl SettingsSearchModel {
         let counts = self.counts;
         let pages = plural(counts.pages, "page", "pages");
         if counts.settings > 0 {
-            let container = if counts.subsections > 0 {
-                plural(counts.subsections, "subsection", "subsections")
+            // Name only the containers that hold a matched setting: an anchor
+            // matched by keyword alone holds none of them.
+            let holding_pages = self
+                .tree
+                .iter()
+                .filter(|section| section.counts.settings > 0)
+                .count();
+            let holding_subsections = self
+                .tree
+                .iter()
+                .flat_map(|section| &section.subsections)
+                .filter(|subsection| !subsection.settings.is_empty())
+                .count();
+            let page_level = self.tree.iter().any(|section| !section.settings.is_empty());
+            let container = if holding_subsections > 0 && !page_level {
+                plural(holding_subsections, "subsection", "subsections")
             } else {
-                pages.clone()
+                plural(holding_pages, "page", "pages")
             };
             Some(format!(
                 "{} in {container}",
@@ -3808,7 +3822,7 @@ mod exact_target_tests {
                 );
             }
         }
-        assert_eq!(actions, 88);
+        assert_eq!(actions, 95);
         for descriptor in COMMANDS_CUSTOM_SETTINGS {
             assert_eq!(
                 setting_target_by_id(descriptor.id)
@@ -4036,7 +4050,7 @@ mod exact_target_tests {
                 5 + tray_settings,
             ),
             (SettingsSectionId::Theme, 31, 7),
-            (SettingsSectionId::ChatBehavior, 47, 8),
+            (SettingsSectionId::ChatBehavior, 60, 8),
         ] {
             let targets: Vec<_> = setting_targets()
                 .filter(|target| target.location.section == page)
@@ -4696,7 +4710,7 @@ mod exact_target_tests {
         let targets: Vec<_> = setting_targets()
             .filter(|target| target.location.section == SettingsSectionId::Moderation)
             .collect();
-        assert_eq!(targets.len(), 25);
+        assert_eq!(targets.len(), 33);
         for (id, anchor, chain) in [
             (
                 "moderation.show-pronouns",
@@ -4956,7 +4970,7 @@ mod exact_target_tests {
             38,
         );
         assert_eq!(PAGE_ORDER.len(), 8);
-        let expected_setting_count = 378 + usize::from(cfg!(target_os = "windows")) * 2;
+        let expected_setting_count = 410 + usize::from(cfg!(target_os = "windows")) * 2;
         assert_eq!(setting_targets().count(), expected_setting_count);
     }
 

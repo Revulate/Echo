@@ -276,7 +276,6 @@ impl Drop for SettingsPopout {
 
 impl Render for SettingsPopout {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        colors::begin_secondary_window_frame();
         self.always_on_top.sync(window);
         self.drain_pending_request(cx);
         self.persist_window_geometry(window);

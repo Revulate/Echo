@@ -134,7 +134,16 @@ pub(crate) fn visible_settings_rows(
             selected_setting,
             1,
         );
-        for (anchor_index, anchor) in section.subsections.iter().enumerate() {
+        // The model keeps every anchor of a page matched by keyword, and
+        // anchors matched only by their own keywords; the tree lists only the
+        // anchors that hold a matched setting. The page row still lands on the
+        // first matching anchor.
+        let anchors: Vec<_> = section
+            .subsections
+            .iter()
+            .filter(|anchor| !anchor.settings.is_empty())
+            .collect();
+        for (anchor_index, anchor) in anchors.iter().enumerate() {
             rows.push(SettingsTreeRow {
                 node: SettingsTreeNode::Anchor(descriptor.id, anchor.descriptor.id),
                 label: anchor.descriptor.label,
@@ -152,7 +161,7 @@ pub(crate) fn visible_settings_rows(
                     anchor.additional_match_count(),
                 ),
                 position: anchor_index + 1,
-                set_size: section.subsections.len(),
+                set_size: anchors.len(),
             });
             append_setting_rows(
                 &mut rows,
@@ -166,11 +175,12 @@ pub(crate) fn visible_settings_rows(
     rows
 }
 
+/// Multi-match summary for a page or anchor row. A single match has none: its
+/// setting row sits directly below and would repeat the same label.
 fn search_secondary(first_match: Option<&str>, additional_matches: usize) -> Option<String> {
-    first_match.map(|label| match additional_matches {
-        0 => label.to_string(),
-        count => format!("{label} · +{count}"),
-    })
+    first_match
+        .filter(|_| additional_matches > 0)
+        .map(|label| format!("{label} · +{additional_matches}"))
 }
 
 fn append_setting_rows(
@@ -206,6 +216,10 @@ fn append_setting_rows(
 }
 
 /// Return only the offset needed to reveal a target, retaining visible rows.
+///
+/// A revealed row lands `inset` inside the viewport edge it entered from, so
+/// some context stays visible around it. The inset is capped at a quarter of
+/// the viewport so short viewports still show the whole row.
 pub(crate) fn target_scroll_offset(
     viewport_top: f32,
     viewport_height: f32,
@@ -218,6 +232,7 @@ pub(crate) fn target_scroll_offset(
     if viewport_height <= 0.0 {
         return None;
     }
+    let inset = inset.min(viewport_height / 4.0);
     let height = row_height.min((viewport_height - inset * 2.0).max(0.0));
     let top = row_top + offset;
     let bottom = top + height;
@@ -267,7 +282,7 @@ mod tests {
             .unwrap();
         assert_eq!(page.label, "Appearance");
         assert!(page.badge.is_some_and(|count| count > 0));
-        assert_eq!(page.secondary.as_deref(), Some("Tab appearance"));
+        assert_eq!(page.secondary, None);
         let anchor = rows
             .iter()
             .find(|row| {
@@ -279,7 +294,7 @@ mod tests {
             })
             .unwrap();
         assert!(anchor.badge.is_some_and(|count| count > 0));
-        assert_eq!(anchor.secondary.as_deref(), Some("Tab appearance"));
+        assert_eq!(anchor.secondary, None);
         let hit = rows
             .iter()
             .find(|row| row.label == "Tab appearance")
@@ -323,6 +338,51 @@ mod tests {
             assert_eq!(row.badge, Some(4));
             assert_eq!(row.secondary.as_deref(), Some("Streamlink path · +3"));
         }
+    }
+
+    #[test]
+    fn font_search_tree_lists_only_matching_anchors_once() {
+        let model = SettingsSearchModel::compute("font", false);
+        let rows = visible_settings_rows(
+            &model,
+            SettingsLocation::page(SettingsSectionId::Theme),
+            None,
+        );
+        for anchor in [
+            SettingsSubsectionId::ThemeColors,
+            SettingsSubsectionId::AppearanceMotion,
+        ] {
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| row.node
+                        == SettingsTreeNode::Anchor(SettingsSectionId::Theme, anchor))
+            );
+        }
+        for pair in rows.windows(2) {
+            assert_ne!(pair[0].secondary.as_deref(), Some(pair[1].label));
+        }
+
+        let targets = model.targets();
+        assert!(
+            targets
+                .iter()
+                .all(|target| target.location.subsection.is_some())
+        );
+        let holders: std::collections::HashSet<_> =
+            targets.iter().map(|target| target.location).collect();
+        let settings = match targets.len() {
+            1 => "1 setting".to_string(),
+            count => format!("{count} settings"),
+        };
+        let subsections = match holders.len() {
+            1 => "1 subsection".to_string(),
+            count => format!("{count} subsections"),
+        };
+        assert_eq!(
+            model.status_announcement(),
+            Some(format!("{settings} in {subsections}"))
+        );
     }
 
     #[test]
@@ -395,6 +455,22 @@ mod tests {
         assert_eq!(
             target_scroll_offset(100.0, 300.0, 460.0, 60.0, -80.0, 100.0, 4.0),
             Some(-100.0)
+        );
+    }
+
+    #[test]
+    fn revealed_rows_keep_a_capped_context_margin() {
+        assert_eq!(
+            target_scroll_offset(100.0, 400.0, 200.0, 40.0, -150.0, 1000.0, 48.0),
+            Some(-52.0)
+        );
+        assert_eq!(
+            target_scroll_offset(100.0, 400.0, 600.0, 40.0, 0.0, 1000.0, 48.0),
+            Some(-188.0)
+        );
+        assert_eq!(
+            target_scroll_offset(100.0, 120.0, 200.0, 40.0, -150.0, 1000.0, 48.0),
+            Some(-70.0)
         );
     }
 }
