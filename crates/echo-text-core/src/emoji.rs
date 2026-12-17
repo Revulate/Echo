@@ -41,19 +41,29 @@ fn codepoints(emoji: &str, keep_variation_selector: bool, min_digits: usize) -> 
     out
 }
 
+/// The fully-qualified spelling of `emoji`, or `emoji` itself when the data
+/// set does not know the sequence.
+fn fully_qualified(emoji: &str) -> &str {
+    emojis::get(emoji)
+        .or_else(|| emojis::get(&emoji.replace('\u{FE0F}', "")))
+        .map_or(emoji, |found| found.as_str())
+}
+
 /// Twemoji names its files without U+FE0F, except for sequences joined with
-/// U+200D, which keep every selector.
+/// U+200D, which keep every selector of the fully-qualified form. The eye in
+/// speech bubble is the one joined sequence it names without any.
 fn twemoji_codepoints(emoji: &str) -> String {
-    codepoints(emoji, emoji.contains('\u{200D}'), 0)
+    const EYE_IN_SPEECH_BUBBLE: &str = "\u{1F441}\u{FE0F}\u{200D}\u{1F5E8}\u{FE0F}";
+    let qualified = fully_qualified(emoji);
+    let keep_variation_selector =
+        qualified.contains('\u{200D}') && qualified != EYE_IN_SPEECH_BUBBLE;
+    codepoints(qualified, keep_variation_selector, 0)
 }
 
 /// emoji-datasource names its files after the fully-qualified sequence, with
 /// every codepoint padded to four hex digits.
 fn datasource_codepoints(emoji: &str) -> String {
-    let qualified = emojis::get(emoji)
-        .or_else(|| emojis::get(&emoji.replace('\u{FE0F}', "")))
-        .map_or(emoji, |found| found.as_str());
-    codepoints(qualified, true, 4)
+    codepoints(fully_qualified(emoji), true, 4)
 }
 
 /// Get the CDN URL for an emoji based on the selected style
@@ -350,6 +360,20 @@ mod tests {
         assert_eq!(
             twemoji_codepoints("👨\u{200D}⚕\u{FE0F}"),
             "1f468-200d-2695-fe0f"
+        );
+    }
+
+    #[test]
+    fn twemoji_names_qualify_joined_sequences_typed_without_selectors() {
+        assert_eq!(twemoji_codepoints("🏳\u{200D}🌈"), "1f3f3-fe0f-200d-1f308");
+        assert_eq!(twemoji_codepoints("❤\u{200D}🔥"), "2764-fe0f-200d-1f525");
+        assert_eq!(
+            twemoji_codepoints("\u{1F441}\u{FE0F}\u{200D}\u{1F5E8}\u{FE0F}"),
+            "1f441-200d-1f5e8"
+        );
+        assert_eq!(
+            twemoji_codepoints("\u{1F441}\u{200D}\u{1F5E8}"),
+            "1f441-200d-1f5e8"
         );
     }
 
