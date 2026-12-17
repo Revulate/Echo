@@ -1802,6 +1802,7 @@ mod tests {
             source: Some(WatchingChannelSource::MediaSession),
             extension_authoritative: false,
             media_session: MediaSessionStatus::Waiting,
+            last_activity_at: None,
         };
 
         assert_eq!(state.select_extension_channel("alpha"), (true, false));
