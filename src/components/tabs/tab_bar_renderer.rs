@@ -10,7 +10,7 @@ use crate::backend;
 use crate::components::chat::chat_ui::format_viewer_count;
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{InputEvent, InputState, SelectAll};
-use crate::components::ui::menu::{MenuRow, menu_content_height};
+use crate::components::ui::menu::MenuRow;
 use crate::config;
 use crate::managers::tab_manager::{
     ScrollDirection, TAB_CONTEXT_MENU_ITEMS, TabDropTarget, TabManager, TabMenuItem,
@@ -234,11 +234,11 @@ impl InlineTabDemand {
     }
 }
 
-/// Height of the tab context menu: its static rows plus, when the tab holds
+/// Rows of the tab context menu: its static rows plus, when the tab holds
 /// several splits, the "Switch to split" section. Placement is clamped from
-/// this full height, so a short window scrolls the panel instead of hiding the
-/// last target below it.
-fn tab_context_menu_preferred_height(split_target_count: usize) -> f32 {
+/// the full height of these rows, so a short window scrolls the panel instead
+/// of hiding the last target below it.
+fn tab_context_menu_layout(split_target_count: usize) -> Vec<MenuRow> {
     let static_rows = TAB_CONTEXT_MENU_ITEMS.iter().map(|item| match item {
         TabMenuItem::Divider => MenuRow::Divider,
         TabMenuItem::Action { .. } => MenuRow::Item,
@@ -251,7 +251,14 @@ fn tab_context_menu_preferred_height(split_target_count: usize) -> f32 {
         })
         .into_iter()
         .flatten();
-    menu_content_height(static_rows.chain(split_rows))
+    static_rows.chain(split_rows).collect()
+}
+
+/// Which tab-bar menu is open, and for which tab.
+#[derive(Clone, PartialEq, Eq)]
+enum OpenTabMenu {
+    Context(String),
+    Overflow,
 }
 
 /// Live status aggregated across every channel a tab hosts.
@@ -313,6 +320,8 @@ pub struct TabBarRenderer {
     frame_fingerprint: u64,
     /// Fingerprint the retained (cached) subtree was last rendered from.
     rendered_fingerprint: Option<u64>,
+    /// The menu the shared menu highlight last belonged to.
+    open_menu: Option<OpenTabMenu>,
 }
 
 impl TabBarRenderer {
@@ -332,6 +341,7 @@ impl TabBarRenderer {
             tab_models: FxHashMap::default(),
             frame_fingerprint: 0,
             rendered_fingerprint: None,
+            open_menu: None,
         }
     }
 
@@ -911,6 +921,7 @@ impl TabBarRenderer {
     ) -> u64 {
         let mut hasher = rustc_hash::FxHasher::default();
         colors::render_key().hash(&mut hasher);
+        colors::highlight_render_key().hash(&mut hasher);
         std::mem::discriminant(tab_theme).hash(&mut hasher);
         std::mem::discriminant(overflow_mode).hash(&mut hasher);
         f32::from(window.rem_size()).to_bits().hash(&mut hasher);
@@ -1962,6 +1973,7 @@ impl Render for TabBarRenderer {
 #[cfg(test)]
 mod browser_dropdown_layout_tests {
     use super::*;
+    use crate::components::ui::menu::menu_content_height;
     use core::prelude::v1::test;
 
     const ADD_WIDTH: f32 = BROWSER_ADD_TAB_CONTROL_WIDTH_PX;
@@ -2045,15 +2057,10 @@ mod browser_dropdown_layout_tests {
             .count() as f32;
         let dividers = TAB_CONTEXT_MENU_ITEMS.len() as f32 - actions;
         let static_height = 8.0 + actions * 28.0 + dividers * 7.0;
-        assert_eq!(tab_context_menu_preferred_height(1), static_height);
-        assert_eq!(
-            tab_context_menu_preferred_height(2),
-            static_height + 7.0 + 32.0 + 2.0 * 28.0
-        );
-        assert_eq!(
-            tab_context_menu_preferred_height(5),
-            static_height + 7.0 + 32.0 + 5.0 * 28.0
-        );
+        let height = |targets| menu_content_height(tab_context_menu_layout(targets));
+        assert_eq!(height(1), static_height);
+        assert_eq!(height(2), static_height + 7.0 + 32.0 + 2.0 * 28.0);
+        assert_eq!(height(5), static_height + 7.0 + 32.0 + 5.0 * 28.0);
     }
 
     #[test]

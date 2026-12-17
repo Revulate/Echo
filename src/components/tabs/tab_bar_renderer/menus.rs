@@ -2,18 +2,19 @@
 //! overflow list, and the context-menu actions they dispatch.
 
 use super::{
-    DROPDOWN_OVERFLOW_CONTROL_WIDTH_PX, TabBarActiveSplitChanged, TabBarRenderer,
-    tab_context_menu_preferred_height,
+    DROPDOWN_OVERFLOW_CONTROL_WIDTH_PX, OpenTabMenu, TabBarActiveSplitChanged, TabBarRenderer,
+    tab_context_menu_layout,
 };
 use crate::backend;
 use crate::components::overlays::clear_global_tooltip;
 use crate::components::overlays::traits::OverlayPointerIsolation;
 use crate::components::ui::menu::{
-    MenuAction, MenuHost, MenuKeyboard, MenuRow, menu_content_height, menu_divider, menu_header,
-    menu_item, menu_panel, menu_rows,
+    MenuAction, MenuHost, MenuKeyboard, MenuNav, MenuRow, menu_content_height, menu_divider,
+    menu_header, menu_height_below, menu_item, menu_panel,
 };
 use crate::config;
 use crate::icons::{MenuMetrics, modal_backdrop_style};
+use crate::managers::overlay_manager::TAB_MENU_CLAIM;
 use crate::managers::tab_manager::{
     TAB_CONTEXT_MENU_ITEMS, TabManager, TabMenuAction, TabMenuItem,
 };
@@ -32,7 +33,7 @@ impl TabBarRenderer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.is_context_menu_open() {
+        if !self.is_context_menu_open() || !self.sync_menu_nav(&menu.nav, cx) {
             return div().into_any_element();
         }
 
@@ -66,8 +67,15 @@ impl TabBarRenderer {
         self.tab_manager.context_menu.tab_idx = idx;
 
         let viewport = window.viewport_size();
-        let content_height = tab_context_menu_preferred_height(channel_targets.len());
+        let layout = tab_context_menu_layout(channel_targets.len());
+        let content_height = menu_content_height(layout.iter().copied());
         let menu_fit = crate::utils::fit_overlay_to_viewport(viewport, 220.0, content_height, 8.0);
+        let menu_height = menu_height_below(
+            menu_fit.height,
+            y,
+            f32::from(viewport.height),
+            menu_fit.margin_y,
+        );
         let x = crate::utils::clamp_overlay_axis(
             x,
             menu_fit.width,
@@ -76,7 +84,7 @@ impl TabBarRenderer {
         );
         let y = crate::utils::clamp_overlay_axis(
             y,
-            menu_fit.height,
+            menu_height,
             f32::from(viewport.height),
             menu_fit.margin_y,
         );
@@ -121,8 +129,7 @@ impl TabBarRenderer {
                     })
                     .justify_between()
                     .child(
-                        div()
-                            .text_size(px(MenuMetrics::ITEM_TEXT))
+                        menu_label()
                             .text_color(if is_destructive {
                                 colors::signal_red()
                             } else {
@@ -180,12 +187,7 @@ impl TabBarRenderer {
                     .aria_label(label.clone())
                     .aria_selected(is_active_target)
                     .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(MenuMetrics::ITEM_TEXT))
-                            .text_color(colors::text_primary())
-                            .child(label),
-                    )
+                    .child(menu_label().text_color(colors::text_primary()).child(label))
                     .when(is_active_target, |item| item.child(menu_check_icon()))
                     .into_any_element(),
                 );
@@ -212,14 +214,13 @@ impl TabBarRenderer {
                     .left(px(x))
                     .top(px(y))
                     .w(px(menu_fit.width))
-                    .max_h(px(menu_fit.height))
+                    .max_h(px(menu_height))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .menu_keyboard(&menu.focus, &menu.nav, actions, menu.close_handler())
-                    .child(menu_rows(
+                    .child(menu.nav.menu_rows(
                         "tab-context-menu-rows",
-                        menu.nav.scroll(),
-                        content_height,
-                        menu_fit.height,
+                        layout,
+                        menu_height,
                         menu_items,
                     )),
             )
@@ -234,7 +235,7 @@ impl TabBarRenderer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.is_overflow_open() {
+        if !self.is_overflow_open() || !self.sync_menu_nav(&menu.nav, cx) {
             return div().into_any_element();
         }
 
@@ -326,8 +327,8 @@ impl TabBarRenderer {
         }
 
         let viewport = window.viewport_size();
-        let content_height =
-            menu_content_height(std::iter::repeat_n(MenuRow::Item, overflow_rows.len()));
+        let layout = vec![MenuRow::Item; overflow_rows.len()];
+        let content_height = menu_content_height(layout.iter().copied());
         let dropdown_fit =
             crate::utils::fit_overlay_to_viewport(viewport, 180.0, content_height, 8.0);
         let dropdown_width = dropdown_fit.width;
@@ -385,20 +386,21 @@ impl TabBarRenderer {
                         .when(is_active && !menu.nav.is_highlighted(position), |s| {
                             s.bg(colors::bg_plate())
                         })
-                        .child(
-                            div()
-                                .text_size(px(MenuMetrics::ITEM_TEXT))
-                                .text_color(text_color)
-                                .child(title),
-                        )
+                        .child(menu_label().text_color(text_color).child(title))
                         .into_any_element()
                 },
             )
             .collect();
 
+        let menu_height = menu_height_below(
+            dropdown_fit.height,
+            y,
+            f32::from(viewport.height),
+            dropdown_fit.margin_y,
+        );
         let y = crate::utils::clamp_overlay_axis(
             y,
-            dropdown_fit.height,
+            menu_height,
             f32::from(viewport.height),
             dropdown_fit.margin_y,
         );
@@ -423,18 +425,45 @@ impl TabBarRenderer {
                     .left(px(x))
                     .top(px(y))
                     .w(px(dropdown_width))
-                    .max_h(px(dropdown_fit.height))
+                    .max_h(px(menu_height))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .menu_keyboard(&menu.focus, &menu.nav, actions, menu.close_handler())
-                    .child(menu_rows(
+                    .child(menu.nav.menu_rows(
                         "tab-overflow-dropdown-rows",
-                        menu.nav.scroll(),
-                        content_height,
-                        dropdown_fit.height,
+                        layout,
+                        menu_height,
                         overflow_items,
                     )),
             )
             .into_any_element()
+    }
+
+    /// Keep the shared menu highlight with the open tab-bar menu. A new menu
+    /// or a new target starts with no highlight and unscrolled rows; when a
+    /// menu outside the tab bar opened since, the tab-bar menus close and this
+    /// returns false.
+    fn sync_menu_nav(&mut self, nav: &MenuNav, cx: &mut Context<Self>) -> bool {
+        if nav.claimed_by_other(TAB_MENU_CLAIM) {
+            self.close_context_menu();
+            self.close_overflow();
+            self.open_menu = None;
+            cx.notify();
+            return false;
+        }
+        let open = if self.is_context_menu_open() {
+            Some(OpenTabMenu::Context(
+                self.tab_manager.context_menu.tab_id.clone(),
+            ))
+        } else if self.is_overflow_open() {
+            Some(OpenTabMenu::Overflow)
+        } else {
+            None
+        };
+        if open.is_some() && open != self.open_menu {
+            nav.reset();
+        }
+        self.open_menu = open;
+        true
     }
 
     /// Handle a tab context menu action.
@@ -544,4 +573,16 @@ fn menu_check_icon() -> Svg {
         .size(px(MenuMetrics::ICON_SIZE))
         .flex_shrink_0()
         .text_color(colors::signal_green())
+}
+
+/// Label of a menu row: one line, ellipsized, so every row keeps the fixed
+/// height the panel was sized for.
+fn menu_label() -> Div {
+    div()
+        .min_w_0()
+        .flex_1()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(MenuMetrics::ITEM_TEXT))
 }

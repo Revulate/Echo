@@ -2,7 +2,7 @@
 //! overlay that renders the open menu beside its split.
 
 use super::*;
-use crate::components::ui::menu::{MenuRow, menu_content_height, menu_divider, menu_rows};
+use crate::components::ui::menu::{MenuRow, menu_content_height, menu_divider, menu_height_below};
 
 /// Width band the split action menu may ask for before the viewport clamps it.
 ///
@@ -391,12 +391,16 @@ impl EchoApp {
         });
 
         let divider_before = section_dividers(rows.iter().map(|row| row.action.section()));
-        let content_height = menu_content_height(divider_before.iter().flat_map(|&divider| {
-            divider
-                .then_some(MenuRow::Divider)
-                .into_iter()
-                .chain([MenuRow::Item])
-        }));
+        let layout: Vec<MenuRow> = divider_before
+            .iter()
+            .flat_map(|&divider| {
+                divider
+                    .then_some(MenuRow::Divider)
+                    .into_iter()
+                    .chain([MenuRow::Item])
+            })
+            .collect();
+        let content_height = menu_content_height(layout.iter().copied());
 
         let viewport = window.viewport_size();
         let (intrinsic_width, shortcut_column) = measure_split_menu_width(&rows, window);
@@ -429,9 +433,16 @@ impl EchoApp {
             f32::from(viewport.width),
             dropdown_fit.margin_x,
         );
-        let clamped_y = crate::utils::clamp_overlay_axis(
-            dropdown_y.max(chrome_height + dropdown_fit.margin_y),
+        let anchor_y = dropdown_y.max(chrome_height + dropdown_fit.margin_y);
+        let menu_height = menu_height_below(
             dropdown_fit.height,
+            anchor_y,
+            f32::from(viewport.height),
+            dropdown_fit.margin_y,
+        );
+        let clamped_y = crate::utils::clamp_overlay_axis(
+            anchor_y,
+            menu_height,
             f32::from(viewport.height),
             dropdown_fit.margin_y,
         );
@@ -664,16 +675,10 @@ impl EchoApp {
                     .left(px(clamped_x))
                     .top(px(clamped_y))
                     .w(px(dropdown_width))
-                    .max_h(px(dropdown_fit.height))
+                    .max_h(px(menu_height))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .menu_keyboard(&menu.focus, &nav, actions, menu.close_handler())
-                    .child(menu_rows(
-                        "split-settings-dropdown-rows",
-                        nav.scroll(),
-                        content_height,
-                        dropdown_fit.height,
-                        items,
-                    ))
+                    .child(nav.menu_rows("split-settings-dropdown-rows", layout, menu_height, items))
             })
             .into_any_element()
     }

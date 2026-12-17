@@ -20,6 +20,13 @@ use crate::components::ui::menu::MenuNav;
 use crate::managers::split_layout_manager::PathKey;
 use gpui::*;
 
+/// Names the chrome menus claim the shared [`MenuNav`] under. Opening one
+/// closes the others: the split and account menus directly, the tab-bar menus
+/// when they next render and see another claim.
+pub const TAB_MENU_CLAIM: &str = "tab";
+const SPLIT_MENU_CLAIM: &str = "split";
+const ACCOUNT_MENU_CLAIM: &str = "account";
+
 /// Overlay layers for the escape stack.
 /// Escape dismisses the most recently opened layer that is still open;
 /// variant order carries no priority.
@@ -359,6 +366,8 @@ impl OverlayManager {
         self.account_switcher_open = !self.account_switcher_open;
         self.menu_nav.reset();
         if self.account_switcher_open {
+            self.menu_nav.claim(ACCOUNT_MENU_CLAIM);
+            self.close_all_split_settings();
             self.push_escape_layer(EscapeLayer::AccountMenu);
         } else {
             self.remove_escape_layer(EscapeLayer::AccountMenu);
@@ -376,6 +385,8 @@ impl OverlayManager {
             self.open_settings_dropdown = None;
             self.remove_escape_layer(EscapeLayer::SplitMenu);
         } else {
+            self.menu_nav.claim(SPLIT_MENU_CLAIM);
+            self.close_account_switcher();
             self.open_settings_dropdown = Some((path_key, channel));
             self.push_escape_layer(EscapeLayer::SplitMenu);
         }
@@ -398,6 +409,9 @@ impl OverlayManager {
         let tracked = self.escape_stack.contains(&EscapeLayer::TabMenu);
         if open && !tracked {
             self.menu_nav.reset();
+            self.menu_nav.claim(TAB_MENU_CLAIM);
+            self.close_all_split_settings();
+            self.close_account_switcher();
             self.push_escape_layer(EscapeLayer::TabMenu);
         } else if !open && tracked {
             self.remove_escape_layer(EscapeLayer::TabMenu);

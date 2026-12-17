@@ -14,7 +14,7 @@ use crate::theme::colors;
 use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Activation callback of one keyboard-reachable menu row.
@@ -32,6 +32,12 @@ pub struct MenuNav {
     owner: Rc<Cell<Option<EntityId>>>,
     /// Scroll position of the rows when the panel is shorter than they are.
     scroll: ScrollHandle,
+    /// Row layout and fitted height of the panel [`MenuNav::menu_rows`] last
+    /// built, so keyboard moves can scroll the highlighted row into view.
+    layout: Rc<RefCell<(Vec<MenuRow>, f32)>>,
+    /// The menu, among those sharing this nav, that opened last. The others
+    /// close themselves when they see another menu claimed it.
+    claimed_by: Rc<Cell<Option<&'static str>>>,
 }
 
 impl MenuNav {
@@ -63,6 +69,49 @@ impl MenuNav {
 
     pub fn scroll(&self) -> &ScrollHandle {
         &self.scroll
+    }
+
+    /// Record that `menu` is the menu open on this nav now.
+    pub fn claim(&self, menu: &'static str) {
+        self.claimed_by.set(Some(menu));
+    }
+
+    /// Whether a menu other than `menu` opened on this nav since `menu` did.
+    pub fn claimed_by_other(&self, menu: &'static str) -> bool {
+        self.claimed_by.get().is_some_and(|owner| owner != menu)
+    }
+
+    /// [`menu_rows`] scrolled by this nav. `layout` lists every row in order
+    /// (each [`MenuRow::Item`] is the next keyboard position) and sizes the
+    /// panel, and is kept so keyboard moves scroll the highlight into view.
+    pub fn menu_rows(
+        &self,
+        id: impl Into<ElementId>,
+        layout: Vec<MenuRow>,
+        height: f32,
+        rows: impl IntoIterator<Item = impl IntoElement>,
+    ) -> AnyElement {
+        let content_height = menu_content_height(layout.iter().copied());
+        *self.layout.borrow_mut() = (layout, height);
+        menu_rows(id, &self.scroll, content_height, height, rows)
+    }
+
+    fn reveal_highlighted(&self) {
+        let Some(index) = self.highlighted.get() else {
+            return;
+        };
+        let layout = self.layout.borrow();
+        let (rows, height) = &*layout;
+        let Some(child) = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| **row == MenuRow::Item)
+            .nth(index)
+            .map(|(child, _)| child)
+        else {
+            return;
+        };
+        scroll_menu_row_into_view(&self.scroll, rows, child, *height);
     }
 
     /// Returns true when the highlight moved.
@@ -204,6 +253,10 @@ pub fn menu_rows(
     rows: impl IntoIterator<Item = impl IntoElement>,
 ) -> AnyElement {
     if content_height <= height + 0.5 {
+        // Nothing scrolls, so an offset left from a shorter window is stale.
+        if scroll.offset() != Point::default() {
+            scroll.set_offset(Point::default());
+        }
         return div().w_full().children(rows).into_any_element();
     }
     let viewport = (height - MENU_PANEL_CHROME).max(0.0);
@@ -236,6 +289,59 @@ pub fn menu_rows(
                 .bg(colors::text_muted().opacity(0.5)),
         )
         .into_any_element()
+}
+
+/// Distance scrolled down that keeps row `child` of `layout` fully visible in
+/// a panel fitted to `height`, moving as little as possible from `scrolled`.
+/// Zero when the rows fit.
+pub fn reveal_menu_row(layout: &[MenuRow], child: usize, height: f32, scrolled: f32) -> f32 {
+    let viewport = (height - MENU_PANEL_CHROME).max(0.0);
+    let content: f32 = layout.iter().map(|row| row.height()).sum();
+    if content <= viewport + 0.5 {
+        return 0.0;
+    }
+    let scrolled = scrolled.clamp(0.0, content - viewport);
+    let Some(row) = layout.get(child) else {
+        return scrolled;
+    };
+    let top: f32 = layout[..child].iter().map(|row| row.height()).sum();
+    let bottom = top + row.height();
+    if top < scrolled {
+        top
+    } else if bottom > scrolled + viewport {
+        bottom - viewport
+    } else {
+        scrolled
+    }
+}
+
+/// Apply [`reveal_menu_row`] to the rows `scroll` moves.
+pub fn scroll_menu_row_into_view(
+    scroll: &ScrollHandle,
+    layout: &[MenuRow],
+    child: usize,
+    height: f32,
+) {
+    let scrolled = -f32::from(scroll.offset().y);
+    let next = reveal_menu_row(layout, child, height, scrolled);
+    if (next - scrolled).abs() > 0.01 {
+        scroll.set_offset(point(px(0.0), px(-next)));
+    }
+}
+
+/// Height for a menu that opens downward from `anchor_y`, given the height
+/// `fitted` to the window. When the space below the anchor holds a useful
+/// menu, the menu is limited to it and scrolls in place under its trigger
+/// instead of being pushed up over it; when it does not, the fitted height is
+/// kept and the menu moves up as far as it must.
+pub fn menu_height_below(fitted: f32, anchor_y: f32, viewport_height: f32, margin: f32) -> f32 {
+    let below = viewport_height - anchor_y - margin;
+    let useful = menu_content_height([MenuRow::Item; 6]).min(fitted);
+    if below >= useful {
+        fitted.min(below)
+    } else {
+        fitted
+    }
 }
 
 /// One actionable menu row at keyboard position `index`: fixed row height,
@@ -319,10 +425,12 @@ pub trait MenuKeyboard: InteractiveElement + Sized {
         self.track_focus(focus)
             .on_action(move |_: &FocusNext, window, cx| {
                 next_nav.step(1, action_count);
+                next_nav.reveal_highlighted();
                 next_nav.repaint(window, cx);
             })
             .on_action(move |_: &FocusPrev, window, cx| {
                 prev_nav.step(-1, action_count);
+                prev_nav.reveal_highlighted();
                 prev_nav.repaint(window, cx);
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -348,6 +456,7 @@ pub trait MenuKeyboard: InteractiveElement + Sized {
                     }
                     MenuKey::Previous | MenuKey::Next | MenuKey::First | MenuKey::Last => {
                         nav.apply(key, &actions);
+                        nav.reveal_highlighted();
                         nav.repaint(window, cx);
                     }
                 }
@@ -359,7 +468,9 @@ impl<E: InteractiveElement> MenuKeyboard for E {}
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuKey, MenuNav, MenuRow, menu_content_height};
+    use super::{
+        MenuKey, MenuNav, MenuRow, menu_content_height, menu_height_below, reveal_menu_row,
+    };
     use core::prelude::v1::test;
     use gpui::EntityId;
 
@@ -408,5 +519,39 @@ mod tests {
             ]),
             8.0 + 32.0 + 28.0 + 7.0 + 28.0
         );
+    }
+
+    #[test]
+    fn keyboard_reveal_scrolls_as_little_as_possible() {
+        // Header, 10 items, a divider, 2 items: rows 0..14, 32 + 12 * 28 + 7
+        // = 375 px of rows in a panel whose 8 px of chrome leaves 150 px.
+        let mut layout = vec![MenuRow::Header];
+        layout.extend([MenuRow::Item; 10]);
+        layout.push(MenuRow::Divider);
+        layout.extend([MenuRow::Item; 2]);
+        let height = 158.0;
+
+        assert_eq!(reveal_menu_row(&layout, 1, height, 0.0), 0.0);
+        // Item 5 spans 144..172: scroll just enough to show its bottom.
+        assert_eq!(reveal_menu_row(&layout, 5, height, 0.0), 22.0);
+        // Already visible: no movement.
+        assert_eq!(reveal_menu_row(&layout, 5, height, 30.0), 30.0);
+        // Above the viewport: align its top.
+        assert_eq!(reveal_menu_row(&layout, 1, height, 100.0), 32.0);
+        // The last row (after the divider) ends at the content bottom.
+        assert_eq!(reveal_menu_row(&layout, 13, height, 0.0), 375.0 - 150.0);
+        // Rows that fit never scroll.
+        assert_eq!(reveal_menu_row(&layout, 13, 1000.0, 40.0), 0.0);
+    }
+
+    #[test]
+    fn anchored_menus_scroll_under_their_trigger_unless_too_low() {
+        let six_rows = menu_content_height([MenuRow::Item; 6]);
+        assert_eq!(menu_height_below(500.0, 100.0, 600.0, 8.0), 492.0);
+        assert_eq!(menu_height_below(300.0, 100.0, 600.0, 8.0), 300.0);
+        assert_eq!(menu_height_below(500.0, 400.0, 600.0, 8.0), 192.0);
+        assert!(192.0 >= six_rows);
+        assert_eq!(menu_height_below(500.0, 500.0, 600.0, 8.0), 500.0);
+        assert_eq!(menu_height_below(80.0, 500.0, 600.0, 8.0), 80.0);
     }
 }

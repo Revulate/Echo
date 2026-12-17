@@ -11,7 +11,7 @@ use crate::backend;
 use crate::components::chat::canvas_renderer::layout::{EmoteTooltipMeta, LayeredTooltipEmote};
 use crate::components::ui::PressToClick;
 use crate::components::ui::menu::{
-    MenuRow, menu_content_height, menu_divider, menu_panel, menu_rows,
+    MenuRow, menu_content_height, menu_divider, menu_panel, menu_rows, scroll_menu_row_into_view,
 };
 use crate::icons::MenuMetrics;
 use crate::state::SplitId;
@@ -440,6 +440,9 @@ pub struct ContextMenu {
     /// them.
     primary_scroll: ScrollHandle,
     secondary_scroll: ScrollHandle,
+    /// Height the panes were last fitted to, for scrolling the keyboard
+    /// selection into view.
+    panel_height: f32,
 }
 
 impl ContextMenu {
@@ -450,6 +453,7 @@ impl ContextMenu {
             submenu_actionable_indices: Vec::new(),
             primary_scroll: ScrollHandle::new(),
             secondary_scroll: ScrollHandle::new(),
+            panel_height: f32::INFINITY,
         }
     }
 
@@ -554,6 +558,7 @@ impl ContextMenu {
             } else {
                 self.state.selected_index = Some(index);
             }
+            self.reveal_selection();
             cx.notify();
         }
     }
@@ -588,6 +593,32 @@ impl ContextMenu {
             self.state.submenu_selected_index = Some(next_index);
         } else {
             self.state.selected_index = Some(next_index);
+        }
+        self.reveal_selection();
+    }
+
+    /// Scroll the pane holding the keyboard selection so the selected row is
+    /// visible. Item indices are the scrolled rows' own indices.
+    fn reveal_selection(&self) {
+        let items = self.build_items();
+        let (rows, selected, scroll) = match self.state.active_submenu {
+            Some(submenu) => (
+                items
+                    .get(submenu)
+                    .and_then(ContextMenuItem::submenu_items)
+                    .unwrap_or_default(),
+                self.state.submenu_selected_index,
+                &self.secondary_scroll,
+            ),
+            None => (
+                items.as_slice(),
+                self.state.selected_index,
+                &self.primary_scroll,
+            ),
+        };
+        if let Some(selected) = selected {
+            let layout: Vec<MenuRow> = rows.iter().map(menu_row).collect();
+            scroll_menu_row_into_view(scroll, &layout, selected, self.panel_height);
         }
     }
 
@@ -725,6 +756,8 @@ impl Render for ContextMenu {
         );
         let panel_width = fit.width;
         let available_height = fit.height;
+        self.panel_height = available_height;
+        let primary_scrolls = estimated_menu_height(&items) > available_height + 0.5;
         let primary_height = estimated_menu_height(&items).min(available_height);
         let primary_left = crate::utils::clamp_overlay_axis(
             self.state.x,
@@ -742,9 +775,12 @@ impl Render for ContextMenu {
             .state
             .active_submenu
             .map(|index| {
-                primary_top
-                    + menu_item_offset(&items, index)
-                    + f32::from(self.primary_scroll.offset().y)
+                let scrolled = if primary_scrolls {
+                    f32::from(self.primary_scroll.offset().y)
+                } else {
+                    0.0
+                };
+                primary_top + menu_item_offset(&items, index) + scrolled
             })
             .unwrap_or(primary_top);
         let selected_idx = self.state.selected_index;
@@ -1929,6 +1965,9 @@ fn render_menu_item(
                 .role(Role::MenuItem)
                 .aria_label(SharedString::from(label.clone()))
                 .when(is_selected && enabled, |row| row.aria_active_descendant())
+                .when(!enabled, |row| {
+                    row.a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
+                })
                 .w_full()
                 .h(px(MenuMetrics::ITEM_HEIGHT))
                 .px(px(MenuMetrics::ITEM_PADDING_X))

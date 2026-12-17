@@ -231,7 +231,6 @@ fn render_add_account_button_inline(
     let highlighted = nav.is_highlighted(actions.len());
     account_menu_row("add-account-btn", nav, actions, backend::start_login)
         .bg(colors::accent().opacity(if highlighted { 0.2 } else { 0.1 }))
-        .hover(|s| s.bg(colors::accent().opacity(0.2)))
         .child(
             div()
                 .w(px(28.0))
@@ -276,7 +275,6 @@ fn render_reauth_button_inline(
         backend::auth::trigger_reauth,
     )
     .bg(warning.opacity(if highlighted { 0.22 } else { 0.12 }))
-    .hover(move |s| s.bg(warning.opacity(0.22)))
     .child(
         div()
             .w(px(28.0))

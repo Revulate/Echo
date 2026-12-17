@@ -601,8 +601,11 @@ impl ChatHeaderRenderer {
         let header_height = main_split_header_height(compact_one_line);
         let header_padding_x = if compact_one_line { 4.0 } else { 8.0 };
         let action_button_size = if compact_one_line { 24.0 } else { 28.0 };
+        // Only the broadcaster's own token may edit stream info, as in the
+        // split menu.
         let show_edit_button = !is_placeholder
-            && backend::settings::get_show_edit_stream_info_button_in_split_header();
+            && backend::settings::get_show_edit_stream_info_button_in_split_header()
+            && backend::settings::is_signed_in_username(channel.trim().trim_start_matches('#'));
         let shared_participants = (!is_placeholder)
             .then(|| backend::eventsub::get_shared_chat_participants(channel))
             .filter(|participants| participants.len() > 1);
