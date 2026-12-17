@@ -19,52 +19,61 @@ use crate::EmojiStyle;
 const TWEMOJI_VERSION: &str = "14.0.2";
 
 /// emoji-datasource version for the Noto (Google) style
-const EMOJI_DATASOURCE_VERSION: &str = "16.0.1";
+const EMOJI_DATASOURCE_VERSION: &str = "16.0.0";
 
 // ============================================================================
 // URL Generation
 // ============================================================================
 
-/// Convert emoji to CDN-compatible codepoints string (lowercase hex, dash-separated)
-///
-/// Filters out variation selectors (U+FE0F) as most CDNs don't include them in filenames.
-fn emoji_to_codepoints(emoji: &str) -> String {
+/// Lowercase-hex, dash-separated codepoints of `emoji`, each at least
+/// `min_digits` wide.
+fn codepoints(emoji: &str, keep_variation_selector: bool, min_digits: usize) -> String {
     let mut out = String::new();
-    for c in emoji.chars().filter(|&c| c != '\u{FE0F}') {
-        // Remove variation selector-16; hyphen-separate lowercase-hex codepoints.
+    for c in emoji
+        .chars()
+        .filter(|&c| keep_variation_selector || c != '\u{FE0F}')
+    {
         if !out.is_empty() {
             out.push('-');
         }
-        let _ = write!(out, "{:x}", c as u32);
+        let _ = write!(out, "{:0min_digits$x}", c as u32);
     }
     out
 }
 
+/// Twemoji names its files without U+FE0F, except for sequences joined with
+/// U+200D, which keep every selector.
+fn twemoji_codepoints(emoji: &str) -> String {
+    codepoints(emoji, emoji.contains('\u{200D}'), 0)
+}
+
+/// emoji-datasource names its files after the fully-qualified sequence, with
+/// every codepoint padded to four hex digits.
+fn datasource_codepoints(emoji: &str) -> String {
+    let qualified = emojis::get(emoji)
+        .or_else(|| emojis::get(&emoji.replace('\u{FE0F}', "")))
+        .map_or(emoji, |found| found.as_str());
+    codepoints(qualified, true, 4)
+}
+
 /// Get the CDN URL for an emoji based on the selected style
 pub fn get_emoji_url(emoji: &str, style: &EmojiStyle) -> String {
-    let codepoints = emoji_to_codepoints(emoji);
-
     match style {
-        EmojiStyle::Twemoji => {
-            // Twemoji CDN (version pinned to a verified asset set).
+        // The Native style has no image source of its own: an inline SVG does
+        // not decode reliably in the image path and left a placeholder block
+        // in chat, so it shares the Twemoji set.
+        EmojiStyle::Twemoji | EmojiStyle::Native => {
             format!(
                 "https://cdnjs.cloudflare.com/ajax/libs/twemoji/{}/72x72/{}.png",
-                TWEMOJI_VERSION, codepoints
+                TWEMOJI_VERSION,
+                twemoji_codepoints(emoji)
             )
         }
         EmojiStyle::Noto => {
             format!(
                 "https://cdn.jsdelivr.net/npm/emoji-datasource-google@{}/img/google/64/{}.png",
-                EMOJI_DATASOURCE_VERSION, codepoints
-            )
-        }
-        EmojiStyle::Native => {
-            // NOTE: Do not use inline data:image SVG for "native" style.
-            // The image loader/render path does not reliably decode that variant and can
-            // leave a small placeholder block in chat (seen with 💤). Prefer a real CDN URL.
-            format!(
-                "https://cdnjs.cloudflare.com/ajax/libs/twemoji/{}/72x72/{}.png",
-                TWEMOJI_VERSION, codepoints
+                EMOJI_DATASOURCE_VERSION,
+                datasource_codepoints(emoji)
             )
         }
     }
@@ -330,10 +339,31 @@ mod tests {
     }
 
     #[test]
-    fn test_emoji_codepoints_filters_variation_selector() {
-        // 👋️ with variation selector should become just "1f44b"
-        let codepoints = emoji_to_codepoints("👋\u{FE0F}");
-        assert_eq!(codepoints, "1f44b");
-        assert!(!codepoints.contains("fe0f"));
+    fn twemoji_names_drop_the_variation_selector_outside_joined_sequences() {
+        assert_eq!(twemoji_codepoints("👋\u{FE0F}"), "1f44b");
+        assert_eq!(twemoji_codepoints("❤\u{FE0F}"), "2764");
+        assert_eq!(twemoji_codepoints("#\u{FE0F}\u{20E3}"), "23-20e3");
+        assert_eq!(
+            twemoji_codepoints("🏳\u{FE0F}\u{200D}🌈"),
+            "1f3f3-fe0f-200d-1f308"
+        );
+        assert_eq!(
+            twemoji_codepoints("👨\u{200D}⚕\u{FE0F}"),
+            "1f468-200d-2695-fe0f"
+        );
+    }
+
+    #[test]
+    fn datasource_names_use_the_qualified_sequence_padded_to_four_digits() {
+        assert_eq!(datasource_codepoints("😀"), "1f600");
+        assert_eq!(datasource_codepoints("❤"), "2764-fe0f");
+        assert_eq!(datasource_codepoints("❤\u{FE0F}"), "2764-fe0f");
+        assert_eq!(datasource_codepoints("👋\u{FE0F}"), "1f44b");
+        assert_eq!(datasource_codepoints("#\u{FE0F}\u{20E3}"), "0023-fe0f-20e3");
+        assert_eq!(datasource_codepoints("©"), "00a9-fe0f");
+        assert_eq!(
+            datasource_codepoints("🏳\u{FE0F}\u{200D}🌈"),
+            "1f3f3-fe0f-200d-1f308"
+        );
     }
 }

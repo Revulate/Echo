@@ -125,7 +125,7 @@ fn main() {
     assert_fixture(
         "emoji_url_noto",
         get_emoji_url("😀", &EmojiStyle::Noto),
-        "https://cdn.jsdelivr.net/npm/emoji-datasource-google@16.0.1/img/google/64/1f600.png",
+        "https://cdn.jsdelivr.net/npm/emoji-datasource-google@16.0.0/img/google/64/1f600.png",
     );
     assert_fixture(
         "emoji_url_native_fallback",
