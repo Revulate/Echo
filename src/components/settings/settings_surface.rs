@@ -2990,19 +2990,25 @@ fn render_page<T: SettingsSurfaceHost>(
         && capture.anchor(id).is_none()
         && let Some(target) = setting_target_by_id(id)
     {
+        // Inside a standard group, so the search marker lands in its inset.
         page.append_search_notice(
             target.location,
-            super::widgets::setting_target(
-                target.setting,
-                div()
-                    .id("unavailable-setting")
-                    .role(Role::Status)
-                    .p(px(Spacing::MD))
-                    .text_color(colors::text_secondary())
-                    .child(format!(
-                        "{} is unavailable with your current settings.",
-                        target.setting.label
-                    )),
+            super::widgets::settings_group(
+                "unavailable-setting-group",
+                target.setting.label,
+                false,
+                super::widgets::setting_target(
+                    target.setting,
+                    div()
+                        .id("unavailable-setting")
+                        .role(Role::Status)
+                        .py(px(Spacing::SM))
+                        .text_color(colors::text_secondary())
+                        .child(format!(
+                            "{} is unavailable with your current settings.",
+                            target.setting.label
+                        )),
+                ),
             ),
         );
     }

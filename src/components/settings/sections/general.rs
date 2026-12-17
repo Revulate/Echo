@@ -3094,7 +3094,7 @@ fn render_links_surface<T: 'static>(
                                 stacked,
                             ))
                             .child(
-                                setting_row(
+                                crate::components::settings::widgets::setting_row_with_control_width(
                                     "links-browser-mode-row",
                                     "Private-window browser",
                                     Some("Used only for private-window link launches; normal links use the OS default."),
@@ -3133,6 +3133,7 @@ fn render_links_surface<T: 'static>(
                                         cx.notify();
                                     })),
                                     stacked,
+                                    super::uploader::LINKS_SELECT_CONTROL_WIDTH,
                                 ),
                             )
                             .when(custom_browser || more.is_search_revealed(), |body| {

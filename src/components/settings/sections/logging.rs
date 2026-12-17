@@ -1511,11 +1511,12 @@ fn render_deleted_limit_row<T: 'static>(
                     .border_1()
                     .border_color(colors::border())
                     .cursor_pointer()
-                    .hover(|s| {
+                    // GPUI allows one hover style per element; disabled_button sets its own.
+                    .map(|s| {
                         if value > MIN {
-                            s.bg(colors::bg_hover())
+                            s.hover(|s| s.bg(colors::bg_hover()))
                         } else {
-                            s
+                            s.disabled_button()
                         }
                     })
                     .on_accessible_activate(cx.listener(move |_this, _event, _window, cx| {
@@ -1525,7 +1526,6 @@ fn render_deleted_limit_row<T: 'static>(
                             cx.notify();
                         }
                     }))
-                    .when(value <= MIN, |s| s.disabled_button())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1567,11 +1567,12 @@ fn render_deleted_limit_row<T: 'static>(
                     .border_1()
                     .border_color(colors::border())
                     .cursor_pointer()
-                    .hover(|s| {
+                    // GPUI allows one hover style per element; disabled_button sets its own.
+                    .map(|s| {
                         if value < MAX {
-                            s.bg(colors::bg_hover())
+                            s.hover(|s| s.bg(colors::bg_hover()))
                         } else {
-                            s
+                            s.disabled_button()
                         }
                     })
                     .on_accessible_activate(cx.listener(move |_this, _event, _window, cx| {
@@ -1581,7 +1582,6 @@ fn render_deleted_limit_row<T: 'static>(
                             cx.notify();
                         }
                     }))
-                    .when(value >= MAX, |s| s.disabled_button())
                     .flex()
                     .items_center()
                     .justify_center()

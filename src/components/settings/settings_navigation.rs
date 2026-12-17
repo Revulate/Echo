@@ -3167,14 +3167,22 @@ impl SettingsSearchSection {
         self.counts.settings.saturating_sub(1)
     }
 
-    /// Where Enter on this row lands: the first matching anchor, else the page
+    /// Anchors the search tree lists under this page: those holding a matched
+    /// setting, or, on a page with no setting matches at all, those matched by
+    /// their own keywords. The model keeps more anchors than this (every
+    /// anchor of a page matched by keyword) so content and scroll-spy still
+    /// resolve them.
+    pub fn listed_subsections(&self) -> impl Iterator<Item = &SettingsSearchSubsection> {
+        let page_has_settings = self.counts.settings > 0;
+        self.subsections.iter().filter(move |subsection| {
+            !subsection.settings.is_empty() || (subsection.matched && !page_has_settings)
+        })
+    }
+
+    /// Where Enter on this row lands: the first listed anchor, else the page
     /// default.
     pub fn location(&self) -> SettingsLocation {
-        match self
-            .subsections
-            .iter()
-            .find(|sub| sub.counts.subsections > 0)
-        {
+        match self.listed_subsections().next() {
             Some(subsection) => subsection.location(),
             None => self.descriptor.default_location(),
         }
@@ -3529,10 +3537,27 @@ impl SettingsSearchModel {
             } else {
                 plural(holding_pages, "page", "pages")
             };
-            Some(format!(
-                "{} in {container}",
-                plural(counts.settings, "setting", "settings"),
-            ))
+            // Anchors listed for their own keywords on pages without setting
+            // matches; see `SettingsSearchSection::listed_subsections`.
+            let keyword_subsections = self
+                .tree
+                .iter()
+                .filter(|section| section.counts.settings == 0)
+                .map(|section| section.listed_subsections().count())
+                .sum::<usize>();
+            let settings = plural(counts.settings, "setting", "settings");
+            Some(if keyword_subsections > 0 {
+                format!(
+                    "{settings} in {container}, plus {}",
+                    plural(
+                        keyword_subsections,
+                        "matching subsection",
+                        "matching subsections"
+                    ),
+                )
+            } else {
+                format!("{settings} in {container}")
+            })
         } else if counts.subsections > 0 {
             Some(format!(
                 "{} in {pages}",

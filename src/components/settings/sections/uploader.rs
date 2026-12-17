@@ -30,6 +30,11 @@ const UPLOADS_MORE_DISCLOSURE: &str = "uploads-more";
 const CUSTOM_PROVIDER_DISCLOSURE: &str = "uploads-custom-provider";
 const UPLOAD_HISTORY_DISCLOSURE: &str = "uploads-history";
 
+/// Control width shared by the two selects on Links & media. The provider
+/// menu opens in flow at its trigger's width and lists a description under
+/// each preset, so it needs more room than the default control column.
+pub(super) const LINKS_SELECT_CONTROL_WIDTH: f32 = 320.0;
+
 const UPLOADER_PROVIDER: SettingDescriptor = SettingDescriptor {
     id: "links-media.uploader-provider",
     label: "Uploader provider",
@@ -1471,7 +1476,7 @@ pub fn render_uploader_section<T: 'static>(
                                 )
                             }),
                             stacked,
-                            SettingsMetrics::ROW_CONTROL_WIDTH,
+                            LINKS_SELECT_CONTROL_WIDTH,
                             false,
                             uploader_on,
                         ),

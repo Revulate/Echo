@@ -134,15 +134,7 @@ pub(crate) fn visible_settings_rows(
             selected_setting,
             1,
         );
-        // The model keeps every anchor of a page matched by keyword, and
-        // anchors matched only by their own keywords; the tree lists only the
-        // anchors that hold a matched setting. The page row still lands on the
-        // first matching anchor.
-        let anchors: Vec<_> = section
-            .subsections
-            .iter()
-            .filter(|anchor| !anchor.settings.is_empty())
-            .collect();
+        let anchors: Vec<_> = section.listed_subsections().collect();
         for (anchor_index, anchor) in anchors.iter().enumerate() {
             rows.push(SettingsTreeRow {
                 node: SettingsTreeNode::Anchor(descriptor.id, anchor.descriptor.id),
@@ -382,6 +374,41 @@ mod tests {
         assert_eq!(
             model.status_announcement(),
             Some(format!("{settings} in {subsections}"))
+        );
+    }
+
+    #[test]
+    fn keyword_only_anchor_is_listed_selected_and_announced() {
+        let model = SettingsSearchModel::compute("usercard", false);
+        assert_eq!(model.counts().settings, 0);
+        assert!(model.targets().is_empty());
+
+        let location = model.first_location().unwrap();
+        assert_eq!(
+            location,
+            SettingsLocation::anchor(
+                SettingsSectionId::Moderation,
+                SettingsSubsectionId::UserCard
+            )
+        );
+        let rows = visible_settings_rows(&model, location, None);
+        let anchors: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row.node, SettingsTreeNode::Anchor(..)))
+            .collect();
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(
+            anchors[0].node,
+            SettingsTreeNode::Anchor(
+                SettingsSectionId::Moderation,
+                SettingsSubsectionId::UserCard
+            )
+        );
+        assert!(anchors[0].selected);
+        assert_eq!(rows.iter().filter(|row| row.selected).count(), 1);
+        assert_eq!(
+            model.status_announcement().as_deref(),
+            Some("1 subsection in 1 page")
         );
     }
 
