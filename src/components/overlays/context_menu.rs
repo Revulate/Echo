@@ -10,25 +10,22 @@ use super::traits::Openable;
 use crate::backend;
 use crate::components::chat::canvas_renderer::layout::{EmoteTooltipMeta, LayeredTooltipEmote};
 use crate::components::ui::PressToClick;
+use crate::components::ui::menu::{
+    MenuRow, menu_content_height, menu_divider, menu_panel, menu_rows,
+};
 use crate::icons::MenuMetrics;
 use crate::state::SplitId;
+use crate::theme::colors;
 use crate::theme::tokens::Spacing;
-use crate::theme::{
-    colors,
-    tokens::{Radii, RadiiPixels},
-};
 use crate::utils;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use std::rc::Rc;
 use std::sync::Arc;
 
 const CONTEXT_MENU_WIDTH: f32 = 208.0;
 const CONTEXT_MENU_PANEL_OVERLAP: f32 = 1.0;
 const CONTEXT_MENU_MARGIN: f32 = 8.0;
-const CONTEXT_MENU_ACTION_HEIGHT: f32 = MenuMetrics::ITEM_HEIGHT;
-const CONTEXT_MENU_DIVIDER_HEIGHT: f32 = MenuMetrics::DIVIDER_HEIGHT;
-const CONTEXT_MENU_HEADER_HEIGHT: f32 = MenuMetrics::HEADER_HEIGHT;
-const CONTEXT_MENU_PANEL_PADDING: f32 = MenuMetrics::PANEL_PADDING;
 
 #[derive(Clone, Debug)]
 struct EmoteContextLink {
@@ -63,7 +60,8 @@ pub struct ComposerSelectionSnapshot {
 pub enum ContextMenuItem {
     Action {
         label: String,
-        icon: Option<String>,
+        /// Asset path of the leading `icons/*.svg` glyph.
+        icon: Option<&'static str>,
         is_destructive: bool,
         action: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
     },
@@ -88,12 +86,12 @@ impl ContextMenuItem {
         }
     }
 
-    pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
+    pub fn with_icon(mut self, icon: &'static str) -> Self {
         if let Self::Action {
             icon: ref mut slot, ..
         } = self
         {
-            *slot = Some(icon.into());
+            *slot = Some(icon);
         }
         self
     }
@@ -438,6 +436,10 @@ pub struct ContextMenu {
     actionable_indices: Vec<usize>,
     /// Cached actionable indices for the currently open secondary pane.
     submenu_actionable_indices: Vec<usize>,
+    /// Scroll positions of the two panes when the window is too short for
+    /// them.
+    primary_scroll: ScrollHandle,
+    secondary_scroll: ScrollHandle,
 }
 
 impl ContextMenu {
@@ -446,12 +448,16 @@ impl ContextMenu {
             state,
             actionable_indices: Vec::new(),
             submenu_actionable_indices: Vec::new(),
+            primary_scroll: ScrollHandle::new(),
+            secondary_scroll: ScrollHandle::new(),
         }
     }
 
     /// Update state (available for external state management)
     pub fn update_state(&mut self, state: ContextMenuState) {
         self.state = state;
+        self.primary_scroll.set_offset(Point::default());
+        self.secondary_scroll.set_offset(Point::default());
         self.actionable_indices.clear();
         self.submenu_actionable_indices.clear();
         self.update_actionable_indices();
@@ -617,6 +623,9 @@ impl ContextMenu {
     }
 
     fn activate_submenu(&mut self, index: usize) {
+        if self.state.active_submenu != Some(index) {
+            self.secondary_scroll.set_offset(Point::default());
+        }
         self.state.selected_index = Some(index);
         self.state.active_submenu = Some(index);
         self.state.submenu_selected_index = None;
@@ -732,7 +741,11 @@ impl Render for ContextMenu {
         let submenu_anchor_y = self
             .state
             .active_submenu
-            .map(|index| primary_top + menu_item_offset(&items, index))
+            .map(|index| {
+                primary_top
+                    + menu_item_offset(&items, index)
+                    + f32::from(self.primary_scroll.offset().y)
+            })
             .unwrap_or(primary_top);
         let selected_idx = self.state.selected_index;
         let submenu_selected_idx = self.state.submenu_selected_index;
@@ -746,8 +759,10 @@ impl Render for ContextMenu {
                 MenuLevel::Primary,
                 panel_width,
                 available_height,
+                &self.primary_scroll,
                 cx,
             ));
+        let secondary_scroll = self.secondary_scroll.clone();
         let submenu_panel = submenu.map(|items| {
             let open_right = primary_left + panel_width * 2.0 - CONTEXT_MENU_PANEL_OVERLAP
                 + fit.margin_x
@@ -781,6 +796,7 @@ impl Render for ContextMenu {
                     MenuLevel::Secondary,
                     panel_width,
                     available_height,
+                    &secondary_scroll,
                     cx,
                 ))
         });
@@ -985,7 +1001,7 @@ impl ContextMenu {
                         });
                     }
                 })
-                .with_icon("↩"),
+                .with_icon("icons/corner-up-left.svg"),
             );
             items.push(ContextMenuItem::divider());
         } else if allow_remote_actions {
@@ -1007,7 +1023,7 @@ impl ContextMenu {
                         });
                     }
                 })
-                .with_icon("↩"),
+                .with_icon("icons/corner-up-left.svg"),
             );
 
             items.push(
@@ -1025,7 +1041,7 @@ impl ContextMenu {
                         });
                     }
                 })
-                .with_icon("💬"),
+                .with_icon("icons/message-square.svg"),
             );
             items.push(ContextMenuItem::divider());
         }
@@ -1037,11 +1053,11 @@ impl ContextMenu {
                     utils::copy_text(&content);
                 }
             })
-            .with_icon("⧉"),
+            .with_icon("icons/copy.svg"),
             ContextMenuItem::action("Copy full message", move || {
                 utils::copy_text(&full_message);
             })
-            .with_icon("📋"),
+            .with_icon("icons/clipboard.svg"),
             ContextMenuItem::action("Quote into composer", {
                 let channel = channel.clone();
                 let content = content.clone();
@@ -1054,7 +1070,7 @@ impl ContextMenu {
                     });
                 }
             })
-            .with_icon("❝"),
+            .with_icon("icons/quote.svg"),
             ContextMenuItem::action("Insert message text", {
                 let channel = channel.clone();
                 let content = content.clone();
@@ -1067,7 +1083,7 @@ impl ContextMenu {
                     });
                 }
             })
-            .with_icon("↳"),
+            .with_icon("icons/corner-down-right.svg"),
         ]);
 
         if !is_whisper
@@ -1806,20 +1822,25 @@ fn configured_message_mod_action_items(
 }
 
 fn estimated_menu_height(items: &[ContextMenuItem]) -> f32 {
-    CONTEXT_MENU_PANEL_PADDING + items.iter().map(menu_item_height).sum::<f32>()
+    menu_content_height(items.iter().map(menu_row))
 }
 
+/// Distance from the panel's top edge to the top of row `index`.
 fn menu_item_offset(items: &[ContextMenuItem], index: usize) -> f32 {
-    CONTEXT_MENU_PANEL_PADDING / 2.0 + items.iter().take(index).map(menu_item_height).sum::<f32>()
+    MenuMetrics::PANEL_BORDER
+        + MenuMetrics::PANEL_PADDING / 2.0
+        + items
+            .iter()
+            .take(index)
+            .map(|item| menu_row(item).height())
+            .sum::<f32>()
 }
 
-fn menu_item_height(item: &ContextMenuItem) -> f32 {
+fn menu_row(item: &ContextMenuItem) -> MenuRow {
     match item {
-        ContextMenuItem::Action { .. } | ContextMenuItem::Submenu { .. } => {
-            CONTEXT_MENU_ACTION_HEIGHT
-        }
-        ContextMenuItem::Divider => CONTEXT_MENU_DIVIDER_HEIGHT,
-        ContextMenuItem::Header { .. } => CONTEXT_MENU_HEADER_HEIGHT,
+        ContextMenuItem::Action { .. } | ContextMenuItem::Submenu { .. } => MenuRow::Item,
+        ContextMenuItem::Divider => MenuRow::Divider,
+        ContextMenuItem::Header { .. } => MenuRow::Header,
     }
 }
 
@@ -1835,34 +1856,39 @@ fn render_menu_panel(
     level: MenuLevel,
     panel_width: f32,
     max_height: f32,
+    scroll: &ScrollHandle,
     cx: &mut Context<ContextMenu>,
 ) -> AnyElement {
-    let panel_id = match level {
-        MenuLevel::Primary => "context-primary-panel",
-        MenuLevel::Secondary => "context-secondary-panel",
+    let (panel_id, rows_id) = match level {
+        MenuLevel::Primary => ("context-primary-panel", "context-primary-rows"),
+        MenuLevel::Secondary => ("context-secondary-panel", "context-secondary-rows"),
     };
+    let content_height = estimated_menu_height(&items);
+    let rows: Vec<AnyElement> = items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, item)| render_menu_item(item, idx, selected_idx, level, cx))
+        .collect();
 
-    div()
+    menu_panel()
         .id(panel_id)
+        .role(Role::Menu)
         .w(px(panel_width))
         .max_h(px(max_height))
-        .bg(colors::bg_elevated())
-        .rounded(Radii::md())
-        .border_1()
-        .border_color(colors::border())
-        .shadow_lg()
-        .py(px(MenuMetrics::PANEL_PADDING / 2.0))
-        .overflow_y_scroll()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .children(
-            items
-                .into_iter()
-                .enumerate()
-                .map(|(idx, item)| render_menu_item(item, idx, selected_idx, level, cx)),
-        )
+        .child(menu_rows(rows_id, scroll, content_height, max_height, rows))
         .into_any_element()
+}
+
+/// Leading or trailing glyph of a context-menu row.
+fn menu_icon(path: &'static str, color: Hsla) -> Svg {
+    svg()
+        .path(path)
+        .size(px(MenuMetrics::ICON_SIZE))
+        .flex_shrink_0()
+        .text_color(color)
 }
 
 fn render_menu_item(
@@ -1900,56 +1926,58 @@ fn render_menu_item(
             )));
             let row = div()
                 .id(action_item_id)
+                .role(Role::MenuItem)
+                .aria_label(SharedString::from(label.clone()))
+                .when(is_selected && enabled, |row| row.aria_active_descendant())
                 .w_full()
                 .h(px(MenuMetrics::ITEM_HEIGHT))
                 .px(px(MenuMetrics::ITEM_PADDING_X))
                 .cursor_default()
-                .when(is_selected && enabled, |s| s.bg(colors::bg_hover()))
-                .when(enabled, |row| row.hover(|s| s.bg(colors::bg_hover())));
+                .when(is_selected && enabled, |s| s.bg(colors::bg_hover()));
             let row = if enabled {
-                row.on_press_click(cx.listener(move |this, _, _window, cx| {
+                let activate = Rc::new(cx.listener(move |this, _: &(), _window, cx| {
                     if let Some(ref action) = action {
                         action();
                     }
                     this.state.close();
                     backend::push_ui_action(backend::UiAction::CloseContextMenu);
                     cx.notify();
-                }))
-                .on_mouse_move(cx.listener(move |this, _, _window, cx| {
-                    let changed = match level {
-                        MenuLevel::Primary => {
-                            let changed = this.state.selected_index != Some(idx)
-                                || this.state.active_submenu.is_some();
-                            if changed {
-                                this.select_primary_action(idx);
+                }));
+                let pointer = activate.clone();
+                row.on_press_click(move |_, window, cx| pointer(&(), window, cx))
+                    .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
+                        activate(&(), window, cx)
+                    })
+                    .on_mouse_move(cx.listener(move |this, _, _window, cx| {
+                        let changed = match level {
+                            MenuLevel::Primary => {
+                                let changed = this.state.selected_index != Some(idx)
+                                    || this.state.active_submenu.is_some();
+                                if changed {
+                                    this.select_primary_action(idx);
+                                }
+                                changed
                             }
-                            changed
-                        }
-                        MenuLevel::Secondary => {
-                            let changed = this.state.submenu_selected_index != Some(idx);
-                            if changed {
-                                this.state.submenu_selected_index = Some(idx);
+                            MenuLevel::Secondary => {
+                                let changed = this.state.submenu_selected_index != Some(idx);
+                                if changed {
+                                    this.state.submenu_selected_index = Some(idx);
+                                }
+                                changed
                             }
-                            changed
+                        };
+                        if changed {
+                            cx.notify();
                         }
-                    };
-                    if changed {
-                        cx.notify();
-                    }
-                }))
+                    }))
             } else {
                 row
             };
             row.flex()
                 .items_center()
                 .gap(px(MenuMetrics::ITEM_GAP))
-                .when_some(icon.clone(), |el, icon_str| {
-                    el.child(
-                        div()
-                            .text_size(px(MenuMetrics::ITEM_TEXT))
-                            .text_color(colors::text_muted())
-                            .child(icon_str),
-                    )
+                .when_some(icon, |el, icon| {
+                    el.child(menu_icon(icon, colors::text_muted()))
                 })
                 .child(
                     div()
@@ -1977,18 +2005,24 @@ fn render_menu_item(
             };
             div()
                 .id(item_id)
+                .role(Role::MenuItem)
+                .aria_label(SharedString::from(label.clone()))
+                .aria_expanded(is_selected)
+                .when(is_selected, |row| row.aria_active_descendant())
+                .on_a11y_action(accesskit::Action::Click, {
+                    let open = cx.listener(move |this, _: &(), _window, cx| {
+                        if level == MenuLevel::Primary {
+                            this.activate_submenu(idx);
+                            cx.notify();
+                        }
+                    });
+                    move |_, window, cx| open(&(), window, cx)
+                })
                 .w_full()
                 .h(px(MenuMetrics::ITEM_HEIGHT))
                 .px(px(MenuMetrics::ITEM_PADDING_X))
                 .cursor_default()
                 .when(is_selected, |s| {
-                    s.bg(if is_moderate {
-                        colors::error().opacity(0.12)
-                    } else {
-                        colors::bg_hover()
-                    })
-                })
-                .hover(move |s| {
                     s.bg(if is_moderate {
                         colors::error().opacity(0.12)
                     } else {
@@ -2017,12 +2051,7 @@ fn render_menu_item(
                 .items_center()
                 .gap(px(MenuMetrics::ITEM_GAP))
                 .when(is_moderate, |el| {
-                    el.child(
-                        div()
-                            .text_size(px(MenuMetrics::ITEM_TEXT))
-                            .text_color(submenu_color)
-                            .child("🛡"),
-                    )
+                    el.child(menu_icon("icons/shield.svg", submenu_color))
                 })
                 .child(
                     div()
@@ -2039,24 +2068,17 @@ fn render_menu_item(
                         })
                         .child(label),
                 )
-                .child(
-                    div()
-                        .text_size(px(MenuMetrics::ITEM_TEXT))
-                        .text_color(if is_moderate {
-                            submenu_color.opacity(0.8)
-                        } else {
-                            colors::text_muted()
-                        })
-                        .child("›"),
-                )
+                .child(menu_icon(
+                    "icons/chevron-right.svg",
+                    if is_moderate {
+                        submenu_color.opacity(0.8)
+                    } else {
+                        colors::text_muted()
+                    },
+                ))
                 .into_any_element()
         }
-        ContextMenuItem::Divider => div()
-            .w_full()
-            .h(px(1.0))
-            .my(px((MenuMetrics::DIVIDER_HEIGHT - 1.0) / 2.0))
-            .bg(colors::border())
-            .into_any_element(),
+        ContextMenuItem::Divider => menu_divider().into_any_element(),
         ContextMenuItem::Header { title, subtitle } => div()
             .w_full()
             .h(px(MenuMetrics::HEADER_HEIGHT))

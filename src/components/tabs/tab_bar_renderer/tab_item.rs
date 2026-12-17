@@ -3,8 +3,8 @@
 
 use super::{
     MINIMAL_TAB_HEIGHT_PX, MINIMAL_TAB_MAX_WIDTH_PX, MINIMAL_TAB_MIN_WIDTH_PX,
-    NATURAL_TAB_MIN_WIDTH_PX, TAB_TITLE_FONT_SIZE_PX, TabBarActiveSplitChanged, TabBarRenderer,
-    TabRenderModel,
+    NATURAL_TAB_MIN_WIDTH_PX, TAB_LOCK_GLYPH_WIDTH_PX, TAB_TITLE_FONT_SIZE_PX,
+    TabBarActiveSplitChanged, TabBarRenderer, TabRenderModel,
 };
 use crate::app::TabCloseRequest;
 use crate::backend;
@@ -524,12 +524,17 @@ impl TabBarRenderer {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        // Open under the tab at the pointer's x so the menu does not cover
+        // the title it acts on.
+        let y = self
+            .tab_bounds(idx)
+            .map_or(position.y, |bounds| bounds.bottom());
         self.tab_manager.context_menu = TabContextMenu {
             is_open: true,
             tab_idx: idx,
             tab_id: tab_id.to_string(),
             x: position.x.into(),
-            y: position.y.into(),
+            y: y.into(),
         };
         cx.notify();
     }
@@ -932,23 +937,11 @@ fn hit_area_probe(idx: usize, entity: Entity<TabBarRenderer>) -> impl IntoElemen
     .inset_0()
 }
 
-/// A small padlock drawn from boxes, marking a tab whose split layout is locked.
+/// The padlock marking a tab whose split layout is locked.
 fn render_tab_lock_glyph(color: Hsla) -> impl IntoElement {
-    div()
+    svg()
+        .path("icons/lock.svg")
+        .size(px(TAB_LOCK_GLYPH_WIDTH_PX))
         .flex_shrink_0()
-        .w(px(8.0))
-        .h(px(10.0))
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(
-            div()
-                .w(px(6.0))
-                .h(px(5.0))
-                .border_1()
-                .border_b_0()
-                .border_color(color)
-                .rounded_t(Radii::sm()),
-        )
-        .child(div().w(px(8.0)).h(px(5.0)).rounded(Radii::xs()).bg(color))
+        .text_color(color)
 }

@@ -5,11 +5,13 @@
 //! a focused panel that key handling, [`MenuHost`] bundles what a menu owner
 //! passes to the component that renders its panel, and [`menu_panel`],
 //! [`menu_item`], [`menu_divider`] and [`menu_header`] build the visuals.
+//! [`menu_content_height`] sizes a panel from its rows and [`menu_rows`]
+//! scrolls them when the window is too short for the whole panel.
 
 use crate::components::ui::{FocusNext, FocusPrev, PressToClick};
 use crate::icons::MenuMetrics;
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels};
+use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::cell::Cell;
@@ -28,6 +30,8 @@ pub struct MenuNav {
     /// The view whose render builds the menu rows. A highlight change
     /// notifies it; without one it refreshes the whole window.
     owner: Rc<Cell<Option<EntityId>>>,
+    /// Scroll position of the rows when the panel is shorter than they are.
+    scroll: ScrollHandle,
 }
 
 impl MenuNav {
@@ -54,6 +58,11 @@ impl MenuNav {
 
     pub fn reset(&self) {
         self.highlighted.set(None);
+        self.scroll.set_offset(Point::default());
+    }
+
+    pub fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
     }
 
     /// Returns true when the highlight moved.
@@ -155,8 +164,84 @@ pub fn menu_panel() -> Div {
         .overflow_hidden()
 }
 
+/// Kind of one row of a menu panel, for [`menu_content_height`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuRow {
+    Item,
+    Divider,
+    Header,
+}
+
+impl MenuRow {
+    pub fn height(self) -> f32 {
+        match self {
+            Self::Item => MenuMetrics::ITEM_HEIGHT,
+            Self::Divider => MenuMetrics::DIVIDER_HEIGHT,
+            Self::Header => MenuMetrics::HEADER_HEIGHT,
+        }
+    }
+}
+
+/// Vertical space [`menu_panel`] adds around its rows: padding and border.
+const MENU_PANEL_CHROME: f32 = MenuMetrics::PANEL_PADDING + MenuMetrics::PANEL_BORDER * 2.0;
+
+/// Painted height of a [`menu_panel`] holding `rows`, border included. Hand it
+/// to `fit_overlay_to_viewport` uncapped, so a panel is only shorter than its
+/// rows when the window is.
+pub fn menu_content_height(rows: impl IntoIterator<Item = MenuRow>) -> f32 {
+    MENU_PANEL_CHROME + rows.into_iter().map(MenuRow::height).sum::<f32>()
+}
+
+/// The rows of a [`menu_panel`] fitted to `height` whose rows need
+/// `content_height` (both measured like [`menu_content_height`]). When the
+/// window cut the panel short, the rows scroll with `scroll` and a thumb on
+/// the right edge shows that they do and how far.
+pub fn menu_rows(
+    id: impl Into<ElementId>,
+    scroll: &ScrollHandle,
+    content_height: f32,
+    height: f32,
+    rows: impl IntoIterator<Item = impl IntoElement>,
+) -> AnyElement {
+    if content_height <= height + 0.5 {
+        return div().w_full().children(rows).into_any_element();
+    }
+    let viewport = (height - MENU_PANEL_CHROME).max(0.0);
+    let content = content_height - MENU_PANEL_CHROME;
+    let max_scroll = content - viewport;
+    let scrolled = (-f32::from(scroll.offset().y)).clamp(0.0, max_scroll);
+    let thumb = (viewport * viewport / content)
+        .max(MenuMetrics::ITEM_HEIGHT / 2.0)
+        .min(viewport);
+    div()
+        .relative()
+        .w_full()
+        .h(px(viewport))
+        .child(
+            div()
+                .id(id)
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .children(rows),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(scrolled / max_scroll * (viewport - thumb)))
+                .right(px(Spacing::XXS))
+                .w(px(MenuMetrics::SCROLL_THUMB_WIDTH))
+                .h(px(thumb))
+                .rounded(Radii::full())
+                .bg(colors::text_muted().opacity(0.5)),
+        )
+        .into_any_element()
+}
+
 /// One actionable menu row at keyboard position `index`: fixed row height,
-/// hover and keyboard highlight, completed-click activation.
+/// the shared highlight (which the pointer moves too, so the pointer and the
+/// arrow keys never light two rows), completed-click and assistive
+/// activation.
 pub fn menu_item(
     id: impl Into<ElementId>,
     index: usize,
@@ -164,8 +249,15 @@ pub fn menu_item(
     action: MenuAction,
 ) -> Stateful<Div> {
     let hover_nav = nav.clone();
+    let accessible = action.clone();
+    let highlighted = nav.is_highlighted(index);
     div()
         .id(id)
+        .role(Role::MenuItem)
+        .when(highlighted, |row| row.aria_active_descendant())
+        .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
+            accessible(window, cx)
+        })
         .w_full()
         .min_h(px(MenuMetrics::ITEM_HEIGHT))
         .px(px(MenuMetrics::ITEM_PADDING_X))
@@ -173,8 +265,7 @@ pub fn menu_item(
         .items_center()
         .gap(px(MenuMetrics::ITEM_GAP))
         .cursor_pointer()
-        .when(nav.is_highlighted(index), |row| row.bg(colors::bg_hover()))
-        .hover(|style| style.bg(colors::bg_hover()))
+        .when(highlighted, |row| row.bg(colors::bg_hover()))
         .on_mouse_move(move |_, window, cx| {
             if hover_nav.highlight(index) {
                 hover_nav.repaint(window, cx);
@@ -186,9 +277,11 @@ pub fn menu_item(
 pub fn menu_divider() -> Div {
     div()
         .w_full()
-        .h(px(1.0))
-        .my(px((MenuMetrics::DIVIDER_HEIGHT - 1.0) / 2.0))
-        .bg(colors::border())
+        .h(px(MenuMetrics::PANEL_BORDER))
+        .my(px((MenuMetrics::DIVIDER_HEIGHT
+            - MenuMetrics::PANEL_BORDER)
+            / 2.0))
+        .bg(colors::border_subtle())
 }
 
 pub fn menu_header() -> Div {
@@ -246,6 +339,7 @@ pub trait MenuKeyboard: InteractiveElement + Sized {
                         on_close(window, cx);
                         window.refresh();
                     }
+                    MenuKey::Activate if event.is_held => {}
                     MenuKey::Activate => {
                         if let Some(action) = nav.apply(key, &actions) {
                             action(window, cx);
@@ -265,7 +359,7 @@ impl<E: InteractiveElement> MenuKeyboard for E {}
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuKey, MenuNav};
+    use super::{MenuKey, MenuNav, MenuRow, menu_content_height};
     use core::prelude::v1::test;
     use gpui::EntityId;
 
@@ -299,5 +393,20 @@ mod tests {
         nav.apply(MenuKey::First, &actions);
         assert_eq!(nav.highlighted(), Some(0));
         assert!(nav.apply(MenuKey::Activate, &actions).is_some());
+    }
+
+    #[test]
+    fn content_height_counts_rows_padding_and_border() {
+        assert_eq!(menu_content_height(std::iter::empty()), 8.0);
+        assert_eq!(menu_content_height([MenuRow::Item; 16]), 456.0);
+        assert_eq!(
+            menu_content_height([
+                MenuRow::Header,
+                MenuRow::Item,
+                MenuRow::Divider,
+                MenuRow::Item,
+            ]),
+            8.0 + 32.0 + 28.0 + 7.0 + 28.0
+        );
     }
 }

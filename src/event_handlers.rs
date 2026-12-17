@@ -413,6 +413,7 @@ pub fn register_event_handlers(element: Stateful<Div>, cx: &mut Context<EchoApp>
                         cx.notify();
                         return;
                     }
+                    "enter" | "space" if event.is_held => return,
                     "enter" | "space" => {
                         let confirmed = this
                             .overlay_manager

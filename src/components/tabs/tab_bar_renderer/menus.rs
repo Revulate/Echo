@@ -2,14 +2,15 @@
 //! overflow list, and the context-menu actions they dispatch.
 
 use super::{
-    DROPDOWN_OVERFLOW_CONTROL_WIDTH_PX, TAB_CONTEXT_MENU_MAX_HEIGHT_PX, TabBarActiveSplitChanged,
-    TabBarRenderer, tab_context_menu_preferred_height,
+    DROPDOWN_OVERFLOW_CONTROL_WIDTH_PX, TabBarActiveSplitChanged, TabBarRenderer,
+    tab_context_menu_preferred_height,
 };
 use crate::backend;
 use crate::components::overlays::clear_global_tooltip;
 use crate::components::overlays::traits::OverlayPointerIsolation;
 use crate::components::ui::menu::{
-    MenuAction, MenuHost, MenuKeyboard, menu_divider, menu_header, menu_item, menu_panel,
+    MenuAction, MenuHost, MenuKeyboard, MenuRow, menu_content_height, menu_divider, menu_header,
+    menu_item, menu_panel, menu_rows,
 };
 use crate::config;
 use crate::icons::{MenuMetrics, modal_backdrop_style};
@@ -65,13 +66,8 @@ impl TabBarRenderer {
         self.tab_manager.context_menu.tab_idx = idx;
 
         let viewport = window.viewport_size();
-        let menu_fit = crate::utils::fit_overlay_to_viewport(
-            viewport,
-            220.0,
-            tab_context_menu_preferred_height(channel_targets.len())
-                .min(TAB_CONTEXT_MENU_MAX_HEIGHT_PX),
-            8.0,
-        );
+        let content_height = tab_context_menu_preferred_height(channel_targets.len());
+        let menu_fit = crate::utils::fit_overlay_to_viewport(viewport, 220.0, content_height, 8.0);
         let x = crate::utils::clamp_overlay_axis(
             x,
             menu_fit.width,
@@ -102,8 +98,8 @@ impl TabBarRenderer {
             let tab_id = tab_id.clone();
             let app_state = app_state.clone();
             let tab_bar = tab_bar.clone();
-            let checked = TabManager::get_toggle_state(action, is_locked, mark_unread, always_show)
-                == Some(true);
+            let toggle = TabManager::get_toggle_state(action, is_locked, mark_unread, always_show);
+            let checked = toggle == Some(true);
             let run: MenuAction = Rc::new(move |window: &mut Window, cx: &mut App| {
                 tab_bar.update(cx, |this, cx| {
                     this.handle_tab_action(action, &tab_id, app_state.clone(), window, cx);
@@ -115,6 +111,14 @@ impl TabBarRenderer {
             actions.push(run.clone());
             menu_items.push(
                 menu_item(action.id(), index, nav, run)
+                    .aria_label(label)
+                    .when(toggle.is_some(), |row| {
+                        row.role(Role::MenuItemCheckBox).aria_toggled(if checked {
+                            accesskit::Toggled::True
+                        } else {
+                            accesskit::Toggled::False
+                        })
+                    })
                     .justify_between()
                     .child(
                         div()
@@ -126,14 +130,7 @@ impl TabBarRenderer {
                             })
                             .child(label),
                     )
-                    .when(checked, |row| {
-                        row.child(
-                            div()
-                                .text_size(px(MenuMetrics::ITEM_TEXT))
-                                .text_color(colors::signal_green())
-                                .child("✓"),
-                        )
-                    })
+                    .when(checked, |row| row.child(menu_check_icon()))
                     .into_any_element(),
             );
         }
@@ -180,6 +177,8 @@ impl TabBarRenderer {
                         nav,
                         run,
                     )
+                    .aria_label(label.clone())
+                    .aria_selected(is_active_target)
                     .justify_between()
                     .child(
                         div()
@@ -187,14 +186,7 @@ impl TabBarRenderer {
                             .text_color(colors::text_primary())
                             .child(label),
                     )
-                    .when(is_active_target, |item| {
-                        item.child(
-                            div()
-                                .text_size(px(MenuMetrics::ITEM_TEXT))
-                                .text_color(colors::signal_green())
-                                .child("✓"),
-                        )
-                    })
+                    .when(is_active_target, |item| item.child(menu_check_icon()))
                     .into_any_element(),
                 );
             }
@@ -214,15 +206,22 @@ impl TabBarRenderer {
             .child(
                 menu_panel()
                     .id("tab-context-menu")
+                    .role(Role::Menu)
+                    .aria_label("Tab menu")
                     .absolute()
                     .left(px(x))
                     .top(px(y))
                     .w(px(menu_fit.width))
                     .max_h(px(menu_fit.height))
-                    .overflow_y_scroll()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .menu_keyboard(&menu.focus, &menu.nav, actions, menu.close_handler())
-                    .children(menu_items),
+                    .child(menu_rows(
+                        "tab-context-menu-rows",
+                        menu.nav.scroll(),
+                        content_height,
+                        menu_fit.height,
+                        menu_items,
+                    )),
             )
             .into_any_element()
     }
@@ -327,7 +326,10 @@ impl TabBarRenderer {
         }
 
         let viewport = window.viewport_size();
-        let dropdown_fit = crate::utils::fit_overlay_to_viewport(viewport, 180.0, 400.0, 8.0);
+        let content_height =
+            menu_content_height(std::iter::repeat_n(MenuRow::Item, overflow_rows.len()));
+        let dropdown_fit =
+            crate::utils::fit_overlay_to_viewport(viewport, 180.0, content_height, 8.0);
         let dropdown_width = dropdown_fit.width;
         let (x, y) = if let Some(bounds) = self.overflow_button_bounds() {
             let bx: f32 = bounds.origin.x.into();
@@ -376,6 +378,8 @@ impl TabBarRenderer {
                     };
 
                     menu_item(("overflow-tab", idx), position, &menu.nav, run)
+                        .aria_label(title.clone())
+                        .aria_selected(is_active)
                         .border_l(px(if is_active { 3.0 } else { 2.0 }))
                         .border_color(state_color)
                         .when(is_active && !menu.nav.is_highlighted(position), |s| {
@@ -413,15 +417,22 @@ impl TabBarRenderer {
             .child(
                 menu_panel()
                     .id("tab-overflow-dropdown")
+                    .role(Role::Menu)
+                    .aria_label("More tabs")
                     .absolute()
                     .left(px(x))
                     .top(px(y))
                     .w(px(dropdown_width))
                     .max_h(px(dropdown_fit.height))
-                    .overflow_y_scroll()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .menu_keyboard(&menu.focus, &menu.nav, actions, menu.close_handler())
-                    .children(overflow_items),
+                    .child(menu_rows(
+                        "tab-overflow-dropdown-rows",
+                        menu.nav.scroll(),
+                        content_height,
+                        dropdown_fit.height,
+                        overflow_items,
+                    )),
             )
             .into_any_element()
     }
@@ -524,4 +535,13 @@ impl TabBarRenderer {
         let state = app_state.read(cx);
         Self::save_tabs_if_allowed(state, "context action");
     }
+}
+
+/// Checkmark of a toggled or current menu row.
+fn menu_check_icon() -> Svg {
+    svg()
+        .path("icons/check.svg")
+        .size(px(MenuMetrics::ICON_SIZE))
+        .flex_shrink_0()
+        .text_color(colors::signal_green())
 }

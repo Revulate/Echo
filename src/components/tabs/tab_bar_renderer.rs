@@ -10,8 +10,8 @@ use crate::backend;
 use crate::components::chat::chat_ui::format_viewer_count;
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{InputEvent, InputState, SelectAll};
+use crate::components::ui::menu::{MenuRow, menu_content_height};
 use crate::config;
-use crate::icons::MenuMetrics;
 use crate::managers::tab_manager::{
     ScrollDirection, TAB_CONTEXT_MENU_ITEMS, TabDropTarget, TabManager, TabMenuItem,
 };
@@ -39,8 +39,9 @@ const MINIMAL_TAB_MAX_WIDTH_PX: f32 = 150.0;
 const MINIMAL_TAB_CHROME_WIDTH_PX: f32 = 32.0;
 const MINIMAL_TAB_SPACER_PX: f32 = 1.0;
 const TAB_TITLE_FONT_SIZE_PX: f32 = FontSize::BASE;
-const TAB_LOCK_GLYPH_WIDTH_PX: f32 = 8.0;
-const TAB_CONTEXT_MENU_MAX_HEIGHT_PX: f32 = 400.0;
+/// Size of the new-tab and overflow icons.
+const TAB_BAR_ICON_PX: f32 = FontSize::MD;
+const TAB_LOCK_GLYPH_WIDTH_PX: f32 = 10.0;
 /// Browser-style tabs always render at their measured title/chrome width and
 /// never shrink; tabs that do not fit move to the overflow menu instead. This
 /// floor only sizes an empty title. Active state never changes width.
@@ -134,8 +135,8 @@ impl ScrollTabGeometry {
 /// their full natural widths and never shrink: a source-order prefix stays
 /// visible while it fits beside the add and overflow controls, and the rest
 /// move to the overflow menu. The active tab is always visible, in source
-/// order. A single tab wider than the whole lane is clipped at the lane edge
-/// rather than ellipsized.
+/// order. A single tab wider than the whole lane is narrowed to the lane by
+/// [`fit_dropdown_tab_widths`].
 fn solve_natural_dropdown_tabs(
     natural_widths: &[f32],
     active_position: Option<usize>,
@@ -184,6 +185,36 @@ fn solve_natural_dropdown_tabs(
     visible
 }
 
+/// Widths of the visible Dropdown tabs, aligned with `visible_positions`.
+/// Tabs keep their natural width; only a tab wider than the whole lane, which
+/// [`solve_natural_dropdown_tabs`] shows alone, takes the lane width, so its
+/// title ellipsizes instead of being cut at the lane edge.
+fn fit_dropdown_tab_widths(
+    natural_widths: &[f32],
+    visible_positions: &[usize],
+    bar_width: f32,
+    add_button_width: f32,
+    overflow_button_width: f32,
+) -> Vec<f32> {
+    let overflow_width = if visible_positions.len() < natural_widths.len() {
+        overflow_button_width
+    } else {
+        0.0
+    };
+    let lane = (bar_width - add_button_width - overflow_width).max(BROWSER_TAB_MIN_WIDTH_PX);
+    visible_positions
+        .iter()
+        .map(|&position| {
+            let width = natural_widths[position];
+            if bar_width > 1.0 {
+                width.min(lane)
+            } else {
+                width
+            }
+        })
+        .collect()
+}
+
 impl InlineTabDemand {
     pub fn is_known(self) -> bool {
         self.known
@@ -203,27 +234,24 @@ impl InlineTabDemand {
     }
 }
 
-/// Calculate the context-menu height from the same fixed row metrics used by
-/// its static and dynamic sections. Dynamic split rows must participate before
-/// placement is clamped, otherwise a short native window can hide the last
-/// target below an incorrectly placed panel.
+/// Height of the tab context menu: its static rows plus, when the tab holds
+/// several splits, the "Switch to split" section. Placement is clamped from
+/// this full height, so a short window scrolls the panel instead of hiding the
+/// last target below it.
 fn tab_context_menu_preferred_height(split_target_count: usize) -> f32 {
-    let static_height: f32 = TAB_CONTEXT_MENU_ITEMS
-        .iter()
-        .map(|item| match item {
-            TabMenuItem::Divider => MenuMetrics::DIVIDER_HEIGHT,
-            TabMenuItem::Action { .. } => MenuMetrics::ITEM_HEIGHT,
+    let static_rows = TAB_CONTEXT_MENU_ITEMS.iter().map(|item| match item {
+        TabMenuItem::Divider => MenuRow::Divider,
+        TabMenuItem::Action { .. } => MenuRow::Item,
+    });
+    let split_rows = (split_target_count > 1)
+        .then(|| {
+            [MenuRow::Divider, MenuRow::Header]
+                .into_iter()
+                .chain(std::iter::repeat_n(MenuRow::Item, split_target_count))
         })
-        .sum();
-    let split_section_height = if split_target_count > 1 {
-        MenuMetrics::DIVIDER_HEIGHT
-            + MenuMetrics::HEADER_HEIGHT
-            + split_target_count as f32 * MenuMetrics::ITEM_HEIGHT
-    } else {
-        0.0
-    };
-
-    MenuMetrics::PANEL_PADDING + static_height + split_section_height
+        .into_iter()
+        .flatten();
+    menu_content_height(static_rows.chain(split_rows))
 }
 
 /// Live status aggregated across every channel a tab hosts.
@@ -553,10 +581,13 @@ impl TabBarRenderer {
             overflow_button_width,
         );
         let browser_tab_widths_px = Self::uses_browser_tab_sizing(tab_theme).then(|| {
-            visible_positions
-                .iter()
-                .map(|&position| natural_widths[position])
-                .collect()
+            fit_dropdown_tab_widths(
+                &natural_widths,
+                &visible_positions,
+                bar_width,
+                metrics.add_button_width,
+                overflow_button_width,
+            )
         });
         DropdownTabLayout {
             visible_positions,
@@ -1839,10 +1870,11 @@ impl TabBarRenderer {
                 .inset_0(),
             )
             .child(
-                div()
-                    .text_sm()
-                    .text_color(colors::text_secondary())
-                    .child("…"),
+                svg()
+                    .path("icons/more-horizontal.svg")
+                    .size(px(TAB_BAR_ICON_PX))
+                    .flex_shrink_0()
+                    .text_color(colors::text_secondary()),
             )
             .when(unread_count > 0 || mention_count > 0, |button| {
                 button.child(
@@ -1892,10 +1924,11 @@ impl TabBarRenderer {
                 cx.notify();
             }))
             .child(
-                div()
-                    .text_size(px(FontSize::BASE))
-                    .text_color(colors::text_muted())
-                    .child("+"),
+                svg()
+                    .path("icons/plus.svg")
+                    .size(px(TAB_BAR_ICON_PX))
+                    .flex_shrink_0()
+                    .text_color(colors::text_muted()),
             )
     }
 }
@@ -1987,6 +2020,39 @@ mod browser_dropdown_layout_tests {
         assert_eq!(
             browser_tab_chrome_width(&backend::TabTheme::Arc, true, false),
             64.0
+        );
+    }
+
+    #[test]
+    fn a_tab_wider_than_the_lane_takes_the_lane_width() {
+        let fit = |widths: &[f32], visible: &[usize], bar: f32| {
+            fit_dropdown_tab_widths(widths, visible, bar, ADD_WIDTH, OVERFLOW_WIDTH)
+        };
+        assert_eq!(fit(&[52.0, 118.0], &[0, 1], 290.0), vec![52.0, 118.0]);
+        assert_eq!(
+            fit(&[300.0, 80.0], &[0], 200.0),
+            vec![200.0 - ADD_WIDTH - OVERFLOW_WIDTH]
+        );
+        assert_eq!(fit(&[300.0], &[0], 200.0), vec![200.0 - ADD_WIDTH]);
+        assert_eq!(fit(&[300.0], &[0], 0.0), vec![300.0]);
+    }
+
+    #[test]
+    fn context_menu_height_includes_every_split_target_and_the_border() {
+        let actions = TAB_CONTEXT_MENU_ITEMS
+            .iter()
+            .filter(|item| matches!(item, TabMenuItem::Action { .. }))
+            .count() as f32;
+        let dividers = TAB_CONTEXT_MENU_ITEMS.len() as f32 - actions;
+        let static_height = 8.0 + actions * 28.0 + dividers * 7.0;
+        assert_eq!(tab_context_menu_preferred_height(1), static_height);
+        assert_eq!(
+            tab_context_menu_preferred_height(2),
+            static_height + 7.0 + 32.0 + 2.0 * 28.0
+        );
+        assert_eq!(
+            tab_context_menu_preferred_height(5),
+            static_height + 7.0 + 32.0 + 5.0 * 28.0
         );
     }
 

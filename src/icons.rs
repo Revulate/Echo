@@ -32,6 +32,13 @@ impl MenuMetrics {
     pub const HEADER_HEIGHT: f32 = 32.0;
     /// Vertical padding of the menu panel itself.
     pub const PANEL_PADDING: f32 = Spacing::XS_PLUS;
+    /// Width of the panel border, drawn on every side.
+    pub const PANEL_BORDER: f32 = Spacing::HAIRLINE;
+    /// Leading row icon size.
+    pub const ICON_SIZE: f32 = FontSize::MD;
+    /// Width of the thumb a panel cut short by the window shows on its right
+    /// edge.
+    pub const SCROLL_THUMB_WIDTH: f32 = Spacing::XXS + Spacing::HAIRLINE;
 }
 
 /// Close/dismiss glyph shared by every close button, replacing the mixed

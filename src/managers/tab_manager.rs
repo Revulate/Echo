@@ -73,13 +73,12 @@ const fn destructive_tab_menu_action(label: &'static str, action: TabMenuAction)
 /// Static context menu items (toggles get their state dynamically)
 pub const TAB_CONTEXT_MENU_ITEMS: &[TabMenuItem] = &[
     tab_menu_action("Rename tab", TabMenuAction::Rename),
-    TabMenuItem::Divider,
     tab_menu_action("Duplicate tab", TabMenuAction::Duplicate),
+    tab_menu_action("Reopen closed tab", TabMenuAction::ReopenClosed),
     TabMenuItem::Divider,
     destructive_tab_menu_action("Close tab", TabMenuAction::Close),
     destructive_tab_menu_action("Close other tabs", TabMenuAction::CloseOthers),
     destructive_tab_menu_action("Close tabs to the right", TabMenuAction::CloseRight),
-    tab_menu_action("Reopen closed tab", TabMenuAction::ReopenClosed),
     TabMenuItem::Divider,
     tab_menu_action("Mark unread on new messages", TabMenuAction::ToggleUnread),
     tab_menu_action("Lock tab layout", TabMenuAction::ToggleLock),
