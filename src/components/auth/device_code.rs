@@ -58,7 +58,7 @@ fn render_device_code_content(uri: &str, code: &str) -> AnyElement {
                 .child(
                     div()
                         .text_size(px(FontSize::XXL))
-                        .font_family("monospace")
+                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors::text_primary())
                         .child(code_display),
