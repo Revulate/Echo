@@ -18,11 +18,13 @@ use crate::components::overlays::{
     clear_global_tooltip, clear_global_tooltip_if_source_in_window, show_stream_header_tooltip,
     show_text_tooltip,
 };
-use crate::components::ui::ButtonExt;
+use crate::components::ui::{
+    Button, ButtonExt, ButtonSize, ButtonVariant, ChipSize, ChipTone, chip, chip_button,
+};
 use crate::config;
 use crate::managers::{OverlayManager, SplitLayoutManager};
 use crate::theme::colors;
-use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -470,26 +472,12 @@ fn header_metadata_has_content(
 }
 
 const MOD_MODE_CHIP_WIDTH_PX: f32 = 36.0;
-const MOD_MODE_CHIP_HEIGHT_PX: f32 = crate::components::chat::chat_ui::HEADER_STATUS_CHIP_HEIGHT_PX;
 
 /// Marks a split whose inline moderation buttons are on.
 fn render_mod_mode_chip() -> AnyElement {
-    div()
-        .h(px(MOD_MODE_CHIP_HEIGHT_PX))
-        .w(px(MOD_MODE_CHIP_WIDTH_PX - 4.0))
-        .flex()
-        .flex_shrink_0()
-        .items_center()
+    chip("MOD", ChipTone::Success, ChipSize::Sm)
+        .w(px(MOD_MODE_CHIP_WIDTH_PX - Spacing::XS))
         .justify_center()
-        .rounded(Radii::sm())
-        .bg(colors::success().opacity(0.12))
-        .border_1()
-        .border_color(colors::success().opacity(0.32))
-        .text_size(px(FontSize::XS))
-        .line_height(px(MOD_MODE_CHIP_HEIGHT_PX - 2.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(colors::success())
-        .child("MOD")
         .into_any_element()
 }
 
@@ -600,7 +588,7 @@ impl ChatHeaderRenderer {
         let pin_tooltip_source = format!("header-pin-{}", path_key.stable_hash());
         let header_height = main_split_header_height(compact_one_line);
         let header_padding_x = if compact_one_line { 4.0 } else { 8.0 };
-        let action_button_size = if compact_one_line { 24.0 } else { 28.0 };
+        let action_button_size = header_action_size(compact_one_line).height();
         // Only the broadcaster's own token may edit stream info, as in the
         // split menu.
         let show_edit_button = !is_placeholder
@@ -776,21 +764,9 @@ impl ChatHeaderRenderer {
                     .when(show_edit_button, |actions| {
                         let ch_edit = channel.to_string();
                         actions.child(
-                            div()
-                                .id(("edit-stream-info-btn", path_key.stable_hash()))
-                                .role(Role::Button)
+                            Button::new(("edit-stream-info-btn", path_key.stable_hash()), "Edit")
+                                .size(ButtonSize::Xs)
                                 .aria_label("Edit stream info")
-                                .cursor_pointer()
-                                .px_1p5()
-                                .h(px(if compact_one_line { 20.0 } else { 22.0 }))
-                                .rounded(Radii::sm())
-                                .border_1()
-                                .border_color(colors::border_subtle())
-                                .bg(colors::bg_elevated())
-                                .hover(|s| s.bg(colors::bg_hover()).border_color(colors::border()))
-                                .flex()
-                                .items_center()
-                                .text_xs()
                                 .text_color(colors::text_secondary())
                                 .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
                                     clear_global_tooltip();
@@ -800,8 +776,7 @@ impl ChatHeaderRenderer {
                                         },
                                     ));
                                     cx.stop_propagation();
-                                }))
-                                .child("Edit"),
+                                })),
                         )
                     })
                     .when_some(
@@ -837,30 +812,14 @@ impl ChatHeaderRenderer {
                             );
                             let app = app.clone();
                             let path_for_shared = path_key.as_slice().to_vec();
+                            let aria_label = format!("Shared chat: switch to #{next_target}");
                             actions.child(
-                                div()
-                                    .id(("shared-chat-btn", path_key.stable_hash()))
-                                    .role(Role::Button)
-                                    .aria_label(format!("Shared chat: switch to #{next_target}"))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .px_1p5()
-                                    .h(px(if compact_one_line { 20.0 } else { 22.0 }))
-                                    .rounded(Radii::sm())
-                                    .border_1()
-                                    .border_color(colors::accent_transparent(0.45))
-                                    .bg(colors::accent_transparent(0.14))
-                                    .hover(|style| {
-                                        style
-                                            .bg(colors::accent_transparent(0.24))
-                                            .border_color(colors::accent())
-                                    })
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors::accent_text())
-                                    .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
+                                chip_button(
+                                    ("shared-chat-btn", path_key.stable_hash()),
+                                    label,
+                                    ChipTone::Accent,
+                                    ChipSize::Md,
+                                    cx.listener(move |_this, _, _, cx| {
                                         clear_global_tooltip();
                                         app.update(cx, |app, app_cx| {
                                             app.set_channel_for_path(
@@ -870,7 +829,9 @@ impl ChatHeaderRenderer {
                                             );
                                         });
                                         cx.stop_propagation();
-                                    }))
+                                    }),
+                                )
+                                    .aria_label(aria_label)
                                     .on_hover(move |hovered, window, _app| {
                                         if *hovered {
                                             show_text_tooltip(
@@ -885,8 +846,7 @@ impl ChatHeaderRenderer {
                                                 &shared_tooltip_source,
                                             );
                                         }
-                                    })
-                                    .child(label),
+                                    }),
                             )
                         },
                     )
@@ -895,22 +855,17 @@ impl ChatHeaderRenderer {
                         let bubble_open = !pinned.dismissed;
                         let app = app.clone();
                         actions.child(
-                            small_icon_button_style(compact_one_line)
-                                .id(("pinned-chat-btn", path_key.stable_hash()))
-                                .role(Role::Button)
-                                .aria_label(if bubble_open {
+                            header_icon_button(
+                                ("pinned-chat-btn", path_key.stable_hash()),
+                                "icons/pin.svg",
+                                if bubble_open {
                                     "Hide pinned message"
                                 } else {
                                     "Show pinned message"
-                                })
-                                .when(bubble_open, |button| {
-                                    button
-                                        .bg(colors::accent_transparent(0.12))
-                                        .border_color(colors::accent_transparent(0.42))
-                                })
-                                .hover(|style| {
-                                    style.bg(colors::bg_hover()).border_color(colors::border())
-                                })
+                                },
+                                compact_one_line,
+                            )
+                                .selected(bubble_open)
                                 .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
                                     clear_global_tooltip();
                                     let message = &pinned.message;
@@ -946,22 +901,17 @@ impl ChatHeaderRenderer {
                                             );
                                         }
                                     }
-                                })
-                                .child(header_action_icon("icons/pin.svg").when(
-                                    bubble_open,
-                                    |icon| icon.text_color(colors::accent_text()),
-                                )),
+                                }),
                         )
                     })
                     .when(show_chatters_button, |actions| {
                         actions.child(
-                            small_icon_button_style(compact_one_line)
-                                .id(("chatters-btn", path_key_for_chatters.stable_hash()))
-                                .role(Role::Button)
-                                .aria_label("Open chatters")
-                                .hover(|style| {
-                                    style.bg(colors::bg_hover()).border_color(colors::border())
-                                })
+                            header_icon_button(
+                                ("chatters-btn", path_key_for_chatters.stable_hash()),
+                                "icons/user.svg",
+                                "Open chatters",
+                                compact_one_line,
+                            )
                                 .on_accessible_activate({
                                     let channel = channel_for_chatters.clone();
                                     cx.listener(move |_this, _, _, cx| {
@@ -988,19 +938,17 @@ impl ChatHeaderRenderer {
                                             );
                                         }
                                     }
-                                })
-                                .child(header_action_icon("icons/user.svg")),
+                                }),
                         )
                     })
                     .when(show_add_split_button, |actions| {
                         actions.child(
-                            small_icon_button_style(compact_one_line)
-                                .id(("add-split-btn", path_key_for_add_split.stable_hash()))
-                                .role(Role::Button)
-                                .aria_label("Add split to right")
-                                .hover(|style| {
-                                    style.bg(colors::bg_hover()).border_color(colors::border())
-                                })
+                            header_icon_button(
+                                ("add-split-btn", path_key_for_add_split.stable_hash()),
+                                "icons/columns.svg",
+                                "Add split to right",
+                                compact_one_line,
+                            )
                                 .on_accessible_activate({
                                     let path = path_for_add_split.clone();
                                     let app = app_for_add_split.clone();
@@ -1033,18 +981,16 @@ impl ChatHeaderRenderer {
                                             );
                                         }
                                     }
-                                })
-                                .child(header_action_icon("icons/columns.svg")),
+                                }),
                         )
                     })
                     .child(
-                        small_icon_button_style(compact_one_line)
-                            .id(("hide-header-btn", path_key_for_hide.stable_hash()))
-                            .role(Role::Button)
-                            .aria_label("Hide header")
-                            .hover(|style| {
-                                style.bg(colors::bg_hover()).border_color(colors::border())
-                            })
+                        header_icon_button(
+                            ("hide-header-btn", path_key_for_hide.stable_hash()),
+                            "icons/chevron-up.svg",
+                            "Hide header",
+                            compact_one_line,
+                        )
                             .on_accessible_activate({
                                 let path = path_for_hide.clone();
                                 cx.listener(move |_this, _, _, cx| {
@@ -1072,22 +1018,16 @@ impl ChatHeaderRenderer {
                                         );
                                     }
                                 }
-                            })
-                            .child(header_action_icon("icons/chevron-up.svg")),
+                            }),
                     )
                     .child(
-                        small_icon_button_style(compact_one_line)
-                            .id(("settings-btn", path_key_for_settings.stable_hash()))
-                            .role(Role::Button)
-                            .aria_label("Split actions")
-                            .when(split_settings_open, |button| {
-                                button
-                                    .bg(colors::accent_transparent(0.12))
-                                    .border_color(colors::accent_transparent(0.42))
-                            })
-                            .hover(|style| {
-                                style.bg(colors::bg_hover()).border_color(colors::border())
-                            })
+                        header_icon_button(
+                            ("settings-btn", path_key_for_settings.stable_hash()),
+                            "icons/more-horizontal.svg",
+                            "Split actions",
+                            compact_one_line,
+                        )
+                            .selected(split_settings_open)
                             .on_accessible_activate({
                                 let pk = path_key_for_settings;
                                 let ch = channel_for_settings.clone();
@@ -1117,19 +1057,18 @@ impl ChatHeaderRenderer {
                                         );
                                     }
                                 }
-                            })
-                            .child(header_action_icon("icons/more-horizontal.svg")),
+                            }),
                     )
                     .when(show_close_button, |actions| {
                         actions.child(
-                            small_icon_button_style(compact_one_line)
+                            close_split_button_style(compact_one_line)
                                 .id(("close-split-btn", path_key.stable_hash()))
                                 .group(CLOSE_SPLIT_BUTTON_GROUP)
                                 .role(Role::Button)
                                 .aria_label("Close split")
                                 .hover(|style| {
                                     style
-                                        .bg(colors::bg_hover())
+                                        .bg(colors::hover_surface())
                                         .border_color(colors::signal_red())
                                 })
                                 .on_accessible_activate({
@@ -1160,49 +1099,67 @@ impl ChatHeaderRenderer {
                                         }
                                     }
                                 })
-                                .child(header_action_icon("icons/x.svg").group_hover(
-                                    CLOSE_SPLIT_BUTTON_GROUP,
-                                    |style| style.text_color(colors::signal_red()),
-                                )),
+                                .child(
+                                    svg()
+                                        .path("icons/x.svg")
+                                        .size(px(Sizes::ICON_SM))
+                                        .flex_shrink_0()
+                                        .text_color(colors::text_secondary())
+                                        .group_hover(CLOSE_SPLIT_BUTTON_GROUP, |style| {
+                                            style.text_color(colors::signal_red())
+                                        }),
+                                ),
                         )
                     }),
             )
     }
 }
 
-const HEADER_ACTION_ICON_PX: f32 = 13.0;
 const CLOSE_SPLIT_BUTTON_GROUP: &str = "header-close-split";
-/// Horizontal padding (`px_1p5`) plus border of the header's text buttons.
+/// Horizontal padding plus border of the header's text buttons
+/// (`ButtonSize::Xs` and `ChipSize::Md` share both).
 const HEADER_TEXT_BUTTON_CHROME_PX: f32 = 2.0 * Spacing::XS_PLUS + 2.0;
-
-/// An SVG takes no colour from its parent, so every header action draws its
-/// glyph through this one size and colour.
-fn header_action_icon(path: &'static str) -> Svg {
-    svg()
-        .path(path)
-        .size(px(HEADER_ACTION_ICON_PX))
-        .flex_shrink_0()
-        .text_color(colors::text_secondary())
-}
 
 /// Width the `Edit` and `Shared N` text buttons take in the action cluster.
 fn header_text_button_width(label: &str) -> f32 {
-    estimate_header_text_width(label, FontSize::XS) + HEADER_TEXT_BUTTON_CHROME_PX
+    estimate_header_text_width(label, FontSize::SM) + HEADER_TEXT_BUTTON_CHROME_PX
 }
 
-/// Small icon button style for header actions
-fn small_icon_button_style(compact: bool) -> Div {
+fn header_action_size(compact: bool) -> ButtonSize {
+    if compact {
+        ButtonSize::Sm
+    } else {
+        ButtonSize::Md
+    }
+}
+
+/// A header action: a ghost icon button at the header's action size, its
+/// glyph in the header's quieter secondary colour.
+fn header_icon_button(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    label: &'static str,
+    compact: bool,
+) -> Button {
+    Button::icon_only(id, icon, label)
+        .variant(ButtonVariant::Ghost)
+        .size(header_action_size(compact))
+        .text_color(colors::text_secondary())
+}
+
+/// The close-split button's frame. It stays hand-built because its red
+/// border and glyph on hover warn of a destructive action, which no shared
+/// button variant draws; its size and radius follow [`header_icon_button`].
+fn close_split_button_style(compact: bool) -> Div {
     div()
-        .w(px(if compact { 24.0 } else { 28.0 }))
-        .h(px(if compact { 24.0 } else { 28.0 }))
+        .size(px(header_action_size(compact).height()))
         .flex()
+        .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(Radii::md())
-        .bg(gpui::transparent_black())
+        .rounded(Radii::sm())
         .border_1()
         .border_color(gpui::transparent_black())
-        .text_color(colors::text_secondary())
         .cursor_pointer()
 }
 

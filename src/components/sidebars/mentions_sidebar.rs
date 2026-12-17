@@ -1,7 +1,7 @@
 //! Activity Mentions content renderer.
 
 use crate::backend::{self, ChatMessage};
-use crate::components::ui::{ButtonExt, PressToClick};
+use crate::components::ui::{ButtonExt, EmptyState, PressToClick};
 use crate::theme::colors;
 use crate::theme::tokens::{Radii, RadiiPixels};
 use crate::utils::{format_sidebar_timestamp, parse_optional_hex_or};
@@ -111,26 +111,9 @@ fn render_mentions_toolbar<T: 'static, F: Fn(&mut Context<T>) + 'static>(
 }
 
 fn render_mentions_empty_state() -> impl IntoElement {
-    div()
+    EmptyState::new("No mentions yet")
+        .icon("icons/at-sign.svg")
         .flex_1()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(div().text_3xl().text_color(colors::text_muted()).child("@"))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(colors::text_muted())
-                        .child("No mentions yet"),
-                ),
-        )
 }
 
 fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) -> impl IntoElement {

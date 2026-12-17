@@ -5,7 +5,7 @@
 //! grammar and one newest-first timeline.
 
 use crate::backend::{self, ChatMessage, TwitchEvent, WhisperThread};
-use crate::components::ui::ButtonExt;
+use crate::components::ui::{ButtonExt, EmptyState};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::{format_sidebar_timestamp, parse_optional_hex_or};
@@ -353,40 +353,11 @@ pub fn render_combined_activity_content<
         })
 }
 
-const EMPTY_FEED_ICON_PX: f32 = 28.0;
-
 fn render_empty_feed() -> impl IntoElement {
-    div()
+    EmptyState::new("No activity yet")
+        .icon("icons/inbox.svg")
+        .subtitle("Mentions, whispers, and channel events appear here")
         .flex_1()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(
-                    svg()
-                        .path("icons/inbox.svg")
-                        .size(px(EMPTY_FEED_ICON_PX))
-                        .text_color(colors::text_muted()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(colors::text_muted())
-                        .child("No activity yet"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(colors::text_muted())
-                        .child("Mentions, whispers, and channel events appear here"),
-                ),
-        )
 }
 
 fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: bool) -> AnyElement {

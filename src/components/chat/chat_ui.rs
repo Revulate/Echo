@@ -5,6 +5,7 @@
 //! event handlers.
 
 use crate::backend::StreamInfo;
+use crate::components::ui::{ChipSize, ChipTone, chip};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
@@ -298,11 +299,6 @@ fn render_header_metadata_density(
         })
 }
 
-/// Shared with the MOD chip so both header badges line up.
-pub const HEADER_STATUS_CHIP_HEIGHT_PX: f32 = 16.0;
-const HEADER_STATUS_CHIP_BORDER_PX: f32 = 1.0;
-const HEADER_STATUS_CHIP_PADDING_X_PX: f32 = Spacing::XS_PLUS;
-
 fn header_stream_status_label(is_live: bool) -> &'static str {
     if is_live { "LIVE" } else { "OFFLINE" }
 }
@@ -317,41 +313,12 @@ pub fn render_header_stream_status(
     }
 
     let is_live = stream_info.is_some_and(|info| info.is_live);
-    let label = header_stream_status_label(is_live);
-    let (color, background, border) = if is_live {
-        (
-            colors::signal_red(),
-            colors::signal_red().opacity(0.12),
-            colors::signal_red().opacity(0.28),
-        )
+    let tone = if is_live {
+        ChipTone::Live
     } else {
-        (
-            colors::text_secondary(),
-            colors::bg_elevated(),
-            colors::border_subtle(),
-        )
+        ChipTone::Neutral
     };
-
-    Some(
-        div()
-            .h(px(HEADER_STATUS_CHIP_HEIGHT_PX))
-            .px(px(HEADER_STATUS_CHIP_PADDING_X_PX))
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .rounded(Radii::sm())
-            .bg(background)
-            .border(px(HEADER_STATUS_CHIP_BORDER_PX))
-            .border_color(border)
-            .text_size(px(FontSize::XS))
-            .line_height(px(
-                HEADER_STATUS_CHIP_HEIGHT_PX - 2.0 * HEADER_STATUS_CHIP_BORDER_PX
-            ))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color)
-            .child(label)
-            .into_any_element(),
-    )
+    Some(chip(header_stream_status_label(is_live), tone, ChipSize::Sm).into_any_element())
 }
 
 /// Format uptime from Unix timestamp to "Xh Ym" string

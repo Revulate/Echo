@@ -3,7 +3,7 @@
 //! Shows one browser action and the user code for the Twitch OAuth device flow.
 
 use crate::backend::{self, AuthState};
-use crate::components::ui::ButtonExt;
+use crate::components::ui::{Button, ButtonExt, ButtonVariant};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use gpui::*;
@@ -65,48 +65,13 @@ fn render_device_code_content(uri: &str, code: &str) -> AnyElement {
                 ),
         )
         .child(
-            div()
-                .id("open-link-btn")
-                .px_3()
-                .py_1()
-                .rounded(Radii::sm())
-                .bg(colors::accent())
-                .cursor_pointer()
-                .hover(|s| {
-                    let mut c = colors::accent();
-                    c.a = 0.8;
-                    s.bg(c)
-                })
-                .on_activate(move |_event, _window, _cx| {
+            Button::new("open-link-btn", "Open link")
+                .variant(ButtonVariant::Primary)
+                .on_accessible_activate(move |_event, _window, _cx| {
                     crate::utils::open_url(&uri_for_click);
-                })
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors::text_on_accent_contrast())
-                        .child("Open link"),
-                ),
+                }),
         )
-        .child(
-            div()
-                .id("cancel-login-btn")
-                .mt_1()
-                .px_3()
-                .py_1()
-                .rounded(Radii::sm())
-                .cursor_pointer()
-                .hover(|s| s.bg(colors::bg_void()))
-                .on_activate(|_event, _window, _cx| {
-                    backend::cancel_login();
-                })
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(colors::text_muted())
-                        .child("Cancel"),
-                ),
-        )
+        .child(quiet_button("cancel-login-btn", "Cancel").mt_1())
         .into_any_element()
 }
 
@@ -130,41 +95,13 @@ fn render_error_content(error: &str) -> AnyElement {
                 .flex()
                 .gap_2()
                 .child(
-                    div()
-                        .id("retry-btn")
-                        .px_3()
-                        .py_1()
-                        .rounded(Radii::sm())
-                        .bg(colors::accent())
-                        .cursor_pointer()
-                        .on_activate(|_event, _window, _cx| {
+                    Button::new("retry-btn", "Try Again")
+                        .variant(ButtonVariant::Primary)
+                        .on_accessible_activate(|_event, _window, _cx| {
                             backend::start_login();
-                        })
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors::text_on_accent_contrast())
-                                .child("Try Again"),
-                        ),
+                        }),
                 )
-                .child(
-                    div()
-                        .id("dismiss-error-btn")
-                        .px_3()
-                        .py_1()
-                        .rounded(Radii::sm())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(colors::bg_void()))
-                        .on_activate(|_event, _window, _cx| {
-                            backend::cancel_login();
-                        })
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors::text_muted())
-                                .child("Dismiss"),
-                        ),
-                ),
+                .child(quiet_button("dismiss-error-btn", "Dismiss")),
         )
         .into_any_element()
 }
@@ -188,24 +125,16 @@ fn render_loading_content() -> AnyElement {
                 .rounded(Radii::full())
                 .bg(colors::accent()),
         )
-        .child(
-            div()
-                .id("cancel-connecting-btn")
-                .mt_1()
-                .px_3()
-                .py_1()
-                .rounded(Radii::sm())
-                .cursor_pointer()
-                .hover(|s| s.bg(colors::bg_void()))
-                .on_activate(|_event, _window, _cx| {
-                    backend::cancel_login();
-                })
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(colors::text_muted())
-                        .child("Cancel"),
-                ),
-        )
+        .child(quiet_button("cancel-connecting-btn", "Cancel").mt_1())
         .into_any_element()
+}
+
+/// A muted ghost button that cancels or dismisses the login flow.
+fn quiet_button(id: &'static str, label: &'static str) -> Button {
+    Button::new(id, label)
+        .variant(ButtonVariant::Ghost)
+        .text_color(colors::text_muted())
+        .on_accessible_activate(|_event, _window, _cx| {
+            backend::cancel_login();
+        })
 }

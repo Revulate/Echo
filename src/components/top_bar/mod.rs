@@ -12,10 +12,10 @@ use crate::components::overlays::{
 };
 use crate::components::tabs::{InlineTabDemand, TabBarRenderer};
 use crate::components::ui::menu::{MenuHost, MenuKeyboard, menu_panel};
-use crate::components::ui::{ButtonExt, PressToClick};
-use crate::icons::{
-    IconName, dropdown_header_style, icon, icon_button_style, window_control_button_style,
+use crate::components::ui::{
+    Button, ButtonSize, ButtonVariant, ChipTone, PressToClick, count_pill,
 };
+use crate::icons::{dropdown_header_style, window_control_button_style};
 use crate::managers::render_hooks::get_cached_auth_state;
 use crate::managers::{OverlayManager, SplitLayoutManager};
 use crate::state::AppState;
@@ -42,12 +42,13 @@ const INLINE_RIGHT_CONTROLS_COMPACT_PX: f32 = 212.0;
 /// Compact controls plus the labelled Activity button's extra width.
 const INLINE_RIGHT_CONTROLS_EXPANDED_PX: f32 =
     INLINE_RIGHT_CONTROLS_COMPACT_PX + ACTIVITY_BUTTON_EXPANDED_PX - ACTIVITY_BUTTON_COMPACT_PX;
-/// Height of every titlebar action button, and the width of the square ones.
-const TOP_BAR_BUTTON_PX: f32 = 26.0;
+/// Size of every titlebar action button, and the width of the square ones.
+/// The small control height fits the 28px compact titlebar with a margin.
+const TOP_BAR_BUTTON_SIZE: ButtonSize = ButtonSize::Sm;
+const TOP_BAR_BUTTON_PX: f32 = TOP_BAR_BUTTON_SIZE.height();
 const ACTIVITY_BUTTON_COMPACT_PX: f32 = TOP_BAR_BUTTON_PX;
-/// Fits the icon, the 13px "Activity" label and an 11px "99+" count pill.
+/// Fits the icon, the 12px "Activity" label and an 11px "99+" count pill.
 const ACTIVITY_BUTTON_EXPANDED_PX: f32 = 100.0;
-const ACTIVITY_COUNT_PILL_HEIGHT_PX: f32 = 16.0;
 const UPDATE_BADGE_SIZE_PX: f32 = 14.0;
 const UPDATE_BADGE_ICON_PX: f32 = 10.0;
 const WINDOW_CONTROL_BUTTON_PX: f32 = 40.0;
@@ -856,73 +857,32 @@ impl Render for TopBarView {
                                 }
                             })
                             .child(
-                                icon_button_style()
-                                    .id("btn-activity")
-                                    .role(Role::Button)
-                                    .aria_label("Activity")
-                                    .relative()
-                                    .w(px(if show_activity_label {
-                                        ACTIVITY_BUTTON_EXPANDED_PX
-                                    } else {
-                                        ACTIVITY_BUTTON_COMPACT_PX
-                                    }))
-                                    .h(px(TOP_BAR_BUTTON_PX))
-                                    .rounded(Radii::sm())
-                                    .gap_1()
-                                    .when(activity_open, |button| {
-                                        button.bg(colors::accent().opacity(0.12))
-                                    })
-                                    .hover(|s| s.bg(colors::bg_hover()))
-                                    .on_accessible_activate(move |_, _, cx| {
-                                        activity_app_state.update(cx, |state, cx| {
-                                            state.toggle_activity_panel(cx);
-                                        });
-                                        cx.stop_propagation();
-                                    })
-                                    .child(icon(
-                                        IconName::Inbox,
-                                        px(16.0),
-                                        if activity_open {
-                                            colors::accent_text()
-                                        } else {
-                                            colors::interactive_foreground()
-                                        },
+                                if show_activity_label {
+                                    Button::new("btn-activity", "Activity")
+                                        .icon("icons/inbox.svg")
+                                        .w(px(ACTIVITY_BUTTON_EXPANDED_PX))
+                                } else {
+                                    Button::icon_only("btn-activity", "icons/inbox.svg", "Activity")
+                                }
+                                .variant(ButtonVariant::Ghost)
+                                .size(TOP_BAR_BUTTON_SIZE)
+                                .selected(activity_open)
+                                .relative()
+                                .on_accessible_activate(move |_, _, cx| {
+                                    activity_app_state.update(cx, |state, cx| {
+                                        state.toggle_activity_panel(cx);
+                                    });
+                                    cx.stop_propagation();
+                                })
+                                .when(show_activity_label && activity_count > 0, |button| {
+                                    button.child(count_pill(
+                                        capped_count_label(activity_count),
+                                        ChipTone::Accent,
                                     ))
-                                    .when(show_activity_label, |button| {
-                                        button.child(
-                                            div()
-                                                .text_size(px(FontSize::BASE))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(if activity_open {
-                                                    colors::accent_text()
-                                                } else {
-                                                    colors::interactive_foreground()
-                                                })
-                                                .child("Activity"),
-                                        )
-                                    })
-                                    .when(show_activity_label && activity_count > 0, |button| {
-                                        button.child(
-                                            div()
-                                                .min_w(px(ACTIVITY_COUNT_PILL_HEIGHT_PX))
-                                                .h(px(ACTIVITY_COUNT_PILL_HEIGHT_PX))
-                                                .line_height(px(ACTIVITY_COUNT_PILL_HEIGHT_PX))
-                                                .px_1()
-                                                .rounded(Radii::full())
-                                                .bg(colors::accent().opacity(0.16))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(
-                                                    div()
-                                                        .text_size(px(FontSize::XS))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(colors::accent_text())
-                                                        .child(capped_count_label(activity_count)),
-                                                ),
-                                        )
-                                    })
-                                    .when(has_activity && !show_activity_label, |button| {
+                                })
+                                .when(
+                                    has_activity && !show_activity_label,
+                                    |button| {
                                         button.child(
                                             div()
                                                 .absolute()
@@ -935,7 +895,8 @@ impl Render for TopBarView {
                                                 .border_1()
                                                 .border_color(colors::bg_plate()),
                                         )
-                                    }),
+                                    },
+                                ),
                             ),
                     )
                     .child(
@@ -995,14 +956,10 @@ impl Render for TopBarView {
                                 }
                             })
                             .child(
-                                icon_button_style()
-                                    .id("btn-settings")
-                                    .role(Role::Button)
-                                    .aria_label("Settings")
+                                Button::icon_only("btn-settings", "icons/settings.svg", "Settings")
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(TOP_BAR_BUTTON_SIZE)
                                     .relative()
-                                    .size(px(TOP_BAR_BUTTON_PX))
-                                    .rounded(Radii::sm())
-                                    .hover(|s| s.bg(colors::bg_hover()))
                                     .on_accessible_activate(move |_, _, cx| {
                                         settings_app
                                             .update(cx, |this, cx| {
@@ -1011,11 +968,6 @@ impl Render for TopBarView {
                                             .ok();
                                         cx.stop_propagation();
                                     })
-                                    .child(icon(
-                                        IconName::Settings,
-                                        px(16.0),
-                                        colors::interactive_foreground(),
-                                    ))
                                     .when(update_attention, |button| {
                                         button.child(
                                             div()
@@ -1174,19 +1126,11 @@ fn render_account_switcher(
 ) -> impl IntoElement + use<> {
     let show_warning = cached.show_account_warning;
 
-    div()
-        .id("account-switcher-trigger")
-        .role(Role::Button)
-        .aria_label("Accounts")
+    Button::square("account-switcher-trigger", "Accounts")
+        .variant(ButtonVariant::Ghost)
+        .size(TOP_BAR_BUTTON_SIZE)
+        .selected(is_open)
         .relative()
-        .size(px(TOP_BAR_BUTTON_PX))
-        .rounded(Radii::sm())
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(|s| s.bg(colors::hover_surface()))
-        .when(is_open, |s| s.bg(colors::pressed_surface()))
         .on_accessible_activate(move |_event, _window, cx| {
             app.update(cx, |this, cx| {
                 this.overlay_manager.update(cx, |overlays, _cx| {
@@ -1415,10 +1359,10 @@ mod tests {
 
     #[test]
     fn account_trigger_inset_counts_window_controls_only_when_drawn() {
-        // 2px padding, 2 + 40 + 40 + 44 controls, 2px row gap, 26px Settings,
+        // 2px padding, 2 + 40 + 40 + 44 controls, 2px row gap, 24px Settings,
         // 2px row gap.
-        assert_eq!(account_trigger_right_inset(true), 158.0);
-        // 8px padding, 26px Settings, 2px gap.
-        assert_eq!(account_trigger_right_inset(false), 36.0);
+        assert_eq!(account_trigger_right_inset(true), 156.0);
+        // 8px padding, 24px Settings, 2px gap.
+        assert_eq!(account_trigger_right_inset(false), 34.0);
     }
 }

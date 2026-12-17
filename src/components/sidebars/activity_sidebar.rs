@@ -1,10 +1,10 @@
 //! Shared shell for Echo's single global activity rail.
 
 use crate::components::common::count_label::capped_count_label;
-use crate::components::ui::ButtonExt;
+use crate::components::ui::{ButtonExt, ChipTone, count_pill};
 use crate::state::ActivitySection;
 use crate::theme::colors;
-use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::rc::Rc;
@@ -15,7 +15,6 @@ type SelectSection<T> = Rc<dyn Fn(ActivitySection, &mut Context<T>)>;
 /// count badges, so the badges collapse to a presence dot instead of pushing the
 /// labels out of their tabs.
 const COMPACT_RAIL_WIDTH_PX: f32 = 240.0;
-const TAB_COUNT_PILL_HEIGHT_PX: f32 = 15.0;
 
 /// Render the one cross-channel Activity rail around its combined feed or a
 /// source-specific filter. Source tabs show unread attention independently;
@@ -79,18 +78,10 @@ pub fn render_activity_sidebar<
                                 .child("Activity"),
                         )
                         .when(total_unread > 0, |header| {
-                            header.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_1p5()
-                                    .py(px(1.0))
-                                    .rounded(Radii::full())
-                                    .bg(colors::accent().opacity(0.16))
-                                    .text_size(px(FontSize::XS))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors::accent_text())
-                                    .child(capped_count_label(total_unread)),
-                            )
+                            header.child(count_pill(
+                                capped_count_label(total_unread),
+                                ChipTone::Accent,
+                            ))
                         }),
                 )
                 .child(
@@ -263,33 +254,12 @@ fn render_activity_tab<T: 'static>(
             )
         })
         .when(count > 0 && !compact, |tab| {
-            tab.child(
-                div()
-                    .flex_shrink_0()
-                    .min_w(px(TAB_COUNT_PILL_HEIGHT_PX))
-                    .h(px(TAB_COUNT_PILL_HEIGHT_PX))
-                    .line_height(px(TAB_COUNT_PILL_HEIGHT_PX))
-                    .px(px(Spacing::XS))
-                    .rounded(Radii::full())
-                    .bg(if active {
-                        colors::accent().opacity(0.22)
-                    } else {
-                        colors::bg_elevated()
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_size(px(FontSize::XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if active {
-                                colors::accent_text()
-                            } else {
-                                colors::text_secondary()
-                            })
-                            .child(count_label),
-                    ),
-            )
+            let pill = if active {
+                // Deeper than the active tab's own accent wash.
+                count_pill(count_label, ChipTone::Accent).bg(colors::accent().opacity(0.22))
+            } else {
+                count_pill(count_label, ChipTone::Neutral)
+            };
+            tab.child(pill)
         })
 }

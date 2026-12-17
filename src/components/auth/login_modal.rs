@@ -5,7 +5,7 @@
 use crate::backend;
 use crate::backend::auth::{LoginAttempt, LoginAttemptState};
 use crate::components::overlays::traits::OverlayPointerIsolation;
-use crate::components::ui::ButtonExt;
+use crate::components::ui::{Button, ButtonExt, ButtonSize, ButtonVariant};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils;
@@ -262,48 +262,30 @@ fn render_device_code_state<T: 'static>(
                         ),
                 )
                 .child(
-                    div()
-                        .id("copy-code-btn")
-                        .px_4()
-                        .py_2()
-                        .rounded(Radii::md())
-                        .bg(if copied_feedback {
-                            colors::success()
+                    Button::new(
+                        "copy-code-btn",
+                        if copied_feedback {
+                            "Copied!"
                         } else {
-                            colors::accent()
-                        })
-                        .cursor_pointer()
-                        .hover(|s| {
-                            let mut c = if copied_feedback {
-                                colors::success()
-                            } else {
-                                colors::accent()
-                            };
-                            c.a = 0.8;
-                            s.bg(c)
-                        })
-                        .on_activate(cx.listener(move |_this, _event, _window, cx| {
+                            "Copy Code"
+                        },
+                    )
+                    .variant(ButtonVariant::Primary)
+                    .size(ButtonSize::Lg)
+                    .icon(if copied_feedback {
+                        "icons/check.svg"
+                    } else {
+                        "icons/copy.svg"
+                    })
+                    .on_accessible_activate(cx.listener(
+                        move |_this, _event, _window, cx| {
                             utils::copy_text(&user_code_for_copy);
                             entity_for_copy.update(cx, |state, _| {
                                 state.copied_feedback = true;
                             });
                             cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colors::text_on(if copied_feedback {
-                                    colors::success()
-                                } else {
-                                    colors::accent()
-                                }))
-                                .child(if copied_feedback {
-                                    "Copied!"
-                                } else {
-                                    "Copy Code"
-                                }),
-                        ),
+                        },
+                    )),
                 ),
         )
         .child(
@@ -357,31 +339,15 @@ fn render_error_state<T: 'static>(
                 .flex()
                 .gap_3()
                 .child(
-                    div()
-                        .id("retry-btn")
-                        .px_4()
-                        .py_2()
-                        .rounded(Radii::md())
-                        .bg(colors::accent())
-                        .cursor_pointer()
-                        .hover(|s| {
-                            let mut c = colors::accent();
-                            c.a = 0.8;
-                            s.bg(c)
-                        })
-                        .on_activate(cx.listener(move |_this, _event, _window, cx| {
+                    Button::new("retry-btn", "Try Again")
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Lg)
+                        .on_accessible_activate(cx.listener(move |_this, _event, _window, cx| {
                             entity_for_retry.update(cx, |state, _| {
                                 state.open();
                             });
                             cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colors::text_on_accent_contrast())
-                                .child("Try Again"),
-                        ),
+                        })),
                 )
                 .child(render_cancel_button(entity, cx)),
         )
@@ -429,32 +395,16 @@ fn render_success_state<T: 'static>(
                 .child(format!("Logged in as {}", display_name)),
         )
         .child(
-            div()
-                .id("close-btn")
+            Button::new("close-btn", "Done")
+                .variant(ButtonVariant::Primary)
+                .size(ButtonSize::Lg)
                 .mt_2()
-                .px_6()
-                .py_2()
-                .rounded(Radii::md())
-                .bg(colors::accent())
-                .cursor_pointer()
-                .hover(|s| {
-                    let mut c = colors::accent();
-                    c.a = 0.8;
-                    s.bg(c)
-                })
-                .on_activate(cx.listener(move |_this, _event, _window, cx| {
+                .on_accessible_activate(cx.listener(move |_this, _event, _window, cx| {
                     entity.update(cx, |state, _| {
                         state.close();
                     });
                     cx.notify();
-                }))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors::text_on_accent_contrast())
-                        .child("Done"),
-                ),
+                })),
         )
 }
 
@@ -462,29 +412,14 @@ fn render_cancel_button<T: 'static>(
     entity: Entity<LoginModalState>,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
-    div()
-        .id("cancel-btn")
-        .px_4()
-        .py_2()
-        .rounded(Radii::md())
-        .bg(colors::bg_elevated())
-        .border_1()
-        .border_color(colors::border())
-        .cursor_pointer()
-        .hover(|s| s.bg(colors::bg_void()))
-        .on_activate(cx.listener(move |_this, _event, _window, cx| {
+    Button::new("cancel-btn", "Cancel")
+        .size(ButtonSize::Lg)
+        .on_accessible_activate(cx.listener(move |_this, _event, _window, cx| {
             entity.update(cx, |state, _| {
                 state.close();
             });
             cx.notify();
         }))
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(colors::text_secondary())
-                .child("Cancel"),
-        )
 }
 
 fn render_spinner() -> impl IntoElement {

@@ -17,7 +17,7 @@ use crate::cache::loader as image_cache;
 use crate::components::overlays::global_tooltip::{
     clear_global_tooltip_if_source_in_window, show_text_tooltip,
 };
-use crate::components::ui::{ButtonExt, PressToClick};
+use crate::components::ui::{ButtonExt, EmptyState, PressToClick};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes};
 use gpui::prelude::FluentBuilder;
@@ -161,30 +161,17 @@ pub(super) fn render_grid<S: PickerShell>(this: &mut S, cx: &mut Context<S>) -> 
     }
 
     if this.grid().virtual_rows.is_empty() {
-        let message = div().text_sm().text_color(colors::text_muted());
-        let content = if host.style.empty_state_icon {
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(
-                    svg()
-                        .path("icons/smile.svg")
-                        .size(px(FontSize::XXL))
-                        .text_color(colors::text_muted()),
-                )
-                .child(message.text_center().child(empty_message(this)))
-                .into_any_element()
-        } else {
-            message.child(empty_message(this)).into_any_element()
-        };
+        let message = empty_message(this);
         return grid_container(this)
             .flex_1()
             .flex()
             .items_center()
             .justify_center()
-            .child(content)
+            .child(
+                EmptyState::new(message).when(host.style.empty_state_icon, |state| {
+                    state.icon("icons/smile.svg")
+                }),
+            )
             .into_any_element();
     }
 

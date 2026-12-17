@@ -11,7 +11,7 @@ use crate::backend::cosmetics_core::{ResolvedUserCosmetics, SevenTvBadge};
 use crate::backend::twitch_api::UserCardFetchStatus;
 use crate::components::overlays::text_tooltip_on_hover;
 use crate::components::overlays::traits::OverlayPointerIsolation;
-use crate::components::ui::ButtonExt;
+use crate::components::ui::{Button, ButtonExt, ButtonVariant, ChipSize, ChipTone, chip};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes};
 use crate::utils::{copy_text, parse_hex_color_opt, truncate_text};
@@ -658,19 +658,7 @@ impl UserCard {
                                     .child(display_name.clone()),
                             )
                             .when(is_live, |row| {
-                                row.child(
-                                    div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(Radii::sm())
-                                        .border_1()
-                                        .border_color(colors::error().opacity(0.45))
-                                        .bg(colors::error().opacity(0.14))
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(colors::error())
-                                        .child("LIVE"),
-                                )
+                                row.child(chip("LIVE", ChipTone::Live, ChipSize::Sm))
                             })
                             .children(
                                 badges
@@ -759,23 +747,18 @@ impl UserCard {
                                                 .enumerate()
                                                 .filter(|(_, line)| !line.is_empty())
                                                 .map(|(index, line)| {
-                                                    div()
-                                                        .id(SharedString::from(format!(
-                                                            "user-card-meta-{index}"
-                                                        )))
-                                                        .px_1p5()
-                                                        .py(px(1.0))
-                                                        .rounded(Radii::sm())
-                                                        .bg(colors::bg_surface())
-                                                        .border_1()
-                                                        .border_color(colors::border_subtle())
-                                                        .text_xs()
-                                                        .text_color(colors::text_secondary())
-                                                        .child(line.clone())
-                                                        .on_hover(text_tooltip_on_hover(
-                                                            format!("user-card-meta-{index}"),
-                                                            line.clone(),
-                                                        ))
+                                                    chip(
+                                                        line.clone(),
+                                                        ChipTone::Neutral,
+                                                        ChipSize::Md,
+                                                    )
+                                                    .id(SharedString::from(format!(
+                                                        "user-card-meta-{index}"
+                                                    )))
+                                                    .on_hover(text_tooltip_on_hover(
+                                                        format!("user-card-meta-{index}"),
+                                                        line.clone(),
+                                                    ))
                                                 }),
                                         ),
                                 )
@@ -967,18 +950,10 @@ impl UserCard {
     fn render_mention_button(&self, username: &str, cx: &mut Context<Self>) -> AnyElement {
         let username = username.to_string();
         let channel = self.state.channel.clone().unwrap_or_default();
-        let accent = colors::accent();
 
-        div()
-            .id("user-card-mention")
-            .role(Role::Button)
-            .aria_label("Mention")
-            .px_2p5()
-            .py_1()
-            .rounded(Radii::sm())
-            .bg(accent)
-            .cursor_pointer()
-            .hover(move |s| s.bg(accent.opacity(0.88)))
+        Button::new("user-card-mention", "Mention")
+            .variant(ButtonVariant::Primary)
+            .icon("icons/at-sign.svg")
             .on_accessible_activate(cx.listener(move |this, _, _window, cx| {
                 backend::push_ui_action(backend::UiAction::InsertMention {
                     username: username.clone(),
@@ -988,16 +963,6 @@ impl UserCard {
                 this.update_state(UserCardState::default());
                 cx.notify();
             }))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors::text_on_accent_contrast())
-                    .child("@ Mention"),
-            )
             .into_any_element()
     }
 
@@ -1007,7 +972,7 @@ impl UserCard {
 
         self.render_secondary_action_button(
             "Whisper",
-            colors::text_primary(),
+            None,
             cx.listener(move |this, _, _window, cx| {
                 backend::push_ui_action(backend::UiAction::ComposeWhisper {
                     username: username.clone(),
@@ -1033,7 +998,7 @@ impl UserCard {
 
         self.render_secondary_action_button(
             label,
-            color,
+            Some(color),
             cx.listener(move |this, _, window, cx| {
                 let session = backend::blocked_users::capture_active_session();
                 let hosted_in_window = this.hosted_in_window;
@@ -1088,7 +1053,7 @@ impl UserCard {
 
         self.render_secondary_action_button(
             "Profile",
-            colors::text_primary(),
+            None,
             cx.listener({
                 let url = url.clone();
                 move |this, _, _window, cx| {
@@ -1105,7 +1070,7 @@ impl UserCard {
 
         self.render_secondary_action_button(
             "Chat",
-            colors::text_primary(),
+            None,
             cx.listener({
                 let url = url.clone();
                 move |this, _, _window, cx| {
@@ -1120,7 +1085,7 @@ impl UserCard {
     fn render_seven_tv_button(&self, url: String, cx: &mut Context<Self>) -> AnyElement {
         self.render_secondary_action_button(
             "7TV",
-            colors::text_primary(),
+            None,
             cx.listener(move |this, _, _window, cx| {
                 queue_confirm_open_link(url.clone());
                 this.update_state(UserCardState::default());
@@ -1129,39 +1094,19 @@ impl UserCard {
         )
     }
 
+    /// `text_color` tints a state-changing action (Block, Unblock).
     fn render_secondary_action_button<F>(
         &self,
         label: &'static str,
-        text_color: Hsla,
+        text_color: Option<Hsla>,
         on_click: F,
     ) -> AnyElement
     where
         F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     {
-        div()
-            .id(label)
-            .role(Role::Button)
-            .aria_label(label)
-            .px_2()
-            .py_0p5()
-            .rounded(Radii::sm())
-            .border_1()
-            .border_color(colors::border())
-            .bg(colors::bg_surface())
-            .cursor_pointer()
-            .hover(|s| s.bg(colors::bg_hover()))
+        Button::new(label, label)
+            .when_some(text_color, |button, color| button.text_color(color))
             .on_accessible_activate(on_click)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_1p5()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(text_color)
-                    .child(label),
-            )
             .into_any_element()
     }
 }

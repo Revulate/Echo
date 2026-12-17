@@ -2,7 +2,7 @@
 
 use crate::backend::bridge::{CommandAuthBlock, WhisperComposeBlock};
 use crate::backend::{self, WhisperThread};
-use crate::components::ui::{ButtonExt, PressToClick};
+use crate::components::ui::{ButtonExt, EmptyState, PressToClick};
 use crate::theme::colors;
 use crate::theme::tokens::{Radii, RadiiPixels};
 use crate::utils::format_sidebar_timestamp;
@@ -180,36 +180,12 @@ fn render_whispers_empty_state(
     compose_block_reason: Option<&WhisperComposeBlock>,
 ) -> impl IntoElement + use<> {
     let (icon, message) = if let Some(reason) = compose_block_reason {
-        ("🔒", compact_whisper_compose_reason(reason))
+        ("icons/lock.svg", compact_whisper_compose_reason(reason))
     } else {
-        ("💬", "No whispers yet")
+        ("icons/message-square.svg", "No whispers yet")
     };
 
-    div()
-        .flex_1()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_3xl()
-                        .text_color(colors::text_muted())
-                        .child(SharedString::from(icon)),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(colors::text_muted())
-                        .child(message),
-                ),
-        )
+    EmptyState::new(message).icon(icon).flex_1()
 }
 
 fn render_whispers_list(

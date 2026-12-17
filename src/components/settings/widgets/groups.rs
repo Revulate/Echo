@@ -2,6 +2,7 @@
 
 use super::SettingsMetrics;
 use super::focus::control_slug;
+use crate::components::ui::EmptyState;
 use crate::theme::colors;
 use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
@@ -115,22 +116,13 @@ fn settings_group_surface<C: IntoElement>(
         .child(content)
 }
 
-/// Shared empty-state treatment for list sections: boxed + centered.
+/// The shared [`EmptyState`] for list sections, boxed at the settings label size.
 pub fn empty_state(message: impl Into<SharedString>) -> impl IntoElement {
-    div()
-        .w_full()
+    EmptyState::new(message)
         .p_2()
         .bg(colors::bg_surface())
         .rounded(Radii::sm())
         .border_1()
         .border_color(colors::border())
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .text_size(px(SettingsMetrics::LABEL_TEXT))
-                .text_color(colors::text_muted())
-                .child(message.into()),
-        )
+        .text_size(px(SettingsMetrics::LABEL_TEXT))
 }

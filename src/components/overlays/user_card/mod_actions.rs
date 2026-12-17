@@ -4,10 +4,10 @@
 use super::{PendingBanConfirmation, UserCard};
 use crate::backend;
 use crate::components::overlays::{ConfirmationModal, ConfirmationState};
-use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{
     Escape, Input, InputEvent, InputState, apply_standard_input_chrome,
 };
+use crate::components::ui::{Button, ButtonSize, ButtonVariant};
 use crate::theme::colors;
 use crate::theme::tokens::{Radii, RadiiPixels};
 use gpui::prelude::FluentBuilder;
@@ -212,30 +212,23 @@ impl UserCard {
 
 fn render_warn_button(target: &str, prompt_open: bool, cx: &mut Context<UserCard>) -> AnyElement {
     let color = colors::warning();
-    div()
-        .id(SharedString::from(format!("user-card-mod-Warn-{target}")))
-        .px_1p5()
-        .py_0p5()
-        .min_w(px(26.0))
-        .rounded(Radii::sm())
-        .border_1()
-        .border_color(color.opacity(0.4))
-        .when(prompt_open, |el| el.bg(color.opacity(0.12)))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(move |s| s.bg(color.opacity(0.12)))
-        .on_activate(cx.listener(move |this, _, window, cx| {
-            if this.warn_prompt_open {
-                this.warn_prompt_open = false;
-                cx.notify();
-            } else {
-                this.open_warn_prompt(window, cx);
-            }
-        }))
-        .child(div().text_xs().text_color(color).child("Warn"))
-        .into_any_element()
+    Button::new(
+        SharedString::from(format!("user-card-mod-Warn-{target}")),
+        "Warn",
+    )
+    .size(ButtonSize::Sm)
+    .border_color(color.opacity(0.4))
+    .text_color(color)
+    .when(prompt_open, |button| button.bg(color.opacity(0.12)))
+    .on_accessible_activate(cx.listener(move |this, _, window, cx| {
+        if this.warn_prompt_open {
+            this.warn_prompt_open = false;
+            cx.notify();
+        } else {
+            this.open_warn_prompt(window, cx);
+        }
+    }))
+    .into_any_element()
 }
 
 fn render_warn_prompt(input: Entity<InputState>, cx: &mut Context<UserCard>) -> AnyElement {
@@ -287,25 +280,14 @@ fn render_warn_prompt(input: Entity<InputState>, cx: &mut Context<UserCard>) -> 
             ),
         )
         .child(
-            div()
-                .id("user-card-warn-send")
-                .px_2()
-                .py_0p5()
-                .rounded(Radii::sm())
-                .border_1()
-                .border_color(color.opacity(if has_reason { 0.6 } else { 0.2 }))
-                .text_xs()
-                .text_color(if has_reason {
-                    color
-                } else {
-                    colors::text_muted()
-                })
-                .when(has_reason, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(color.opacity(0.12)))
-                })
-                .on_activate(cx.listener(|this, _, _window, cx| this.submit_warn(cx)))
-                .child("Send warning"),
+            Button::new("user-card-warn-send", "Send warning")
+                .size(ButtonSize::Sm)
+                .border_color(color.opacity(0.6))
+                .text_color(color)
+                .on_accessible_activate_if(
+                    has_reason,
+                    cx.listener(|this, _, _window, cx| this.submit_warn(cx)),
+                ),
         )
         .into_any_element()
 }
@@ -330,14 +312,6 @@ impl CardModAction {
             Self::Timeout { label, .. } => label,
         }
     }
-
-    fn color(self) -> Hsla {
-        match self {
-            Self::Ban => colors::error(),
-            Self::Unban => colors::success(),
-            Self::Timeout { .. } => colors::text_secondary(),
-        }
-    }
 }
 
 /// Compact bordered mod button. Sends the command and keeps
@@ -349,31 +323,22 @@ fn render_compact_mod_button(
     cx: &mut Context<UserCard>,
 ) -> AnyElement {
     let label = action.label();
-    let color = action.color();
-    let is_ban = matches!(action, CardModAction::Ban);
-    let is_timeout = matches!(action, CardModAction::Timeout { .. });
-    div()
-        .id(SharedString::from(format!(
-            "user-card-mod-{label}-{target}"
-        )))
-        .px_2()
-        .py_0p5()
-        .min_w(px(28.0))
-        .rounded(Radii::sm())
-        .when(is_ban, |btn| {
-            btn.bg(color).hover(move |s| s.bg(color.opacity(0.86)))
-        })
-        .when(!is_ban && !is_timeout, |btn| {
-            btn.border_1()
-                .border_color(color.opacity(0.45))
-                .hover(move |s| s.bg(color.opacity(0.14)))
-        })
-        .when(is_timeout, |btn| btn.hover(|s| s.bg(colors::bg_hover())))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_activate(cx.listener(move |this, _, window, cx| {
+    let button = Button::new(
+        SharedString::from(format!("user-card-mod-{label}-{target}")),
+        label,
+    )
+    .size(ButtonSize::Sm);
+    let button = match action {
+        CardModAction::Ban => button.variant(ButtonVariant::Danger),
+        CardModAction::Unban => button
+            .border_color(colors::success().opacity(0.45))
+            .text_color(colors::success()),
+        CardModAction::Timeout { .. } => button
+            .variant(ButtonVariant::Ghost)
+            .text_color(colors::text_secondary()),
+    };
+    button
+        .on_accessible_activate(cx.listener(move |this, _, window, cx| {
             let command = match action {
                 CardModAction::Ban => {
                     this.open_ban_confirmation(&channel, &target, window, cx);
@@ -389,16 +354,5 @@ fn render_compact_mod_button(
             }
             cx.notify();
         }))
-        .child(
-            div()
-                .text_xs()
-                .when(is_ban, |t| t.font_weight(FontWeight::SEMIBOLD))
-                .text_color(if is_ban {
-                    colors::text_on_aa(color)
-                } else {
-                    color
-                })
-                .child(label),
-        )
         .into_any_element()
 }

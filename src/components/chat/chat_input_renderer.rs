@@ -18,10 +18,10 @@ use crate::components::overlays::{
     AutocompleteHelper, CompletionContext, ComposerSelectionSnapshot, ContextMenuState,
     InlineTabCompletionCandidate, InlineTabCompletionEdit, InlineTabCompletionSession,
 };
-use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{
     CHAT_INPUT_CONTEXT, TabComplete, platform_caret_blink_interval,
 };
+use crate::components::ui::{Button, ButtonExt, ButtonSize, ButtonVariant};
 use crate::config;
 use crate::managers::{InputManager, OverlayManager};
 use crate::state::{ReplyState, SplitId};
@@ -106,7 +106,21 @@ const DRAFT_PREVIEW_GAP_PX: f32 = Spacing::XS;
 const DRAFT_PREVIEW_OVERFLOW_LABEL_WIDTH_PX: f32 = 24.0;
 const COMPOSER_PRIMARY_TEXT_PX: f32 = FontSize::BASE;
 const COMPOSER_SECONDARY_TEXT_PX: f32 = FontSize::XS;
-const COMPOSER_ACTION_TEXT_PX: f32 = FontSize::SM;
+/// The Send and Log in buttons; the one-line composer is 32px tall.
+const COMPOSER_ACTION_BUTTON_SIZE: ButtonSize = ButtonSize::Sm;
+/// Width the composer reserves for the Send or Log in button.
+const COMPOSER_ACTION_SLOT_PX: f32 = 64.0;
+
+/// The fixed-width cell the composer centres its Send or Log in button in.
+fn composer_action_slot() -> Div {
+    div()
+        .flex_shrink_0()
+        .w(px(COMPOSER_ACTION_SLOT_PX))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+}
 const COMPOSER_LINE_HEIGHT_PX: f32 = 18.0;
 const COMPOSER_MAX_VISIBLE_LINES: usize = 4;
 const MAX_COMPOSER_PASTE_CHARS: usize = config::TWITCH_MESSAGE_CHAR_LIMIT * 10;
@@ -2255,8 +2269,11 @@ impl ChatInputRenderer {
         };
 
         let inline_counter_width = if show_inline_char_counter { 46.0 } else { 0.0 };
-        let actions_reserved_width =
-            (if show_send_button { 108.0 } else { 44.0 }) + inline_counter_width;
+        let actions_reserved_width = (if show_send_button {
+            44.0 + COMPOSER_ACTION_SLOT_PX
+        } else {
+            44.0
+        }) + inline_counter_width;
         let preview_width = Self::draft_preview_width(draft_preview.as_ref());
         let composer_available_width = pane_width
             - COMPOSER_FIELD_PADDING_X
@@ -2925,35 +2942,22 @@ impl ChatInputRenderer {
                     )
                     .when(show_send_button, |s| {
                         s.child(
-                            div()
-                                .id("send-button")
-                                .role(Role::Button)
-                                .aria_label("Send message")
-                                .w(px(64.0))
-                                .h_full()
-                                .px(px(Spacing::XS_PLUS))
-                                .bg(colors::accent_transparent(0.16))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(colors::accent_transparent(0.22)))
-                                .on_accessible_activate({
-                                    let app = app_for_send.clone();
-                                    let channel = channel_for_input.clone();
-                                    move |_event, _window, cx| {
-                                        app.update(cx, |app_instance, cx| {
-                                            app_instance.send_message_for_split(split_id, &channel, cx);
-                                        });
-                                    }
-                                })
-                                .child(
-                                    div()
-                                        .text_size(px(COMPOSER_ACTION_TEXT_PX))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(colors::accent_hover())
-                                        .child("Send"),
-                                ),
+                            composer_action_slot().child(
+                                Button::new("send-button", "Send")
+                                    .variant(ButtonVariant::Primary)
+                                    .size(COMPOSER_ACTION_BUTTON_SIZE)
+                                    .aria_label("Send message")
+                                    .on_accessible_activate({
+                                        let app = app_for_send.clone();
+                                        let channel = channel_for_input.clone();
+                                        move |_event, _window, cx| {
+                                            app.update(cx, |app_instance, cx| {
+                                                app_instance
+                                                    .send_message_for_split(split_id, &channel, cx);
+                                            });
+                                        }
+                                    }),
+                            ),
                         )
                     })
             });
@@ -3066,29 +3070,15 @@ impl ChatInputRenderer {
                     )),
             )
             .child(
-                div()
-                    .id("chat-input-log-in")
-                    .role(Role::Button)
-                    .aria_label("Log in to Twitch")
-                    .flex_shrink_0()
-                    .w(px(64.0))
-                    .h_full()
-                    .bg(colors::accent_transparent(0.16))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .hover(|s| s.bg(colors::accent_transparent(0.22)))
-                    .on_accessible_activate(|_, _, _| {
-                        backend::ui_actions::push_pending_open_login();
-                    })
-                    .child(
-                        div()
-                            .text_size(px(COMPOSER_ACTION_TEXT_PX))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors::accent_hover())
-                            .child("Log in"),
-                    ),
+                composer_action_slot().child(
+                    Button::new("chat-input-log-in", "Log in")
+                        .variant(ButtonVariant::Primary)
+                        .size(COMPOSER_ACTION_BUTTON_SIZE)
+                        .aria_label("Log in to Twitch")
+                        .on_accessible_activate(|_, _, _| {
+                            backend::ui_actions::push_pending_open_login();
+                        }),
+                ),
             )
             .into_any_element();
         RenderedComposer {

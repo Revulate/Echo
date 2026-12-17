@@ -5,8 +5,8 @@ use crate::backend::bridge::followed_live::{self, FollowedLiveStatus, FollowedLi
 use crate::components::chat::chat_pane::render_collapsed_header_capsule;
 use crate::components::chat::chat_ui::format_viewer_count;
 use crate::components::overlays::{clear_global_tooltip_if_source_in_window, show_text_tooltip};
-use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Enter, Input, InputEvent, InputState};
+use crate::components::ui::{Button, ButtonExt, ButtonSize, ButtonVariant};
 use crate::managers::input_manager::{ChannelSuggestion, ChooserLiveRows, PlaceholderInput};
 use crate::state::{SplitId, SplitNode};
 use crate::theme::colors;
@@ -655,18 +655,12 @@ pub fn render_placeholder_pane(
                                 .justify_between()
                                 .gap_2()
                                 .child(
-                                    div()
-                                        .id(("placeholder-watching", split_id.as_u64() as usize))
-                                        .role(Role::Button)
-                                        .aria_label("Watching")
+                                    Button::new(
+                                        ("placeholder-watching", split_id.as_u64() as usize),
+                                        "Watching",
+                                    )
+                                        .size(ButtonSize::Lg)
                                         .aria_description(WATCHING_BUTTON_TOOLTIP)
-                                        .px_3()
-                                        .py_1p5()
-                                        .border_1()
-                                        .border_color(colors::border())
-                                        .rounded(Radii::md())
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(colors::hover_surface()))
                                         .on_hover(move |hovered, window, _cx| {
                                             if *hovered {
                                                 show_text_tooltip(
@@ -691,43 +685,21 @@ pub fn render_placeholder_pane(
                                                     .to_string(),
                                                 cx,
                                             );
-                                        }))
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(colors::text_primary())
-                                                .child("Watching"),
-                                        ),
+                                        })),
                                 )
                                 .child(
-                                    div()
-                                        .id(("placeholder-join", split_id.as_u64() as usize))
-                                        .role(Role::Button)
-                                        .aria_label("Set channel")
-                                        .px_3()
-                                        .py_1p5()
-                                        .bg(colors::accent())
-                                        .rounded(Radii::md())
-                                        // `disabled_button` sets its own hover; a second one panics.
-                                        .when(can_submit, |button| {
-                                            button
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(colors::accent_hover()))
-                                        })
-                                        .on_accessible_activate_if(
-                                            can_submit,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.submit_channel_chooser(split_id, cx)
-                                            }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(colors::text_on_accent_contrast())
-                                                .child("Set channel"),
-                                        ),
+                                    Button::new(
+                                        ("placeholder-join", split_id.as_u64() as usize),
+                                        "Set channel",
+                                    )
+                                    .variant(ButtonVariant::Primary)
+                                    .size(ButtonSize::Lg)
+                                    .on_accessible_activate_if(
+                                        can_submit,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.submit_channel_chooser(split_id, cx)
+                                        }),
+                                    ),
                                 ),
                         ),
                 ),
