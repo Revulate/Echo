@@ -2,6 +2,7 @@
 //! overlay that renders the open menu beside its split.
 
 use super::*;
+use crate::components::ui::menu::{MenuRow, menu_content_height, menu_divider, menu_rows};
 
 /// Width band the split action menu may ask for before the viewport clamps it.
 ///
@@ -9,7 +10,6 @@ use super::*;
 /// pathological label or rebound hotkey from producing a full-width panel.
 const SPLIT_MENU_MIN_WIDTH_PX: f32 = 160.0;
 const SPLIT_MENU_MAX_WIDTH_PX: f32 = 320.0;
-const SPLIT_MENU_MAX_HEIGHT_PX: f32 = 420.0;
 /// Label column below which the shortcut column is dropped instead of elided.
 const SPLIT_MENU_MIN_LABEL_PX: f32 = 72.0;
 /// The panel draws a 1px border on each side, inside its requested width.
@@ -37,6 +37,42 @@ enum SplitMenuAction {
     OpenCustomPlayer,
     OpenStreamlink,
     CloseSplit,
+}
+
+impl SplitMenuAction {
+    /// The divider-separated section the row belongs to. Rows are pushed in
+    /// section order, and a divider goes wherever the section changes.
+    fn section(self) -> u8 {
+        match self {
+            Self::ToggleHeader | Self::AddSplit | Self::ChangeChannel => 0,
+            Self::LiveFollowedChannels | Self::OpenFollowedChannelsWindow | Self::ResetWatching => {
+                1
+            }
+            Self::OpenChatters | Self::OpenChannelPopup | Self::CycleDeletedMode => 2,
+            Self::ModLog
+            | Self::OpenUnbanRequests
+            | Self::EditStreamInfo
+            | Self::RewardsQueue
+            | Self::CreatePrediction
+            | Self::CrossBanUser => 3,
+            Self::OpenCustomPlayer | Self::OpenStreamlink => 4,
+            Self::CloseSplit => 5,
+        }
+    }
+}
+
+/// For each row, whether a divider goes above it: wherever the section
+/// changes. Empty sections leave no divider, and none leads or trails.
+fn section_dividers(sections: impl IntoIterator<Item = u8>) -> Vec<bool> {
+    let mut previous = None;
+    sections
+        .into_iter()
+        .map(|section| {
+            previous
+                .replace(section)
+                .is_some_and(|last| last != section)
+        })
+        .collect()
 }
 
 /// Short name of a deleted-message mode in the split menu.
@@ -214,7 +250,19 @@ impl EchoApp {
             .active_tab()
             .layout
             .deleted_mode_at_path(path_key.as_slice());
-        let is_whispers = backend::whispers::is_whispers_channel(&channel);
+        // A placeholder split has no channel for the channel rows to act on.
+        // Its layout leaf holds the placeholder id even when the header passed
+        // a display label instead.
+        let is_placeholder_split = self
+            .app_state
+            .read(cx)
+            .active_tab()
+            .layout
+            .channel_ref_at_path(path_key.as_slice())
+            .is_some_and(crate::state::is_placeholder)
+            || crate::state::is_placeholder(&channel);
+        let channel_rows =
+            !backend::whispers::is_whispers_channel(&channel) && !is_placeholder_split;
         let mut rows: Vec<SplitMenuRow> = vec![
             SplitMenuRow {
                 action: SplitMenuAction::ToggleHeader,
@@ -253,7 +301,7 @@ impl EchoApp {
                 shortcut: None,
             });
         }
-        if !is_whispers {
+        if channel_rows {
             rows.extend([
                 SplitMenuRow {
                     action: SplitMenuAction::OpenChatters,
@@ -263,36 +311,6 @@ impl EchoApp {
                 SplitMenuRow {
                     action: SplitMenuAction::OpenChannelPopup,
                     label: "Open channel popup".into(),
-                    shortcut: None,
-                },
-                SplitMenuRow {
-                    action: SplitMenuAction::ModLog,
-                    label: "Mod Log".into(),
-                    shortcut: None,
-                },
-                SplitMenuRow {
-                    action: SplitMenuAction::OpenUnbanRequests,
-                    label: "Unban requests".into(),
-                    shortcut: None,
-                },
-                SplitMenuRow {
-                    action: SplitMenuAction::EditStreamInfo,
-                    label: "Edit stream info...".into(),
-                    shortcut: None,
-                },
-                SplitMenuRow {
-                    action: SplitMenuAction::RewardsQueue,
-                    label: "Rewards queue...".into(),
-                    shortcut: None,
-                },
-                SplitMenuRow {
-                    action: SplitMenuAction::CreatePrediction,
-                    label: "Create prediction...".into(),
-                    shortcut: None,
-                },
-                SplitMenuRow {
-                    action: SplitMenuAction::CrossBanUser,
-                    label: "Cross-ban user...".into(),
                     shortcut: None,
                 },
                 SplitMenuRow {
@@ -307,16 +325,59 @@ impl EchoApp {
                     },
                     shortcut: None,
                 },
+                SplitMenuRow {
+                    action: SplitMenuAction::ModLog,
+                    label: "Mod Log".into(),
+                    shortcut: None,
+                },
             ]);
+            // Twitch only lets a channel's moderators review its unban
+            // requests, and only the broadcaster's own token may edit stream
+            // info, read the rewards queue or start a prediction. Cross-ban
+            // acts on the channels the signed-in account moderates.
+            let login = channel.trim().trim_start_matches('#');
+            if backend::irc::can_moderate_channel(login) {
+                rows.push(SplitMenuRow {
+                    action: SplitMenuAction::OpenUnbanRequests,
+                    label: "Unban requests".into(),
+                    shortcut: None,
+                });
+            }
+            if backend::settings::is_signed_in_username(login) {
+                rows.extend([
+                    SplitMenuRow {
+                        action: SplitMenuAction::EditStreamInfo,
+                        label: "Edit stream info...".into(),
+                        shortcut: None,
+                    },
+                    SplitMenuRow {
+                        action: SplitMenuAction::RewardsQueue,
+                        label: "Rewards queue...".into(),
+                        shortcut: None,
+                    },
+                    SplitMenuRow {
+                        action: SplitMenuAction::CreatePrediction,
+                        label: "Create prediction...".into(),
+                        shortcut: None,
+                    },
+                ]);
+            }
+            if !backend::settings::get_username_lowercase().is_empty() {
+                rows.push(SplitMenuRow {
+                    action: SplitMenuAction::CrossBanUser,
+                    label: "Cross-ban user...".into(),
+                    shortcut: None,
+                });
+            }
         }
-        if !is_whispers && custom_player_path.is_some() {
+        if channel_rows && custom_player_path.is_some() {
             rows.push(SplitMenuRow {
                 action: SplitMenuAction::OpenCustomPlayer,
                 label: "Open with Custom Player".into(),
                 shortcut: None,
             });
         }
-        if !is_whispers {
+        if channel_rows {
             rows.push(SplitMenuRow {
                 action: SplitMenuAction::OpenStreamlink,
                 label: "Open with Streamlink".into(),
@@ -329,12 +390,20 @@ impl EchoApp {
             shortcut: shortcut_for(crate::backend::hotkeys::HotkeyAction::CloseSplit),
         });
 
+        let divider_before = section_dividers(rows.iter().map(|row| row.action.section()));
+        let content_height = menu_content_height(divider_before.iter().flat_map(|&divider| {
+            divider
+                .then_some(MenuRow::Divider)
+                .into_iter()
+                .chain([MenuRow::Item])
+        }));
+
         let viewport = window.viewport_size();
         let (intrinsic_width, shortcut_column) = measure_split_menu_width(&rows, window);
         let dropdown_fit = crate::utils::fit_overlay_to_viewport(
             viewport,
             intrinsic_width.clamp(SPLIT_MENU_MIN_WIDTH_PX, SPLIT_MENU_MAX_WIDTH_PX),
-            SPLIT_MENU_MAX_HEIGHT_PX,
+            content_height,
             8.0,
         );
         let dropdown_width = dropdown_fit.width;
@@ -554,47 +623,91 @@ impl EchoApp {
                         }) as MenuAction
                     })
                     .collect();
+                let mut items: Vec<AnyElement> = Vec::with_capacity(rows.len() + 5);
+                for (row_index, (row, action)) in rows.into_iter().zip(actions.clone()).enumerate()
+                {
+                    if divider_before[row_index] {
+                        items.push(menu_divider().into_any_element());
+                    }
+                    items.push(
+                        menu_item(("split-menu-item", row_index), row_index, &nav, action)
+                            .aria_label(row.label.clone())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(MenuMetrics::ITEM_TEXT))
+                                    .text_color(colors::text_primary())
+                                    .child(row.label),
+                            )
+                            .when_some(row.shortcut.filter(|_| show_shortcuts), |item, shortcut| {
+                                item.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_size(px(MenuMetrics::SECONDARY_TEXT))
+                                        .text_color(colors::text_muted())
+                                        .child(shortcut),
+                                )
+                            })
+                            .into_any_element(),
+                    );
+                }
                 menu_panel()
                     .id("split-settings-dropdown-panel")
+                    .role(Role::Menu)
+                    .aria_label("Split menu")
                     .absolute()
                     .left(px(clamped_x))
                     .top(px(clamped_y))
                     .w(px(dropdown_width))
                     .max_h(px(dropdown_fit.height))
-                    .overflow_y_scroll()
-                    .overflow_x_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .menu_keyboard(&menu.focus, &nav, actions.clone(), menu.close_handler())
-                    .children(rows.into_iter().zip(actions).enumerate().map(
-                        |(row_index, (row, action))| {
-                            menu_item(("split-menu-item", row_index), row_index, &nav, action)
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(MenuMetrics::ITEM_TEXT))
-                                        .text_color(colors::text_primary())
-                                        .child(row.label),
-                                )
-                                .when_some(
-                                    row.shortcut.filter(|_| show_shortcuts),
-                                    |item, shortcut| {
-                                        item.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .whitespace_nowrap()
-                                                .text_size(px(MenuMetrics::SECONDARY_TEXT))
-                                                .text_color(colors::text_muted())
-                                                .child(shortcut),
-                                        )
-                                    },
-                                )
-                        },
+                    .menu_keyboard(&menu.focus, &nav, actions, menu.close_handler())
+                    .child(menu_rows(
+                        "split-settings-dropdown-rows",
+                        nav.scroll(),
+                        content_height,
+                        dropdown_fit.height,
+                        items,
                     ))
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn dividers_separate_present_sections_only() {
+        assert!(section_dividers(std::iter::empty()).is_empty());
+        assert_eq!(
+            section_dividers([0, 0, 0, 1, 1, 5]),
+            vec![false, false, false, true, false, true]
+        );
+        assert_eq!(section_dividers([5]), vec![false]);
+        let placeholder_menu = [
+            SplitMenuAction::ToggleHeader,
+            SplitMenuAction::AddSplit,
+            SplitMenuAction::ChangeChannel,
+            SplitMenuAction::LiveFollowedChannels,
+            SplitMenuAction::OpenFollowedChannelsWindow,
+            SplitMenuAction::CloseSplit,
+        ];
+        let dividers = section_dividers(placeholder_menu.map(SplitMenuAction::section));
+        assert_eq!(dividers, vec![false, false, false, true, false, true]);
+        let rows = dividers.iter().flat_map(|&divider| {
+            divider
+                .then_some(MenuRow::Divider)
+                .into_iter()
+                .chain([MenuRow::Item])
+        });
+        assert_eq!(menu_content_height(rows), 8.0 + 6.0 * 28.0 + 2.0 * 7.0);
     }
 }
