@@ -20,6 +20,12 @@ pub trait PressToClick: StatefulInteractiveElement + Sized {
 
     /// Completed click that lets the press propagate, so focus transfer and
     /// parent press listeners still run.
+    ///
+    /// The pressed style is an opacity fade, which suits any control but also
+    /// fades its text and border. GPUI keeps one pressed style per element and,
+    /// unlike `.hover(..)`, replaces it on a later `.active(..)` without an
+    /// assertion, so a control with its own pressed colours sets them after
+    /// this call (as `primitives::Button` does).
     fn on_completed_click(
         self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,

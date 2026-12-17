@@ -119,7 +119,8 @@ flowchart TD
     (`benchmark_hooks.rs`).
   - `streamer_overlay/`: the borderless streamer overlay window.
   - `ui/`: shared building blocks written directly on GPUI: the window root,
-    buttons, menus, the single-line text input (`ui/input/`, including the
+    button behaviour, the visual primitives in `ui/primitives/` (see UI
+    primitives), menus, the single-line text input (`ui/input/`, including the
     mixed-direction geometry probe in `bidi_probe.rs` used by the feedback
     benchmark), accessibility helpers, the native-window root and
     `singleton_window.rs` (see Native windows).
@@ -359,6 +360,31 @@ renderer changes, check the relevant items:
   above, and clicking it still jumps to the parent;
 - message deletions and chat clears with the same channel open in two
   splits, one of them hidden.
+
+## UI primitives
+
+New buttons, chips and empty states use the builders in
+`src/components/ui/primitives/`, re-exported from `components::ui`:
+
+- `Button` (`Button::new`, `Button::icon_only`, `Button::square`): variants
+  Primary, Secondary, Ghost and Danger; sizes Xs/Sm/Md/Lg from
+  `Sizes::CONTROL_*` (22/24/28/32px); an optional leading `icons/*.svg`;
+  `.selected(..)` for an open panel or active mode. Activation is
+  `ButtonExt`'s (completed click, Enter/Space, the accessibility Click
+  action, tab stop and focus ring); `on_accessible_activate_if(false, ..)`
+  builds the disabled form (announced as disabled, not a tab stop, no hover).
+  The button owns its hover and pressed styles, so never add `.hover(..)` or
+  `.active(..)` to one; other styles set on it override the variant's.
+- `chip` (non-interactive: no pointer, no hover), `count_pill` and
+  `chip_button`, in the tones Neutral, Accent, Live, Success and Warning.
+- `EmptyState`: a monochrome icon, title, optional subtitle and action.
+
+Every state colour comes from `theme::colors` (`primary_control`,
+`secondary_control`, `ghost_control`, `danger_control`, `selected_control`,
+`disabled_control`, `focus_ring_color`), each contrast-tested on Light, Dark
+and Midnight. `PressToClick`'s opacity fade remains the pressed style of
+hand-built controls; the primitives replace it with their own pressed fill,
+since GPUI keeps one `.active(..)` style per element.
 
 ## Settings UI conventions
 

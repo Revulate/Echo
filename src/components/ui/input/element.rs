@@ -247,8 +247,7 @@ impl RenderOnce for Input {
             }
 
             if self.focus_bordered && is_focused {
-                container =
-                    container.border_color(colors::settings_focus_ring(colors::bg_surface()));
+                container = container.border_color(colors::focus_ring_color(colors::bg_surface()));
             }
         }
 

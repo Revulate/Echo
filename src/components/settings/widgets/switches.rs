@@ -161,7 +161,7 @@ pub fn toggle_with_enabled<
                 // Compact wrappers only. The same 4px outer edge and 2px gap
                 // remain in place when Space changes the on/off state.
                 style.shadow(vec![
-                    BoxShadow::new(px(0.0), px(0.0), colors::settings_focus_ring(surface))
+                    BoxShadow::new(px(0.0), px(0.0), colors::focus_ring_color(surface))
                         .spread_radius(px(Spacing::XS)),
                     BoxShadow::new(px(0.0), px(0.0), surface.alpha(1.0))
                         .spread_radius(px(Spacing::XXS)),

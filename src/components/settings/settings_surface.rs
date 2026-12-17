@@ -3086,7 +3086,7 @@ fn render_page<T: SettingsSurfaceHost>(
         // the shell's overflow boundary, unlike an outward focus shadow.
         .border_2()
         .border_color(if content_is_focused {
-            colors::settings_focus_ring(content_surface)
+            colors::focus_ring_color(content_surface)
         } else {
             gpui::transparent_black()
         })

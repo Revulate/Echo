@@ -15,10 +15,7 @@ pub fn button_hover(style: StyleRefinement) -> StyleRefinement {
 /// contrast-qualified, so a low-contrast custom accent falls back to a readable
 /// foreground instead of vanishing.
 pub fn focus_ring(surface: Hsla) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.0), px(0.0), colors::settings_focus_ring(surface))
-            .spread_radius(px(2.0)),
-    ]
+    vec![BoxShadow::new(px(0.0), px(0.0), colors::focus_ring_color(surface)).spread_radius(px(2.0))]
 }
 
 /// Enter or Space without modifiers.

@@ -412,6 +412,7 @@ pub fn slider<
 #[cfg(test)]
 mod tests {
     use super::track_press_value;
+    use core::prelude::v1::test;
 
     #[test]
     fn pressing_the_thumb_does_not_seek() {

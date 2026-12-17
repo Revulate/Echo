@@ -1036,10 +1036,212 @@ pub fn hover_surface() -> Hsla {
 
 /// Pressed/active wash, one step stronger than [`hover_surface`].
 pub fn pressed_surface() -> Hsla {
-    if is_light_surface() {
+    pressed_wash(is_light_surface())
+}
+
+fn pressed_wash(light_surface: bool) -> Hsla {
+    if light_surface {
         hsla(0.0, 0.0, 0.0, 0.10)
     } else {
         hsla(0.0, 0.0, 1.0, 0.10)
+    }
+}
+
+/// Every state colour of one button treatment, defined once here so the
+/// shared button (`components::ui::Button`) never decides a colour itself.
+///
+/// The foreground holds for all three fills: a label or icon never changes
+/// colour while the pointer moves over or presses the control.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControlColors {
+    pub fill: Hsla,
+    pub hover_fill: Hsla,
+    pub pressed_fill: Hsla,
+    pub border: Hsla,
+    pub foreground: Hsla,
+}
+
+/// Lightness step from a filled button's rest fill to its hover fill.
+/// On dark surfaces it matches [`accent_hover`].
+const FILL_HOVER_STEP: f32 = 0.05;
+/// Lightness step from a filled button's rest fill to its pressed fill.
+const FILL_PRESSED_STEP: f32 = 0.10;
+
+/// Accent-filled call to action.
+pub fn primary_control() -> ControlColors {
+    filled_control(opaque_composite(bg_surface(), accent()), is_light_surface())
+}
+
+/// Destructive call to action.
+pub fn danger_control() -> ControlColors {
+    filled_control(signal_red(), is_light_surface())
+}
+
+/// Outlined neutral button. The washes are translucent, so hover and press
+/// read the same over whatever opaque surface the button sits on.
+pub fn secondary_control() -> ControlColors {
+    neutral_control(border())
+}
+
+/// Chromeless button that shows a wash only on hover and press.
+pub fn ghost_control() -> ControlColors {
+    neutral_control(gpui::transparent_black())
+}
+
+/// A secondary or ghost button whose panel or mode is currently on (an open
+/// menu, a shown pinned message). Its foreground keeps the accent hue and is
+/// qualified against all three accent washes over the app surface.
+pub fn selected_control() -> ControlColors {
+    selected_control_on(bg_surface(), accent(), accent_text())
+}
+
+/// A disabled button. Filled variants trade their colour for a neutral fill,
+/// outlined and chromeless ones keep no fill; the muted foreground still
+/// clears 4.5:1 so the label stays readable.
+pub fn disabled_control(filled: bool) -> ControlColors {
+    let surface = bg_surface();
+    disabled_control_on(
+        surface,
+        surface.l > 0.5,
+        filled,
+        text_muted(),
+        border_subtle(),
+    )
+}
+
+fn disabled_control_on(
+    surface: Hsla,
+    light_surface: bool,
+    filled: bool,
+    muted: Hsla,
+    border: Hsla,
+) -> ControlColors {
+    let fill = if filled {
+        opaque_composite(surface, pressed_wash(light_surface))
+    } else {
+        gpui::transparent_black()
+    };
+    let reads_on = if filled { fill } else { surface };
+    let foreground = contrast_token(
+        ContrastRole::DisabledForeground,
+        reads_on,
+        muted,
+        CONTRAST_TEXT_MIN,
+        qualify_text,
+    );
+    ControlColors {
+        fill,
+        hover_fill: fill,
+        pressed_fill: fill,
+        border,
+        foreground,
+    }
+}
+
+fn neutral_control(border: Hsla) -> ControlColors {
+    ControlColors {
+        fill: gpui::transparent_black(),
+        hover_fill: hover_surface(),
+        pressed_fill: pressed_surface(),
+        border,
+        foreground: interactive_foreground(),
+    }
+}
+
+/// Rest, hover and pressed fills around one fixed foreground.
+///
+/// The foreground is whichever of black and white reads better on the rest
+/// fill, so it clears 4.5:1 there. Hover lightens on dark surfaces (as
+/// [`accent_hover`] always did) and darkens on light ones; press darkens. A
+/// step that would cost the foreground its 4.5:1, or run off the lightness
+/// range, goes the other way, which only raises the contrast.
+fn filled_control(rest: Hsla, light_surface: bool) -> ControlColors {
+    let fill = Hsla { a: 1.0, ..rest };
+    let foreground = text_on_aa(fill);
+    let hover_step = if light_surface {
+        -FILL_HOVER_STEP
+    } else {
+        FILL_HOVER_STEP
+    };
+    ControlColors {
+        fill,
+        hover_fill: step_fill(fill, hover_step, foreground),
+        pressed_fill: step_fill(fill, -FILL_PRESSED_STEP, foreground),
+        border: gpui::transparent_black(),
+        foreground,
+    }
+}
+
+/// `fill` moved by `step` lightness, or by a shorter step in the same
+/// direction when the full one would cost `foreground` its 4.5:1 (a black
+/// label on the default accent allows only part of the press step), or by
+/// the full step the other way when no step in that direction keeps it.
+fn step_fill(fill: Hsla, step: f32, foreground: Hsla) -> Hsla {
+    for fraction in [1.0, 0.75, 0.5] {
+        let candidate = Hsla {
+            l: fill.l + step * fraction,
+            ..fill
+        };
+        if (0.0..=1.0).contains(&candidate.l)
+            && contrast_ratio(foreground, candidate) >= CONTRAST_TEXT_MIN
+        {
+            return candidate;
+        }
+    }
+    Hsla {
+        l: (fill.l - step).clamp(0.0, 1.0),
+        ..fill
+    }
+}
+
+fn selected_control_on(surface: Hsla, accent: Hsla, accent_text: Hsla) -> ControlColors {
+    let wash = |alpha: f32| Hsla { a: alpha, ..accent };
+    let (fill, hover_fill, pressed_fill) = (wash(0.12), wash(0.18), wash(0.24));
+    // The pressed wash sits furthest from the surface; the walk away from it
+    // keeps the rest and hover washes readable too, and the check below
+    // falls back to black or white when the walk cannot.
+    let pressed_on_surface = opaque_composite(surface, pressed_fill);
+    let qualified = contrast_token(
+        ContrastRole::SelectedForeground,
+        pressed_on_surface,
+        accent_text,
+        CONTRAST_TEXT_MIN,
+        qualify_text,
+    );
+    let states = [fill, hover_fill, pressed_fill].map(|state| opaque_composite(surface, state));
+    let weakest = |color: Hsla| {
+        states
+            .iter()
+            .map(|state| contrast_ratio(color, *state))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let foreground = if weakest(qualified) >= CONTRAST_TEXT_MIN {
+        qualified
+    } else {
+        let (black, white) = (hsla(0.0, 0.0, 0.0, 1.0), hsla(0.0, 0.0, 1.0, 1.0));
+        if weakest(black) >= weakest(white) {
+            black
+        } else {
+            white
+        }
+    };
+    ControlColors {
+        fill,
+        hover_fill,
+        pressed_fill,
+        border: gpui::transparent_black(),
+        foreground,
+    }
+}
+
+/// `preferred` with its lightness walked away from `surface` until it clears
+/// `minimum`, or black or white when no lightness of its hue does.
+fn qualify_text(preferred: Hsla, surface: Hsla, minimum: f32) -> Hsla {
+    let walked = qualify_by_lightness(preferred, surface, minimum);
+    if contrast_ratio(walked, surface) >= minimum {
+        walked
+    } else {
+        text_on_aa(surface)
     }
 }
 
@@ -1536,9 +1738,11 @@ enum ContrastRole {
     SwitchDisabledTrack = 12,
     SwitchAccentOnTrack = 13,
     SwitchAccentDisabledOnTrack = 14,
+    SelectedForeground = 15,
+    DisabledForeground = 16,
 }
 
-const CONTRAST_ROLE_COUNT: usize = 15;
+const CONTRAST_ROLE_COUNT: usize = 17;
 
 #[derive(Clone, Copy)]
 struct ContrastToken {
@@ -1749,13 +1953,13 @@ fn qualify_disabled_accent_switch_track(preferred: Hsla, surface: Hsla, minimum:
         .unwrap_or_else(|| qualify_switch_track(neutral, surface, minimum))
 }
 
-/// Keyboard focus-ring color for a settings control painted on `surface`.
+/// Keyboard focus-ring color for any control painted on `surface`.
 ///
 /// Prefers the user's accent and falls back to `interactive_foreground` and
 /// then `text_primary` when a low-contrast custom accent would make the ring
 /// invisible. Selection must never be signalled by color alone, so callers pair
 /// this with the rail, weight, and shape treatments.
-pub fn settings_focus_ring(surface: Hsla) -> Hsla {
+pub fn focus_ring_color(surface: Hsla) -> Hsla {
     contrast_token(
         ContrastRole::FocusRing,
         surface,
@@ -2346,6 +2550,129 @@ mod user_color_tests {
         for surface in surfaces {
             for &color in &colors {
                 assert_readable(color, surface);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod control_contrast_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn rgb(r: u8, g: u8, b: u8) -> Hsla {
+        Hsla::from(Rgba {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: 1.0,
+        })
+    }
+
+    /// The app surface of Light, Dark and Midnight, and whether it is light.
+    fn theme_surfaces() -> [(Hsla, bool); 3] {
+        [
+            (LIGHT_SURFACES.surface, true),
+            (DARK_SURFACES.surface, false),
+            (MIDNIGHT_SURFACES.surface, false),
+        ]
+    }
+
+    fn accents() -> [Hsla; 10] {
+        [
+            DEFAULT_ACCENT,
+            rgb(127, 134, 255),
+            rgb(255, 212, 0),
+            rgb(30, 58, 138),
+            rgb(255, 20, 147),
+            rgb(0, 255, 0),
+            rgb(128, 128, 128),
+            rgb(255, 255, 255),
+            rgb(0, 0, 0),
+            rgb(127, 134, 255).alpha(128.0 / 255.0),
+        ]
+    }
+
+    fn assert_states_readable(control: ControlColors, surface: Hsla, context: &str) {
+        for state in [control.fill, control.hover_fill, control.pressed_fill] {
+            let painted = opaque_composite(surface, state);
+            let ratio = contrast_ratio(control.foreground, painted);
+            assert!(
+                ratio >= CONTRAST_TEXT_MIN,
+                "{context}: {ratio} for {:?} on {painted:?}",
+                control.foreground
+            );
+        }
+    }
+
+    #[test]
+    fn filled_button_label_reads_on_rest_hover_and_pressed_for_every_theme_and_accent() {
+        for (surface, light) in theme_surfaces() {
+            let danger = filled_control(SIGNAL_RED.resolve_on(surface), light);
+            assert_states_readable(danger, surface, "danger");
+            for accent in accents() {
+                let primary = filled_control(opaque_composite(surface, accent), light);
+                assert_states_readable(primary, surface, &format!("primary {accent:?}"));
+                for control in [primary, danger] {
+                    assert_eq!(control.fill.a, 1.0);
+                    assert_ne!(control.hover_fill, control.fill);
+                    assert_ne!(control.pressed_fill, control.fill);
+                    assert_ne!(control.pressed_fill, control.hover_fill);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filled_button_hover_follows_the_theme_and_press_darkens() {
+        let dark = filled_control(DEFAULT_ACCENT, false);
+        assert_eq!(
+            dark.hover_fill,
+            lighten_hsla(DEFAULT_ACCENT, FILL_HOVER_STEP)
+        );
+        let light = filled_control(DEFAULT_ACCENT, true);
+        assert!(relative_luminance(light.hover_fill) < relative_luminance(light.fill));
+        for (surface, light) in theme_surfaces() {
+            for rest in [DEFAULT_ACCENT, SIGNAL_RED.resolve_on(surface)] {
+                let control = filled_control(rest, light);
+                assert!(
+                    relative_luminance(control.pressed_fill) < relative_luminance(control.fill),
+                    "{rest:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn selected_button_foreground_reads_on_every_accent_wash() {
+        for (surface, _) in theme_surfaces() {
+            for accent in accents() {
+                let control = selected_control_on(surface, accent, accent);
+                assert_states_readable(control, surface, &format!("selected {accent:?}"));
+                assert!(control.fill.a < control.hover_fill.a);
+                assert!(control.hover_fill.a < control.pressed_fill.a);
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_button_foreground_stays_readable_on_every_theme() {
+        let muted = [
+            hsla(0.0, 0.0, 0.43, 1.0),
+            DARK_TEXT_MUTED,
+            hsla(0.0, 0.0, 0.52, 1.0),
+        ];
+        for ((surface, light), muted) in theme_surfaces().into_iter().zip(muted) {
+            for filled in [true, false] {
+                let control =
+                    disabled_control_on(surface, light, filled, muted, gpui::transparent_black());
+                let reads_on = if filled { control.fill } else { surface };
+                assert!(contrast_ratio(control.foreground, reads_on) >= CONTRAST_TEXT_MIN);
+                assert_eq!(control.fill, control.hover_fill);
+                assert_eq!(control.fill, control.pressed_fill);
+                if filled {
+                    assert_ne!(control.fill, surface);
+                }
             }
         }
     }
