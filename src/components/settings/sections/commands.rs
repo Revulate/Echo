@@ -8,8 +8,10 @@ use crate::components::settings::settings_navigation::{
 };
 use crate::components::settings::settings_page::SettingsPage;
 use crate::components::settings::widgets::{
-    SettingsPageUi, labelled_toggle, quiet_action_button, setting_reset, setting_target,
-    settings_defaults, settings_group, settings_subtopic, settings_summary_disclosure,
+    SettingsDisclosureState, SettingsMetrics, SettingsPageUi, labelled_toggle, quiet_action_button,
+    setting_reset, setting_row_with_enabled, setting_target, settings_defaults,
+    settings_disclosure_with_layout, settings_group, settings_subtopic,
+    settings_summary_disclosure, toggle_with_enabled,
 };
 use crate::components::ui::input::{
     Escape, Input, InputEvent, InputState, normalize_single_line_text,
@@ -24,6 +26,7 @@ use std::sync::LazyLock;
 use uuid::Uuid;
 
 const COMMANDS_EDITOR_DISCLOSURE: &str = "commands-editor";
+const BOT_SUGGESTIONS_DISCLOSURE: &str = "commands-bot-suggestions";
 
 const ENABLE_SLASH_COMMANDS: SettingDescriptor = SettingDescriptor {
     id: "commands.enable-slash",
@@ -54,7 +57,7 @@ const POTAT_COMMANDS: SettingDescriptor = SettingDescriptor {
     label: "Potat bot suggestions (#)",
     aliases: &["potat", "potatbotat", "bot command", "#"],
     control_id: "commands-potat",
-    disclosures: &[],
+    disclosures: &[BOT_SUGGESTIONS_DISCLOSURE],
 };
 
 const POTAT_COMMAND_ALIASES: SettingDescriptor = SettingDescriptor {
@@ -62,7 +65,7 @@ const POTAT_COMMAND_ALIASES: SettingDescriptor = SettingDescriptor {
     label: "Show Potat command aliases",
     aliases: &["potat alias"],
     control_id: "commands-potat-aliases",
-    disclosures: &[],
+    disclosures: &[BOT_SUGGESTIONS_DISCLOSURE],
 };
 
 const SUPIBOT_COMMANDS: SettingDescriptor = SettingDescriptor {
@@ -70,7 +73,7 @@ const SUPIBOT_COMMANDS: SettingDescriptor = SettingDescriptor {
     label: "Supibot suggestions ($ / $$)",
     aliases: &["supibot", "supinic", "bot command", "$"],
     control_id: "commands-supibot",
-    disclosures: &[],
+    disclosures: &[BOT_SUGGESTIONS_DISCLOSURE],
 };
 
 const SUPIBOT_COMMAND_ALIASES: SettingDescriptor = SettingDescriptor {
@@ -78,7 +81,7 @@ const SUPIBOT_COMMAND_ALIASES: SettingDescriptor = SettingDescriptor {
     label: "Show Supibot command aliases",
     aliases: &["supibot alias"],
     control_id: "commands-supibot-aliases",
-    disclosures: &[],
+    disclosures: &[BOT_SUGGESTIONS_DISCLOSURE],
 };
 
 /// Commands › Slash commands.
@@ -226,6 +229,7 @@ pub fn render_commands_section<T: 'static>(
     let commands = settings::get_custom_commands();
     let editor = command_editor_snapshot();
     let commands_disclosure = ui.disclosure(COMMANDS_EDITOR_DISCLOSURE, cx);
+    let bot_suggestions = ui.disclosure(BOT_SUGGESTIONS_DISCLOSURE, cx);
 
     if commands_disclosure.is_expanded() {
         ensure_command_editor_inputs(&editor.draft, window, cx);
@@ -243,6 +247,7 @@ pub fn render_commands_section<T: 'static>(
                 slash_commands_enabled,
                 command_autocomplete_enabled,
                 show_command_descriptions,
+                &bot_suggestions,
                 ui.stacked,
                 cx,
             ),
@@ -257,14 +262,20 @@ fn render_slash_commands_settings<T: 'static>(
     slash_commands_enabled: bool,
     command_autocomplete_enabled: bool,
     show_command_descriptions: bool,
+    bot_suggestions: &SettingsDisclosureState,
     stacked: bool,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let defaults = settings_defaults();
-    let slash_modified = slash_commands_enabled != defaults.slash_commands_enabled;
-    let autocomplete_modified =
-        command_autocomplete_enabled != defaults.command_autocomplete_enabled;
-    let descriptions_modified = show_command_descriptions != defaults.show_command_descriptions;
+    let suggestions_on = slash_commands_enabled && command_autocomplete_enabled;
+    let potat = settings::get_include_potat_commands();
+    let potat_aliases = settings::get_show_potat_command_aliases();
+    let supibot = settings::get_include_supibot_commands();
+    let supibot_aliases = settings::get_show_supibot_command_aliases();
+    let bot_modified = usize::from(potat != defaults.include_potat_commands)
+        + usize::from(potat_aliases != defaults.show_potat_command_aliases)
+        + usize::from(supibot != defaults.include_supibot_commands)
+        + usize::from(supibot_aliases != defaults.show_supibot_command_aliases);
     settings_group(
         "commands-slash",
         "Commands",
@@ -272,141 +283,136 @@ fn render_slash_commands_settings<T: 'static>(
         div()
             .flex()
             .flex_col()
-            .child(setting_target(
+            .child(command_toggle_row(
                 ENABLE_SLASH_COMMANDS,
-                crate::components::settings::widgets::setting_compact_row(
-                    ENABLE_SLASH_COMMANDS.id,
-                    ENABLE_SLASH_COMMANDS.label,
-                    Some("Handle slash commands locally before normal message send."),
-                    labelled_toggle(
-                        ENABLE_SLASH_COMMANDS.control_id,
-                        ENABLE_SLASH_COMMANDS.label,
-                        slash_commands_enabled,
-                        cx,
-                        |enabled, cx| {
-                            settings::set_slash_commands_enabled(enabled);
-                            cx.notify();
-                        },
-                    ),
-                    slash_modified,
-                    slash_modified.then(|| {
-                        setting_reset(
-                            "reset-commands-enable-slash",
-                            ENABLE_SLASH_COMMANDS.label,
-                            cx,
-                            |cx| {
-                                settings::set_slash_commands_enabled(
-                                    settings_defaults().slash_commands_enabled,
-                                );
-                                cx.notify();
-                            },
-                        )
-                    }),
-                    stacked,
-                ),
+                (slash_commands_enabled, defaults.slash_commands_enabled),
+                "Handle slash commands locally before normal message send.",
+                true,
+                stacked,
+                cx,
+                settings::set_slash_commands_enabled,
             ))
-            .child(setting_target(
+            .child(command_toggle_row(
                 COMMAND_AUTOCOMPLETE,
-                crate::components::settings::widgets::setting_compact_row(
-                    COMMAND_AUTOCOMPLETE.id,
-                    COMMAND_AUTOCOMPLETE.label,
-                    Some("Show slash command suggestions while typing."),
-                    labelled_toggle(
-                        COMMAND_AUTOCOMPLETE.control_id,
-                        COMMAND_AUTOCOMPLETE.label,
-                        command_autocomplete_enabled,
-                        cx,
-                        |enabled, cx| {
-                            settings::set_command_autocomplete_enabled(enabled);
-                            cx.notify();
-                        },
-                    ),
-                    autocomplete_modified,
-                    autocomplete_modified.then(|| {
-                        setting_reset(
-                            "reset-commands-autocomplete",
-                            COMMAND_AUTOCOMPLETE.label,
-                            cx,
-                            |cx| {
-                                settings::set_command_autocomplete_enabled(
-                                    settings_defaults().command_autocomplete_enabled,
-                                );
-                                cx.notify();
-                            },
-                        )
-                    }),
-                    stacked,
+                (
+                    command_autocomplete_enabled,
+                    defaults.command_autocomplete_enabled,
                 ),
+                "Show slash command suggestions while typing.",
+                slash_commands_enabled,
+                stacked,
+                cx,
+                settings::set_command_autocomplete_enabled,
             ))
-            .child(setting_target(
+            .child(command_toggle_row(
                 COMMAND_DESCRIPTIONS,
-                crate::components::settings::widgets::setting_compact_row(
-                    COMMAND_DESCRIPTIONS.id,
-                    COMMAND_DESCRIPTIONS.label,
-                    Some("Display helper text in command autocomplete."),
-                    labelled_toggle(
-                        COMMAND_DESCRIPTIONS.control_id,
-                        COMMAND_DESCRIPTIONS.label,
-                        show_command_descriptions,
-                        cx,
-                        |enabled, cx| {
-                            settings::set_show_command_descriptions(enabled);
-                            cx.notify();
-                        },
-                    ),
-                    descriptions_modified,
-                    descriptions_modified.then(|| {
-                        setting_reset(
-                            "reset-commands-descriptions",
-                            COMMAND_DESCRIPTIONS.label,
+                (show_command_descriptions, defaults.show_command_descriptions),
+                "Display helper text in command autocomplete.",
+                suggestions_on,
+                stacked,
+                cx,
+                settings::set_show_command_descriptions,
+            ))
+            .child(settings_disclosure_with_layout(
+                BOT_SUGGESTIONS_DISCLOSURE,
+                "Bot command suggestions",
+                Some("PotatBotat (#) and Supibot ($) commands"),
+                bot_modified,
+                bot_suggestions,
+                stacked,
+                cx,
+                move |cx| {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(command_toggle_row(
+                            POTAT_COMMANDS,
+                            (potat, defaults.include_potat_commands),
+                            "Suggest PotatBotat commands when typing # at the start of a message.",
+                            suggestions_on,
+                            stacked,
                             cx,
-                            |cx| {
-                                settings::set_show_command_descriptions(
-                                    settings_defaults().show_command_descriptions,
-                                );
-                                cx.notify();
-                            },
-                        )
-                    }),
-                    stacked,
-                ),
-            ))
-            .child(crate::components::settings::widgets::setting_toggle_row(
-                POTAT_COMMANDS,
-                settings::get_include_potat_commands(),
-                true,
-                "Suggest PotatBotat commands when typing # at the start of a message.",
-                stacked,
-                cx,
-                settings::set_include_potat_commands,
-            ))
-            .child(crate::components::settings::widgets::setting_toggle_row(
-                POTAT_COMMAND_ALIASES,
-                settings::get_show_potat_command_aliases(),
-                false,
-                "Include PotatBotat command aliases in # autocomplete.",
-                stacked,
-                cx,
-                settings::set_show_potat_command_aliases,
-            ))
-            .child(crate::components::settings::widgets::setting_toggle_row(
-                SUPIBOT_COMMANDS,
-                settings::get_include_supibot_commands(),
-                true,
-                "Suggest Supibot commands ($) and user aliases ($$) in active Supibot channels.",
-                stacked,
-                cx,
-                settings::set_include_supibot_commands,
-            ))
-            .child(crate::components::settings::widgets::setting_toggle_row(
-                SUPIBOT_COMMAND_ALIASES,
-                settings::get_show_supibot_command_aliases(),
-                false,
-                "Include built-in Supibot aliases in $ autocomplete.",
-                stacked,
-                cx,
-                settings::set_show_supibot_command_aliases,
+                            settings::set_include_potat_commands,
+                        ))
+                        .child(command_toggle_row(
+                            POTAT_COMMAND_ALIASES,
+                            (potat_aliases, defaults.show_potat_command_aliases),
+                            "Include PotatBotat command aliases in # autocomplete.",
+                            suggestions_on && potat,
+                            stacked,
+                            cx,
+                            settings::set_show_potat_command_aliases,
+                        ))
+                        .child(command_toggle_row(
+                            SUPIBOT_COMMANDS,
+                            (supibot, defaults.include_supibot_commands),
+                            "Suggest Supibot commands ($) and user aliases ($$) in active Supibot channels.",
+                            suggestions_on,
+                            stacked,
+                            cx,
+                            settings::set_include_supibot_commands,
+                        ))
+                        .child(command_toggle_row(
+                            SUPIBOT_COMMAND_ALIASES,
+                            (supibot_aliases, defaults.show_supibot_command_aliases),
+                            "Include built-in Supibot aliases in $ autocomplete.",
+                            suggestions_on && supibot,
+                            stacked,
+                            cx,
+                            settings::set_show_supibot_command_aliases,
+                        ))
+                },
             )),
+    )
+}
+
+/// A switch row that dims and locks while the setting it depends on is off.
+fn command_toggle_row<T: 'static>(
+    descriptor: SettingDescriptor,
+    (value, default): (bool, bool),
+    help: &'static str,
+    enabled: bool,
+    stacked: bool,
+    cx: &mut Context<T>,
+    set: fn(bool),
+) -> impl IntoElement + use<T> {
+    let modified = value != default;
+    setting_target(
+        descriptor,
+        setting_row_with_enabled(
+            descriptor.id,
+            descriptor.label,
+            Some(help),
+            toggle_with_enabled(
+                descriptor.control_id,
+                value,
+                enabled,
+                cx,
+                move |value, cx| {
+                    set(value);
+                    cx.notify();
+                },
+            )
+            .aria_label(descriptor.label),
+            modified,
+            (enabled && modified).then(|| {
+                setting_reset(
+                    format!("reset-{}", descriptor.control_id),
+                    descriptor.label,
+                    cx,
+                    move |cx| {
+                        set(default);
+                        cx.notify();
+                    },
+                )
+            }),
+            stacked,
+            SettingsMetrics::ROW_CONTROL_WIDTH,
+            true,
+            enabled,
+        ),
     )
 }
 
@@ -600,7 +606,7 @@ fn render_command_row<T: 'static>(
                     div()
                         .text_sm()
                         .flex_shrink_0()
-                        .font_family("monospace")
+                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .text_color(if command.enabled {
                             colors::text_primary()
                         } else {
@@ -800,7 +806,7 @@ fn render_command_input<T: 'static>(
                     .h(px(
                         crate::components::settings::widgets::SettingsMetrics::INPUT_MIN_HEIGHT,
                     ))
-                    .font_family("monospace")
+                    .font_family(echo_chat_render::text_run_intern::mono_font_family())
                     .capture_action(cx.listener(move |_this, _: &Escape, window, cx| {
                         revert_command_editor_field(field, &input_for_escape, window, cx);
                         cx.stop_propagation();

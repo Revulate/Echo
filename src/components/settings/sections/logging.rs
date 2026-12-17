@@ -1220,7 +1220,7 @@ pub fn render_logging_section<T: 'static>(
         true,
         settings_summary_disclosure(
             HISTORY_FILES_DISCLOSURE,
-            "Files and folders",
+            "History and log files",
             files_summary,
             &files_disclosure,
             cx,
@@ -1716,7 +1716,7 @@ fn render_latest_log_preview_for_host<T: 'static>(
                 .child(
                     div()
                         .text_xs()
-                        .font_family("monospace")
+                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .text_color(colors::text_muted())
                         .text_ellipsis()
                         .child(path_label),
@@ -1741,7 +1741,7 @@ fn render_latest_log_preview_for_host<T: 'static>(
                         .border_color(colors::border())
                         .overflow_y_scroll()
                         .text_xs()
-                        .font_family("monospace")
+                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .line_height(relative(1.35))
                         .text_color(if is_empty {
                             colors::text_muted()
@@ -1938,7 +1938,7 @@ fn render_log_search_field<T: 'static>(
         .id(SharedString::from(READABLE_LOG_SEARCH.control_id))
         .w_full()
         .min_w_0()
-        .font_family("monospace")
+        .font_family(echo_chat_render::text_run_intern::mono_font_family())
         .when_some(input, |field, input| {
             field
                 .capture_action(cx.listener(move |_this, _: &Escape, window, cx| {
@@ -2169,7 +2169,7 @@ fn render_log_search_results<T: 'static>(
                                 .child(
                                     div()
                                         .text_xs()
-                                        .font_family("monospace")
+                                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                         .text_color(colors::text_secondary())
                                         .child(entry.line),
                                 ),
@@ -2425,7 +2425,7 @@ fn render_global_log_search_results<T: 'static>(
                                 .child(
                                     div()
                                         .text_xs()
-                                        .font_family("monospace")
+                                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                         .text_color(colors::text_muted())
                                         .text_ellipsis()
                                         .child(path_label),
@@ -2433,7 +2433,7 @@ fn render_global_log_search_results<T: 'static>(
                                 .child(
                                     div()
                                         .text_xs()
-                                        .font_family("monospace")
+                                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                         .text_color(colors::text_secondary())
                                         .child(entry.line),
                                 ),

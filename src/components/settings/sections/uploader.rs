@@ -6,10 +6,10 @@ use crate::backend::image_uploader::{
 use crate::components::settings::editor_state::{EditorSnapshot, EditorState};
 use crate::components::settings::settings_navigation::SettingDescriptor;
 use crate::components::settings::widgets::{
-    SettingsMetrics, SettingsPageUi, empty_state, labelled_toggle, quiet_action_button,
-    setting_reset, setting_reset_with_window, setting_row_with_control_width, setting_target,
-    settings_defaults, settings_disclosure_with_layout, settings_group, settings_group_contents,
-    settings_subheading, settings_subtopic, settings_summary_disclosure,
+    SettingsMetrics, SettingsPageUi, empty_state, quiet_action_button, setting_reset,
+    setting_reset_with_window, setting_row_with_enabled, setting_target, settings_defaults,
+    settings_disclosure_with_layout, settings_group, settings_group_contents, settings_subheading,
+    settings_subtopic, settings_summary_disclosure, toggle_with_enabled,
 };
 use crate::components::ui::ButtonExt;
 use crate::components::ui::PressToClick;
@@ -1382,6 +1382,7 @@ pub fn render_uploader_section<T: 'static>(
         inputs.placeholder_seen.set(false);
     }
     let history = ui.disclosure(UPLOAD_HISTORY_DISCLOSURE, cx);
+    let uploader_on = config.enabled;
     let more_modified = usize::from(
         config.drag_drop_upload_enabled != defaults.image_uploader.drag_drop_upload_enabled,
     ) + usize::from(
@@ -1416,11 +1417,11 @@ pub fn render_uploader_section<T: 'static>(
         .gap(px(SettingsMetrics::GROUP_GAP))
         .child(settings_group(
             "uploads",
-            "Uploads",
+            "Image uploads",
             true,
             settings_group_contents(
                 "uploads-content",
-                "Uploads",
+                "Image uploads",
                 false,
                 div()
                     .w_full()
@@ -1433,7 +1434,7 @@ pub fn render_uploader_section<T: 'static>(
                             UPLOADER_ENABLED,
                             (config.enabled, defaults.image_uploader.enabled),
                             "Use the selected provider for pasted or dropped images.",
-                            stacked,
+                            (true, stacked),
                             cx,
                             move |enabled, cx| {
                                 persist_enabled_change(enabled, cx.entity_id().as_u64());
@@ -1450,29 +1451,29 @@ pub fn render_uploader_section<T: 'static>(
                     ))
                     .child(setting_target(
                         UPLOADER_PROVIDER,
-                        setting_row_with_control_width(
+                        setting_row_with_enabled(
                             UPLOADER_PROVIDER.id,
                             UPLOADER_PROVIDER.label,
                             Some(
                                 "Choose a preset or use Custom for a request and response mapping.",
                             ),
-                            render_provider_dropdown(inputs, &custom_provider, cx),
+                            render_provider_dropdown(inputs, &custom_provider, uploader_on, cx),
                             uploader_mapping_modified(&config, &defaults.image_uploader),
-                            uploader_mapping_modified(&config, &defaults.image_uploader).then(
-                                || {
-                                    let inputs = inputs.clone();
-                                    setting_reset_with_window(
-                                        "reset-uploader-provider",
-                                        UPLOADER_PROVIDER.label,
-                                        cx,
-                                        move |window, cx| {
-                                            reset_uploader_mapping(&inputs, window, cx)
-                                        },
-                                    )
-                                },
-                            ),
+                            (uploader_on
+                                && uploader_mapping_modified(&config, &defaults.image_uploader))
+                            .then(|| {
+                                let inputs = inputs.clone();
+                                setting_reset_with_window(
+                                    "reset-uploader-provider",
+                                    UPLOADER_PROVIDER.label,
+                                    cx,
+                                    move |window, cx| reset_uploader_mapping(&inputs, window, cx),
+                                )
+                            }),
                             stacked,
-                            320.0,
+                            SettingsMetrics::ROW_CONTROL_WIDTH,
+                            false,
+                            uploader_on,
                         ),
                     ))
                     .when_some(uploader_status(cx.entity_id().as_u64()), |body, status| {
@@ -1487,7 +1488,7 @@ pub fn render_uploader_section<T: 'static>(
                                 defaults.image_uploader.paste_upload_enabled,
                             ),
                             "Upload image data pasted into chat.",
-                            stacked,
+                            (uploader_on, stacked),
                             cx,
                             |enabled, cx| {
                                 persist_toggle_change(cx.entity_id().as_u64(), |config| {
@@ -1506,7 +1507,11 @@ pub fn render_uploader_section<T: 'static>(
                     ))
                     .child(setting_target(
                         UPLOADER_ASK_PASTE,
-                        uploader_ask_paste_row(stacked, cx),
+                        uploader_ask_paste_row(
+                            uploader_on && config.paste_upload_enabled,
+                            stacked,
+                            cx,
+                        ),
                     ))
                     .child(settings_disclosure_with_layout(
                         UPLOADS_MORE_DISCLOSURE,
@@ -1566,24 +1571,19 @@ fn uploader_toggle_row<
     descriptor: SettingDescriptor,
     (value, default): (bool, bool),
     help: &'static str,
-    stacked: bool,
+    (enabled, stacked): (bool, bool),
     cx: &mut Context<T>,
     on_change: F,
     on_reset: G,
 ) -> impl IntoElement + use<T, F, G> {
-    crate::components::settings::widgets::setting_compact_row(
+    setting_row_with_enabled(
         descriptor.id,
         descriptor.label,
         Some(help),
-        labelled_toggle(
-            descriptor.control_id,
-            descriptor.label,
-            value,
-            cx,
-            on_change,
-        ),
+        toggle_with_enabled(descriptor.control_id, value, enabled, cx, on_change)
+            .aria_label(descriptor.label),
         value != default,
-        (value != default).then(|| {
+        (enabled && value != default).then(|| {
             setting_reset(
                 format!("reset-{}", descriptor.control_id),
                 descriptor.label,
@@ -1592,31 +1592,36 @@ fn uploader_toggle_row<
             )
         }),
         stacked,
+        SettingsMetrics::ROW_CONTROL_WIDTH,
+        true,
+        enabled,
     )
 }
 
 fn uploader_ask_paste_row<T: 'static>(
+    enabled: bool,
     stacked: bool,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let value = crate::backend::settings::get_ask_before_paste_upload();
     let default = settings_defaults().ask_before_paste_upload;
-    crate::components::settings::widgets::setting_compact_row(
+    setting_row_with_enabled(
         UPLOADER_ASK_PASTE.id,
         UPLOADER_ASK_PASTE.label,
         Some("Confirm every clipboard image before it is sent to the image host."),
-        labelled_toggle(
+        toggle_with_enabled(
             UPLOADER_ASK_PASTE.control_id,
-            UPLOADER_ASK_PASTE.label,
             value,
+            enabled,
             cx,
             |enabled, cx| {
                 crate::backend::settings::set_ask_before_paste_upload(enabled);
                 cx.notify();
             },
-        ),
+        )
+        .aria_label(UPLOADER_ASK_PASTE.label),
         value != default,
-        (value != default).then(|| {
+        (enabled && value != default).then(|| {
             setting_reset(
                 "reset-uploader-ask-paste",
                 UPLOADER_ASK_PASTE.label,
@@ -1628,6 +1633,9 @@ fn uploader_ask_paste_row<T: 'static>(
             )
         }),
         stacked,
+        SettingsMetrics::ROW_CONTROL_WIDTH,
+        true,
+        enabled,
     )
 }
 
@@ -1637,6 +1645,7 @@ fn render_upload_options<T: 'static>(
     stacked: bool,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
+    let enabled = config.enabled;
     div()
         .w_full()
         .min_w_0()
@@ -1652,7 +1661,7 @@ fn render_upload_options<T: 'static>(
                     defaults.drag_drop_upload_enabled,
                 ),
                 "Upload files dropped into chat.",
-                stacked,
+                (enabled, stacked),
                 cx,
                 |enabled, cx| {
                     persist_toggle_change(cx.entity_id().as_u64(), |config| {
@@ -1677,7 +1686,7 @@ fn render_upload_options<T: 'static>(
                     defaults.copy_link_after_upload,
                 ),
                 "Copy the resolved image link after a successful upload.",
-                stacked,
+                (enabled, stacked),
                 cx,
                 |enabled, cx| {
                     persist_toggle_change(cx.entity_id().as_u64(), |config| {
@@ -1702,7 +1711,7 @@ fn render_upload_options<T: 'static>(
                     defaults.ask_before_large_upload,
                 ),
                 "Ask before uploads at least half of the configured maximum size.",
-                stacked,
+                (enabled, stacked),
                 cx,
                 |enabled, cx| {
                     persist_toggle_change(cx.entity_id().as_u64(), |config| {
@@ -2052,9 +2061,13 @@ fn render_history_action<T: 'static, F: Fn(&mut Context<T>) + 'static>(
 fn render_provider_dropdown<T: 'static>(
     inputs: &UploaderEditorInputs,
     custom_provider: &crate::components::settings::widgets::SettingsDisclosureState,
+    enabled: bool,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let selected = UploaderPreset::identify(&crate::backend::settings::get_image_uploader_config());
+    if !enabled {
+        inputs.preset_menu_open.set(false);
+    }
     let is_open = inputs.preset_menu_open.get();
     let menu_open_for_trigger = Rc::clone(&inputs.preset_menu_open);
     let menu_open_for_close = Rc::clone(&inputs.preset_menu_open);
@@ -2115,20 +2128,6 @@ fn render_provider_dropdown<T: 'static>(
                 .aria_label(UPLOADER_PROVIDER.label)
                 .aria_value(SharedString::from(selected.label()))
                 .aria_expanded(is_open)
-                .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                    accessible_toggle(window, cx)
-                })
-                .on_a11y_action(AccessibleAction::Expand, move |_, window, cx| {
-                    expand_open.set(true);
-                    expand_nav.reset();
-                    window.focus(&expand_focus, cx);
-                    window.refresh();
-                })
-                .on_a11y_action(AccessibleAction::Collapse, move |_, window, _| {
-                    collapse_open.set(false);
-                    collapse_nav.reset();
-                    window.refresh();
-                })
                 .w_full()
                 .min_h(px(SettingsMetrics::INPUT_MIN_HEIGHT))
                 .px(px(SettingsMetrics::INPUT_PADDING_X))
@@ -2163,27 +2162,55 @@ fn render_provider_dropdown<T: 'static>(
                         .text_color(colors::text_primary())
                         .child(if is_open { "▴" } else { "▾" }),
                 )
-                .hover(|style| style.border_color(colors::accent()))
-                .tab_index(0)
                 .map(|trigger| {
-                    crate::components::ui::accessibility::accessible_focus(trigger, focus.clone())
-                })
-                .map(|trigger| {
-                    if is_open {
-                        trigger
-                            .on_press_click(move |_, window, cx| toggle(window, cx))
-                            .menu_keyboard(&focus, &nav, actions.clone(), move |window, _| {
-                                menu_open_for_close.set(false);
-                                window.refresh();
-                            })
-                    } else {
-                        trigger.on_activate(move |_, window, cx| toggle(window, cx))
+                    if !enabled {
+                        return trigger.disabled_button();
                     }
-                })
-                .focus_visible(|style| {
-                    style.shadow(crate::components::ui::focus_ring(
-                        colors::settings_group_surface(),
-                    ))
+                    trigger
+                        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                            accessible_toggle(window, cx)
+                        })
+                        .on_a11y_action(AccessibleAction::Expand, move |_, window, cx| {
+                            expand_open.set(true);
+                            expand_nav.reset();
+                            window.focus(&expand_focus, cx);
+                            window.refresh();
+                        })
+                        .on_a11y_action(AccessibleAction::Collapse, move |_, window, _| {
+                            collapse_open.set(false);
+                            collapse_nav.reset();
+                            window.refresh();
+                        })
+                        .hover(|style| style.border_color(colors::accent()))
+                        .tab_index(0)
+                        .map(|trigger| {
+                            crate::components::ui::accessibility::accessible_focus(
+                                trigger,
+                                focus.clone(),
+                            )
+                        })
+                        .map(|trigger| {
+                            if is_open {
+                                trigger
+                                    .on_press_click(move |_, window, cx| toggle(window, cx))
+                                    .menu_keyboard(
+                                        &focus,
+                                        &nav,
+                                        actions.clone(),
+                                        move |window, _| {
+                                            menu_open_for_close.set(false);
+                                            window.refresh();
+                                        },
+                                    )
+                            } else {
+                                trigger.on_activate(move |_, window, cx| toggle(window, cx))
+                            }
+                        })
+                        .focus_visible(|style| {
+                            style.shadow(crate::components::ui::focus_ring(
+                                colors::settings_group_surface(),
+                            ))
+                        })
                 }),
         )
         .when(is_open, |dropdown| {
@@ -2216,19 +2243,14 @@ fn render_provider_dropdown<T: 'static>(
                             .zip(actions.clone())
                             .enumerate()
                             .map(|(index, (preset, action))| {
-                                let accessible = action.clone();
                                 menu_item(
                                     SharedString::from(format!("uploader-provider-{:?}", preset)),
                                     index,
                                     &inputs.preset_menu_nav,
                                     action,
                                 )
-                                .role(Role::MenuItem)
                                 .aria_label(preset.label())
                                 .aria_selected(preset == selected)
-                                .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                                    accessible(window, cx);
-                                })
                                 .py(px(SettingsMetrics::COMPACT_BUTTON_PADDING_Y))
                                 .flex_col()
                                 .items_start()
@@ -2464,7 +2486,7 @@ fn render_labeled_text_box<T: 'static>(
                 .flex()
                 .items_center()
                 .text_size(px(SettingsMetrics::LABEL_TEXT))
-                .font_family("monospace")
+                .font_family(echo_chat_render::text_run_intern::mono_font_family())
                 .capture_action(cx.listener(move |_this, _: &Escape, window, cx| {
                     revert_uploader_field(field, &input_for_escape, window, cx);
                     cx.stop_propagation();

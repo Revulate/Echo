@@ -98,7 +98,7 @@ fn drop_proxy_input_for_host(owner: EntityId) {
     }
 }
 
-/// Render Advanced › Network.
+/// Render Advanced › Network proxy.
 pub fn render_proxy_section<T: 'static>(
     ui: &mut SettingsPageUi,
     window: &mut Window,
@@ -136,7 +136,7 @@ pub fn render_proxy_section<T: 'static>(
 
     settings_group(
         "advanced-network",
-        "Network",
+        "Network proxy",
         true,
         div()
             .w_full()
@@ -317,7 +317,7 @@ fn render_proxy_url_input<T: 'static>(
         .h(px(
             crate::components::settings::widgets::SettingsMetrics::INPUT_MIN_HEIGHT,
         ))
-        .font_family("monospace")
+        .font_family(echo_chat_render::text_run_intern::mono_font_family())
         .when_some(input, |body, input| {
             let input_for_escape = input.clone();
             body.capture_action(cx.listener(move |_this, _: &Escape, window, cx| {

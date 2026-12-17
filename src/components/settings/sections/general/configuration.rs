@@ -77,7 +77,7 @@ pub(super) fn render_configuration_actions<T: 'static>(
                 ))
                 .child(settings_summary_disclosure(
                     "advanced-configuration-files",
-                    "Files and folders",
+                    "Settings files",
                     "Settings and backups",
                     &files_disclosure,
                     cx,
@@ -468,7 +468,9 @@ fn render_backups_group<T: 'static>(
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_family("monospace")
+                                    .font_family(
+                                        echo_chat_render::text_run_intern::mono_font_family(),
+                                    )
                                     .text_color(colors::text_primary())
                                     .truncate()
                                     .child(filename_display),

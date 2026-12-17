@@ -11,7 +11,7 @@ use crate::components::settings::widgets::{
     settings_disclosure, settings_group, settings_select, slider,
 };
 use crate::theme::colors;
-use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
+use crate::theme::tokens::{Radii, RadiiPixels, Sizes, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::path::Path;
@@ -647,7 +647,7 @@ fn render_appearance_preview(
     let alternate_backgrounds = settings::get_alternate_message_backgrounds();
 
     render_preview_shell(
-        "Live appearance preview",
+        "Live preview",
         vec![
             render_preview_message(
                 timestamp.as_deref(),
@@ -1271,9 +1271,14 @@ fn render_theme_preset_cards<T: 'static>(
         value: &'static str,
         label: &'static str,
         subtitle: &'static str,
-        bg: u32,
-        sidebar: u32,
-        line: u32,
+        colors: ThemeCardColors,
+    }
+
+    /// The built-in themes preview their live surfaces, so a card cannot drift
+    /// from the theme it selects; the other cards are illustrations.
+    enum ThemeCardColors {
+        Live(colors::ThemeMode),
+        Fixed { bg: u32, sidebar: u32, line: u32 },
     }
 
     const CARDS: [ThemeCardSpec; 6] = [
@@ -1281,49 +1286,49 @@ fn render_theme_preset_cards<T: 'static>(
             value: "Midnight",
             label: "Midnight",
             subtitle: "True black",
-            bg: 0x050507,
-            sidebar: 0x0e0e13,
-            line: 0xf4f4f6,
+            colors: ThemeCardColors::Live(colors::ThemeMode::Midnight),
         },
         ThemeCardSpec {
             value: "Dark",
             label: "Dark",
             subtitle: "Balanced",
-            bg: 0x131318,
-            sidebar: 0x1c1c25,
-            line: 0xefeff1,
+            colors: ThemeCardColors::Live(colors::ThemeMode::Dark),
         },
         ThemeCardSpec {
             value: "Light",
             label: "Light",
             subtitle: "Daytime",
-            bg: 0xf5f6f9,
-            sidebar: 0xe6e8ef,
-            line: 0x18181c,
+            colors: ThemeCardColors::Live(colors::ThemeMode::Light),
         },
         ThemeCardSpec {
             value: "System",
             label: "System",
             subtitle: "Follow OS",
-            bg: 0x16171d,
-            sidebar: 0xe6e8ef,
-            line: 0xa1a1b5,
+            colors: ThemeCardColors::Fixed {
+                bg: 0x16171d,
+                sidebar: 0xe6e8ef,
+                line: 0xa1a1b5,
+            },
         },
         ThemeCardSpec {
             value: "Custom",
             label: "Custom",
             subtitle: "Tinted",
-            bg: 0x141926,
-            sidebar: 0x1e273a,
-            line: 0xeef2ff,
+            colors: ThemeCardColors::Fixed {
+                bg: 0x141926,
+                sidebar: 0x1e273a,
+                line: 0xeef2ff,
+            },
         },
         ThemeCardSpec {
             value: "Theme File",
             label: "Theme File",
             subtitle: "External JSON",
-            bg: 0x101318,
-            sidebar: 0x1a202a,
-            line: 0xd4d8e4,
+            colors: ThemeCardColors::Fixed {
+                bg: 0x101318,
+                sidebar: 0x1a202a,
+                line: 0xd4d8e4,
+            },
         },
     ];
 
@@ -1336,6 +1341,15 @@ fn render_theme_preset_cards<T: 'static>(
         .gap(px(Spacing::SM))
         .children(CARDS.iter().map(|card| {
             let is_selected = current_theme.eq_ignore_ascii_case(card.value);
+            let (card_bg, card_sidebar, card_line): (Hsla, Hsla, Hsla) = match card.colors {
+                ThemeCardColors::Live(mode) => {
+                    let preview = colors::theme_preview_surfaces(mode);
+                    (preview.background, preview.sidebar, preview.text)
+                }
+                ThemeCardColors::Fixed { bg, sidebar, line } => {
+                    (rgb(bg).into(), rgb(sidebar).into(), rgb(line).into())
+                }
+            };
             let value = card.value.to_string();
             let id = SharedString::from(format!(
                 "theme-preset-{}",
@@ -1383,9 +1397,9 @@ fn render_theme_preset_cards<T: 'static>(
                         .overflow_hidden()
                         .border_1()
                         .border_color(colors::border_subtle())
-                        .bg(rgb(card.bg))
+                        .bg(card_bg)
                         .flex()
-                        .child(div().w(px(14.0)).h_full().bg(rgb(card.sidebar)))
+                        .child(div().w(px(14.0)).h_full().bg(card_sidebar))
                         .child(
                             div()
                                 .flex_1()
@@ -1400,14 +1414,14 @@ fn render_theme_preset_cards<T: 'static>(
                                         .h(px(3.0))
                                         .w_full()
                                         .rounded(px(1.5))
-                                        .bg(Hsla::from(rgb(card.line)).opacity(0.35)),
+                                        .bg(card_line.opacity(0.35)),
                                 )
                                 .child(
                                     div()
                                         .h(px(3.0))
                                         .w(px(40.0))
                                         .rounded(px(1.5))
-                                        .bg(Hsla::from(rgb(card.line)).opacity(0.22)),
+                                        .bg(card_line.opacity(0.22)),
                                 ),
                         ),
                 )
@@ -1436,7 +1450,22 @@ fn render_theme_preset_cards<T: 'static>(
                                 ),
                         )
                         .when(is_selected, |row| {
-                            row.child(div().size(px(6.0)).rounded(Radii::full()).bg(accent))
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .size(px(Sizes::ICON_MD))
+                                    .rounded(Radii::full())
+                                    .bg(accent)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path("icons/check.svg")
+                                            .size(px(Sizes::ICON_XS))
+                                            .text_color(colors::text_on_accent_contrast()),
+                                    ),
+                            )
                         }),
                 )
         }))
@@ -1446,7 +1475,8 @@ fn render_accent_quick_swatches<T: 'static>(
     current_accent: &str,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
-    const SWATCHES: [(&str, &str); 7] = [
+    const SWATCHES: [(&str, &str); 8] = [
+        ("Echo default", settings::DEFAULT_ACCENT_COLOR),
         ("Echo Pink", "#ff0066"),
         ("Twitch Purple", "#9146ff"),
         ("Cobalt", "#3b82f6"),
@@ -1542,8 +1572,8 @@ pub fn render_appearance_theme_colors<T: 'static>(
         .gap(px(SettingsMetrics::GROUP_GAP))
         .child(settings_group(
             "appearance-theme",
-            "Appearance",
-            false,
+            "Theme & colors",
+            true,
             div()
                 .flex()
                 .flex_col()
@@ -2136,7 +2166,7 @@ pub fn render_appearance_motion<T: 'static>(
     settings_group(
         "appearance-motion",
         "Motion",
-        false,
+        true,
         div().flex().flex_col().gap_2().child(setting_target(
             REDUCE_DECORATIVE_MOTION,
             crate::components::settings::widgets::setting_compact_row(
@@ -2195,8 +2225,8 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
         .gap(px(SettingsMetrics::GROUP_GAP))
         .child(settings_group(
             "appearance-sizing",
-            "Sizing and tabs",
-            false,
+            "Tabs & sizing",
+            true,
             div()
                 .flex()
                 .flex_col()

@@ -65,8 +65,8 @@ pub fn render_updates_section<T: 'static>(
         SettingsSubsectionId::UpdateChecks,
         settings_group(
             "general-updates",
-            "Updates",
-            false,
+            "Update checks",
+            true,
             div()
                 .w_full()
                 .min_w_0()

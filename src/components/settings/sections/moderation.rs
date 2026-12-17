@@ -1,6 +1,7 @@
 //! Moderation settings section.
 
 use super::render_editor_footer;
+use crate::backend::settings::AutomodMatchHighlightStyle;
 use crate::backend::{self, mod_buttons::ModButtonConfig};
 use crate::components::settings::draft_input::{DraftField, DraftInput};
 use crate::components::settings::editor_state::{EditorSnapshot, EditorState};
@@ -9,8 +10,9 @@ use crate::components::settings::settings_navigation::{
 };
 use crate::components::settings::settings_page::SettingsPage;
 use crate::components::settings::widgets::{
-    SettingsPageUi, button as render_button, empty_state, labelled_toggle, quiet_action_button,
-    setting_reset, setting_target, settings_defaults, settings_group, settings_group_contents,
+    SelectOption, SettingsMetrics, SettingsPageUi, SettingsSelectState, button as render_button,
+    empty_state, labelled_toggle, quiet_action_button, setting_reset, setting_row, setting_target,
+    settings_defaults, settings_group, settings_group_contents, settings_select,
     settings_subheading, settings_summary_disclosure,
 };
 use crate::theme::colors;
@@ -91,18 +93,46 @@ const EDIT_STREAM_INFO_HEADER_BTN: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
-/// Moderation › User card.
+const AUTOMOD_HIGHLIGHT_STYLE: SettingDescriptor = SettingDescriptor {
+    id: "moderation.automod-highlight-style",
+    label: "Flagged-term style",
+    aliases: &[
+        "automod",
+        "flagged",
+        "span",
+        "highlight",
+        "outline",
+        "underline",
+    ],
+    control_id: "mod-automod-highlight-style",
+    disclosures: &[],
+};
+
+const DEFAULT_COMMERCIAL_LENGTH: SettingDescriptor = SettingDescriptor {
+    id: "moderation.default-commercial-length",
+    label: "Default commercial length",
+    aliases: &["commercial", "advert", "/commercial", "duration"],
+    control_id: "mod-default-commercial-length",
+    disclosures: &[],
+};
+
+/// Moderation › User card: the user-card, AutoMod, moderation-behavior and
+/// channel-tool groups that share the page's first anchor.
 pub const MODERATION_USER_CARD_SETTINGS: &[SettingDescriptor] = &[
     SHOW_PRONOUNS,
     SHOW_FOLLOW_DATE,
     SHOW_FOLLOWER_COUNT,
-    STACK_TIMEOUT_NOTICES,
-    FORWARD_REDEMPTIONS_TO_MENTIONS,
     AUTOMOD_SHOW_REASON,
+    AUTOMOD_HIGHLIGHT_STYLE,
     AUTOMOD_SHOW_CONTEXT,
     AUTOMOD_SHOW_SHORTCUT_HINTS,
+    STACK_TIMEOUT_NOTICES,
+    FORWARD_REDEMPTIONS_TO_MENTIONS,
     EDIT_STREAM_INFO_HEADER_BTN,
+    DEFAULT_COMMERCIAL_LENGTH,
 ];
+
+const COMMERCIAL_LENGTHS: [u32; 6] = [30, 60, 90, 120, 150, 180];
 
 const MOD_BUTTON_LABEL: SettingDescriptor = SettingDescriptor {
     id: "moderation.button-label",
@@ -179,225 +209,290 @@ pub fn render_moderation_section<T: 'static>(
 ) -> SettingsPage {
     let buttons = backend::settings::get_mod_buttons();
     let editor = editor_snapshot();
-    let show_pronouns = backend::settings::get_show_pronouns();
-    let show_follow_date = backend::settings::get_show_follow_date();
-    let show_follower_count = backend::settings::get_show_follower_count();
     let defaults = settings_defaults();
+    let stacked = ui.stacked;
+    let highlight_select = ui.select(AUTOMOD_HIGHLIGHT_STYLE.control_id, cx);
+    let commercial_select = ui.select(DEFAULT_COMMERCIAL_LENGTH.control_id, cx);
+
+    let user_cards = moderation_group(
+        "moderation-user-cards",
+        "User cards",
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(render_user_card_toggle(
+                SHOW_PRONOUNS,
+                "Show cached pronouns on user cards when available.",
+                backend::settings::get_show_pronouns(),
+                defaults.show_pronouns,
+                stacked,
+                cx,
+                backend::settings::set_show_pronouns,
+            ))
+            .child(render_user_card_toggle(
+                SHOW_FOLLOW_DATE,
+                "Show the followed-at date in local time when Twitch returns it (broadcaster and channel moderators only).",
+                backend::settings::get_show_follow_date(),
+                defaults.show_follow_date,
+                stacked,
+                cx,
+                backend::settings::set_show_follow_date,
+            ))
+            .child(render_user_card_toggle(
+                SHOW_FOLLOWER_COUNT,
+                "Show the follower total when Twitch returns it.",
+                backend::settings::get_show_follower_count(),
+                defaults.show_follower_count,
+                stacked,
+                cx,
+                backend::settings::set_show_follower_count,
+            )),
+    );
+
+    let automod = moderation_group(
+        "moderation-automod",
+        "AutoMod",
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(render_user_card_toggle(
+                AUTOMOD_SHOW_REASON,
+                "Show AutoMod category, severity level, and flagged-term spans in Activity review.",
+                backend::settings::get_automod_show_reason(),
+                defaults.automod_show_reason,
+                stacked,
+                cx,
+                backend::settings::set_automod_show_reason,
+            ))
+            .child(render_automod_highlight_style_row(
+                defaults.automod_match_highlight_style,
+                &highlight_select,
+                stacked,
+                cx,
+            ))
+            .child(render_user_card_toggle(
+                AUTOMOD_SHOW_CONTEXT,
+                "Show the sender's recent channel messages inside AutoMod review cards.",
+                backend::settings::get_automod_show_context(),
+                defaults.automod_show_context,
+                stacked,
+                cx,
+                backend::settings::set_automod_show_context,
+            ))
+            .child(render_user_card_toggle(
+                AUTOMOD_SHOW_SHORTCUT_HINTS,
+                "Display keyboard shortcut hints on AutoMod review action buttons.",
+                backend::settings::get_automod_show_shortcut_hints(),
+                defaults.automod_show_shortcut_hints,
+                stacked,
+                cx,
+                backend::settings::set_automod_show_shortcut_hints,
+            )),
+    );
+
+    let behavior = moderation_group(
+        "moderation-behavior",
+        "Moderation behavior",
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(render_user_card_toggle(
+                STACK_TIMEOUT_NOTICES,
+                "Merge repeated timeouts for the same user into a single stacked notice row.",
+                backend::settings::get_stack_timeout_notices(),
+                defaults.stack_timeout_notices,
+                stacked,
+                cx,
+                backend::settings::set_stack_timeout_notices,
+            ))
+            .child(render_user_card_toggle(
+                FORWARD_REDEMPTIONS_TO_MENTIONS,
+                "Forward channel point redemptions (including non-text rewards) into Activity Mentions.",
+                backend::settings::get_forward_redemptions_to_mentions(),
+                defaults.forward_redemptions_to_mentions,
+                stacked,
+                cx,
+                backend::settings::set_forward_redemptions_to_mentions,
+            )),
+    );
+
+    let channel_tools = moderation_group(
+        "moderation-channel-tools",
+        "Channel tools",
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(render_user_card_toggle(
+                EDIT_STREAM_INFO_HEADER_BTN,
+                "Show a quick Edit button in split headers to open Edit Stream Info and commercials.",
+                backend::settings::get_show_edit_stream_info_button_in_split_header(),
+                defaults.show_edit_stream_info_button_in_split_header,
+                stacked,
+                cx,
+                backend::settings::set_show_edit_stream_info_button_in_split_header,
+            ))
+            .child(render_commercial_length_row(
+                defaults.default_commercial_duration,
+                &commercial_select,
+                stacked,
+                cx,
+            )),
+    );
 
     SettingsPage::new(SettingsSectionId::Moderation)
         .subsection(
             SettingsSubsectionId::UserCard,
-            settings_group(
-                "moderation-user-cards",
-                "User cards",
-                false,
-                settings_group_contents(
-                    "moderation-user-card-settings",
-                    "User cards",
-                    true,
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(render_user_card_toggle(
-                            SHOW_PRONOUNS,
-                            "Show cached pronouns on user cards when available.",
-                            show_pronouns,
-                            defaults.show_pronouns,
-                            ui.stacked,
-                            cx,
-                            backend::settings::set_show_pronouns,
-                        ))
-                        .child(render_user_card_toggle(
-                            SHOW_FOLLOW_DATE,
-                            "Show the followed-at date in local time when Twitch returns it (broadcaster and channel moderators only).",
-                            show_follow_date,
-                            defaults.show_follow_date,
-                            ui.stacked,
-                            cx,
-                            backend::settings::set_show_follow_date,
-                        ))
-                        .child(render_user_card_toggle(
-                            SHOW_FOLLOWER_COUNT,
-                            "Show the follower total when Twitch returns it.",
-                            show_follower_count,
-                            defaults.show_follower_count,
-                            ui.stacked,
-                            cx,
-                            backend::settings::set_show_follower_count,
-                        ))
-                        .child(render_user_card_toggle(
-                            STACK_TIMEOUT_NOTICES,
-                            "Merge repeated timeouts for the same user into a single stacked notice row.",
-                            backend::settings::get_stack_timeout_notices(),
-                            defaults.stack_timeout_notices,
-                            ui.stacked,
-                            cx,
-                            backend::settings::set_stack_timeout_notices,
-                        ))
-                        .child(render_user_card_toggle(
-                            FORWARD_REDEMPTIONS_TO_MENTIONS,
-                            "Forward channel point redemptions (including non-text rewards) into Activity Mentions.",
-                            backend::settings::get_forward_redemptions_to_mentions(),
-                            defaults.forward_redemptions_to_mentions,
-                            ui.stacked,
-                            cx,
-                            backend::settings::set_forward_redemptions_to_mentions,
-                        ))
-                        .child(render_user_card_toggle(
-                            AUTOMOD_SHOW_REASON,
-                            "Show AutoMod category, severity level, and flagged-term spans in Activity review.",
-                            backend::settings::get_automod_show_reason(),
-                            defaults.automod_show_reason,
-                            ui.stacked,
-                            cx,
-                            backend::settings::set_automod_show_reason,
-                        ))
-                        .child(render_user_card_toggle(
-                            AUTOMOD_SHOW_CONTEXT,
-                            "Show the sender's recent channel messages inside AutoMod review cards.",
-                            backend::settings::get_automod_show_context(),
-                            defaults.automod_show_context,
-                            ui.stacked,
-                            cx,
-                            backend::settings::set_automod_show_context,
-                        ))
-                        .child(render_user_card_toggle(
-                            AUTOMOD_SHOW_SHORTCUT_HINTS,
-                            "Display keyboard shortcut hints on AutoMod review action buttons.",
-                            backend::settings::get_automod_show_shortcut_hints(),
-                            defaults.automod_show_shortcut_hints,
-                            ui.stacked,
-                            cx,
-                            backend::settings::set_automod_show_shortcut_hints,
-                        ))
-                        .child(render_user_card_toggle(
-                            EDIT_STREAM_INFO_HEADER_BTN,
-                            "Show a quick Edit button in split headers to open Edit Stream Info and commercials.",
-                            backend::settings::get_show_edit_stream_info_button_in_split_header(),
-                            defaults.show_edit_stream_info_button_in_split_header,
-                            ui.stacked,
-                            cx,
-                            backend::settings::set_show_edit_stream_info_button_in_split_header,
-                        ))
-                        .child({
-                            let active_dur = backend::settings::get_default_commercial_duration();
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .pt_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(colors::text_secondary())
-                                        .child("Default /commercial length:"),
-                                )
-                                .children([30u32, 60, 90, 120, 150, 180].into_iter().map(|secs| {
-                                    let is_active = active_dur == secs;
-                                    div()
-                                        .id(SharedString::from(format!("default-comm-{secs}")))
-                                        .cursor_pointer()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(crate::theme::tokens::Radii::sm())
-                                        .border_1()
-                                        .border_color(if is_active {
-                                            colors::accent()
-                                        } else {
-                                            colors::border_subtle()
-                                        })
-                                        .bg(if is_active {
-                                            colors::accent().opacity(0.16)
-                                        } else {
-                                            colors::bg_surface()
-                                        })
-                                        .text_xs()
-                                        .text_color(if is_active {
-                                            colors::text_primary()
-                                        } else {
-                                            colors::text_muted()
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |_this, _ev, _window, cx| {
-                                                backend::settings::set_default_commercial_duration(
-                                                    secs,
-                                                );
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(format!("{secs}s"))
-                                }))
-                        })
-                        .child({
-                            use backend::settings::AutomodMatchHighlightStyle;
-                            let active_style = backend::settings::get_automod_match_highlight_style();
-                            let styles = [
-                                (AutomodMatchHighlightStyle::None, "None"),
-                                (AutomodMatchHighlightStyle::Fill, "Fill"),
-                                (AutomodMatchHighlightStyle::Outline, "Outline"),
-                                (AutomodMatchHighlightStyle::OutlineAndFill, "Outline + Fill"),
-                                (AutomodMatchHighlightStyle::Underline, "Underline"),
-                            ];
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .pt_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(colors::text_secondary())
-                                        .child("AutoMod flagged-span style:"),
-                                )
-                                .children(styles.into_iter().enumerate().map(|(idx, (style, label))| {
-                                    let is_active = active_style == style;
-                                    div()
-                                        .id(("automod-hl-style", idx))
-                                        .cursor_pointer()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(crate::theme::tokens::Radii::sm())
-                                        .border_1()
-                                        .border_color(if is_active {
-                                            colors::accent()
-                                        } else {
-                                            colors::border_subtle()
-                                        })
-                                        .bg(if is_active {
-                                            colors::accent().opacity(0.16)
-                                        } else {
-                                            colors::bg_surface()
-                                        })
-                                        .text_xs()
-                                        .text_color(if is_active {
-                                            colors::text_primary()
-                                        } else {
-                                            colors::text_muted()
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |_this, _ev, _window, cx| {
-                                                backend::settings::set_automod_match_highlight_style(
-                                                    style,
-                                                );
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(label)
-                                }))
-                        }),
-                ),
-            ),
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(SettingsMetrics::GROUP_GAP))
+                .child(user_cards)
+                .child(automod)
+                .child(behavior)
+                .child(channel_tools),
         )
         .subsection(
             SettingsSubsectionId::ModerationButtons,
             render_moderation_buttons_block(buttons, editor, ui, window, cx),
         )
+}
+
+/// One headed group card of the Moderation page.
+fn moderation_group(id: &'static str, label: &'static str, rows: Div) -> Stateful<Div> {
+    settings_group(
+        id,
+        label,
+        false,
+        settings_group_contents(format!("{id}-rows"), label, true, rows),
+    )
+}
+
+fn automod_highlight_style_value(style: AutomodMatchHighlightStyle) -> &'static str {
+    match style {
+        AutomodMatchHighlightStyle::None => "none",
+        AutomodMatchHighlightStyle::Fill => "fill",
+        AutomodMatchHighlightStyle::Outline => "outline",
+        AutomodMatchHighlightStyle::OutlineAndFill => "outline-fill",
+        AutomodMatchHighlightStyle::Underline => "underline",
+    }
+}
+
+fn render_automod_highlight_style_row<T: 'static>(
+    default: AutomodMatchHighlightStyle,
+    select: &SettingsSelectState,
+    stacked: bool,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    const STYLES: [(AutomodMatchHighlightStyle, &str); 5] = [
+        (AutomodMatchHighlightStyle::None, "None"),
+        (AutomodMatchHighlightStyle::Fill, "Fill"),
+        (AutomodMatchHighlightStyle::Outline, "Outline"),
+        (AutomodMatchHighlightStyle::OutlineAndFill, "Outline + Fill"),
+        (AutomodMatchHighlightStyle::Underline, "Underline"),
+    ];
+    let active = backend::settings::get_automod_match_highlight_style();
+    let modified = active != default;
+    let options: Vec<SelectOption> = STYLES
+        .iter()
+        .map(|(style, label)| SelectOption::new(automod_highlight_style_value(*style), *label))
+        .collect();
+    setting_target(
+        AUTOMOD_HIGHLIGHT_STYLE,
+        setting_row(
+            AUTOMOD_HIGHLIGHT_STYLE.id,
+            AUTOMOD_HIGHLIGHT_STYLE.label,
+            Some("How flagged terms are marked in AutoMod review messages."),
+            settings_select(
+                AUTOMOD_HIGHLIGHT_STYLE.control_id,
+                AUTOMOD_HIGHLIGHT_STYLE.label,
+                &options,
+                automod_highlight_style_value(active),
+                select,
+                cx,
+                |value, cx| {
+                    if let Some((style, _)) = STYLES
+                        .iter()
+                        .find(|(style, _)| automod_highlight_style_value(*style) == value)
+                    {
+                        backend::settings::set_automod_match_highlight_style(*style);
+                    }
+                    cx.notify();
+                },
+            ),
+            modified,
+            modified.then(|| {
+                setting_reset(
+                    format!("reset-{}", AUTOMOD_HIGHLIGHT_STYLE.control_id),
+                    AUTOMOD_HIGHLIGHT_STYLE.label,
+                    cx,
+                    move |cx| {
+                        backend::settings::set_automod_match_highlight_style(default);
+                        cx.notify();
+                    },
+                )
+            }),
+            stacked,
+        ),
+    )
+}
+
+fn render_commercial_length_row<T: 'static>(
+    default: u32,
+    select: &SettingsSelectState,
+    stacked: bool,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    let active = backend::settings::get_default_commercial_duration();
+    let modified = active != default;
+    let options: Vec<SelectOption> = COMMERCIAL_LENGTHS
+        .iter()
+        .map(|secs| SelectOption::new(secs.to_string(), format!("{secs} seconds")))
+        .collect();
+    setting_target(
+        DEFAULT_COMMERCIAL_LENGTH,
+        setting_row(
+            DEFAULT_COMMERCIAL_LENGTH.id,
+            DEFAULT_COMMERCIAL_LENGTH.label,
+            Some("Used when /commercial is run without a length."),
+            settings_select(
+                DEFAULT_COMMERCIAL_LENGTH.control_id,
+                DEFAULT_COMMERCIAL_LENGTH.label,
+                &options,
+                &active.to_string(),
+                select,
+                cx,
+                |value, cx| {
+                    if let Ok(secs) = value.parse::<u32>() {
+                        backend::settings::set_default_commercial_duration(secs);
+                    }
+                    cx.notify();
+                },
+            ),
+            modified,
+            modified.then(|| {
+                setting_reset(
+                    format!("reset-{}", DEFAULT_COMMERCIAL_LENGTH.control_id),
+                    DEFAULT_COMMERCIAL_LENGTH.label,
+                    cx,
+                    move |cx| {
+                        backend::settings::set_default_commercial_duration(default);
+                        cx.notify();
+                    },
+                )
+            }),
+            stacked,
+        ),
+    )
 }
 
 fn render_user_card_toggle<T: 'static, F: Fn(bool) + 'static>(
@@ -774,7 +869,7 @@ fn render_button_row<T: 'static>(
                 .child(
                     div()
                         .text_sm()
-                        .font_family("monospace")
+                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .whitespace_normal()
                         .text_color(colors::text_primary())
                         .child(button.command.clone()),
@@ -858,7 +953,7 @@ fn render_variable_row(name: &'static str, description: &'static str) -> impl In
         .child(
             div()
                 .flex_shrink_0()
-                .font_family("monospace")
+                .font_family(echo_chat_render::text_run_intern::mono_font_family())
                 .text_xs()
                 .text_color(colors::text_primary())
                 .child(name),

@@ -89,9 +89,9 @@ pub fn render_embeds_section<T: 'static>(
     let display_modified = display != defaults.embed_display_mode;
     let thumbnail_modified = thumbnails != defaults.embed_thumbnail_mode;
     settings_group(
-        "links-previews", "Previews", false,
+        "links-previews", "Link previews", false,
         settings_group_contents(
-            "links-previews-content", "Previews", true,
+            "links-previews-content", "Link previews", true,
             div().w_full().min_w_0().flex().flex_col()
                 .child(setting_target(LINK_PREVIEW_MODE, setting_row(
                     LINK_PREVIEW_MODE.id, LINK_PREVIEW_MODE.label,

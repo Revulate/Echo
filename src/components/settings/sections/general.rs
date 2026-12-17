@@ -644,7 +644,7 @@ fn render_account_body<T: 'static>(
     settings_group(
         "general-account",
         "Account",
-        false,
+        true,
         div()
             .w_full()
             .min_w_0()
@@ -2271,7 +2271,7 @@ pub fn render_settings_window_section<T: 'static>(
     settings_group(
         "general-settings-window",
         "Window & startup",
-        false,
+        true,
         div()
             .flex()
             .flex_col()
@@ -2921,7 +2921,7 @@ fn render_general_input<T: 'static>(
         .w_full()
         .min_w_0()
         .h(px(SettingsMetrics::INPUT_MIN_HEIGHT))
-        .font_family("monospace")
+        .font_family(echo_chat_render::text_run_intern::mono_font_family())
         .when_some(player_path_field_input(field, cx), |element, input| {
             element
                 .capture_action(cx.listener(move |_this, _: &Escape, window, cx| {
@@ -3094,7 +3094,7 @@ fn render_links_surface<T: 'static>(
                                 stacked,
                             ))
                             .child(
-                                setting_row_with_control_width(
+                                setting_row(
                                     "links-browser-mode-row",
                                     "Private-window browser",
                                     Some("Used only for private-window link launches; normal links use the OS default."),
@@ -3133,7 +3133,6 @@ fn render_links_surface<T: 'static>(
                                         cx.notify();
                                     })),
                                     stacked,
-                                    260.0,
                                 ),
                             )
                             .when(custom_browser || more.is_search_revealed(), |body| {

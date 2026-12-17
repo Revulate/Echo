@@ -16,7 +16,7 @@ use crate::components::settings::settings_navigation::{
 use crate::components::settings::settings_page::SettingsPage;
 use crate::components::settings::widgets::{
     SelectOption, SettingsPageUi, button, labelled_toggle, setting_reset, setting_target,
-    settings_disclosure, settings_group, settings_group_contents,
+    settings_disclosure_with_layout, settings_group, settings_group_contents,
 };
 use crate::theme::colors;
 use gpui::prelude::FluentBuilder;
@@ -200,7 +200,7 @@ pub fn render_privacy_section<T: 'static>(
         settings_group(
             "general-streamer-mode",
             "Streamer mode",
-            false,
+            true,
             div()
                 .w_full()
                 .min_w_0()
@@ -237,12 +237,13 @@ pub fn render_privacy_section<T: 'static>(
                         260.0,
                     ),
                 ))
-                .child(settings_disclosure(
+                .child(settings_disclosure_with_layout(
                     "general-protection-details",
                     "Protection details",
                     Some("12 options"),
                     protection_modified,
                     &protection_state,
+                    stacked,
                     cx,
                     move |cx| {
                         settings_group_contents(

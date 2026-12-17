@@ -1043,7 +1043,7 @@ fn render_filter_rule<T: 'static>(
                 .child(
                     div()
                         .text_sm()
-                        .font_family("monospace")
+                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .text_color(if is_enabled {
                             colors::text_primary()
                         } else {

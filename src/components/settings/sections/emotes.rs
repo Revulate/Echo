@@ -832,7 +832,7 @@ fn render_emote_rule_row<T: 'static>(
                     div()
                         .min_w_0()
                         .text_sm()
-                        .font_family("monospace")
+                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .whitespace_normal()
                         .text_color(if active {
                             colors::text_primary()

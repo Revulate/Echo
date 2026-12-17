@@ -209,6 +209,9 @@ pub const HOTKEYS_CHAT_SETTINGS: &[SettingDescriptor] = hotkey_settings!(
     (FocusSplitRight, "focusSplitRight", "Focus split right"),
     (FocusSplitUp, "focusSplitUp", "Focus split up"),
     (FocusSplitDown, "focusSplitDown", "Focus split down"),
+    (SelectOlderReplyTarget, "selectOlderReplyTarget", "Select older reply target"),
+    (SelectNewerReplyTarget, "selectNewerReplyTarget", "Select newer reply target"),
+    (SearchInputHistory, "searchInputHistory", "Search input history"),
 );
 
 const HOTKEYS_SEARCH: SettingDescriptor = SettingDescriptor {
@@ -248,6 +251,10 @@ pub const HOTKEYS_MODERATION_SETTINGS: &[SettingDescriptor] = hotkey_settings!(
     (QuickTimeout30s, "quickTimeout30s", "Quick timeout 30 seconds"),
     (QuickTimeout10m, "quickTimeout10m", "Quick timeout 10 minutes"),
     (QuickBan, "quickBan", "Quick ban"),
+    (AutomodReviewApprove, "automodReviewApprove", "AutoMod: Allow held message"),
+    (AutomodReviewDeny, "automodReviewDeny", "AutoMod: Deny held message"),
+    (AutomodReviewTimeout, "automodReviewTimeout", "AutoMod: Timeout sender (10m)"),
+    (AutomodReviewBan, "automodReviewBan", "AutoMod: Ban sender"),
 );
 
 const HOTKEYS_OTHER: SettingDescriptor = SettingDescriptor {
@@ -2037,7 +2044,7 @@ fn render_editor_text_input<T: 'static>(
         .min_w_0()
         .h(px(SettingsMetrics::INPUT_MIN_HEIGHT))
         .when(field == CustomHotkeyEditorField::Command, |input| {
-            input.font_family("monospace")
+            input.font_family(echo_chat_render::text_run_intern::mono_font_family())
         })
         .when_some(hotkey_custom_input(field, cx), |input, state| {
             input.child(Input::new(&state).accessibility_label(label))

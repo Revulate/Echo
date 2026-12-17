@@ -852,7 +852,8 @@ fn render_highlights_priority_group<T: 'static>(
     let total = order.len();
     let order_modified = is_highlight_priority_modified();
 
-    let mut rows = div().w_full().min_w_0().flex().flex_col().gap_1();
+    let divider = colors::settings_group_rule(colors::settings_group_surface());
+    let mut rows = div().w_full().min_w_0().flex().flex_col();
     for (idx, kind) in order.into_iter().enumerate() {
         let key = kind.key();
         let enabled = is_builtin_highlight_enabled(key);
@@ -875,12 +876,10 @@ fn render_highlights_priority_group<T: 'static>(
         rows = rows.child(
             div()
                 .w_full()
-                .px_2()
                 .py_1()
-                .rounded(Radii::sm())
-                .bg(colors::bg_surface())
-                .border_1()
-                .border_color(colors::border())
+                .when(idx + 1 < total, |row| {
+                    row.border_b_1().border_color(divider)
+                })
                 .flex()
                 .items_center()
                 .justify_between()
@@ -896,7 +895,7 @@ fn render_highlights_priority_group<T: 'static>(
                             div()
                                 .w(px(22.0))
                                 .text_xs()
-                                .font_family("monospace")
+                                .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                 .text_color(colors::text_muted())
                                 .child(format!("#{}", idx + 1)),
                         )
@@ -2133,7 +2132,7 @@ fn render_highlight_rule_row<T: 'static>(
                         .child(
                             div()
                                 .text_sm()
-                                .font_family("monospace")
+                                .font_family(echo_chat_render::text_run_intern::mono_font_family())
                                 .text_color(if rule.enabled {
                                     colors::text_primary()
                                 } else {
@@ -2156,7 +2155,9 @@ fn render_highlight_rule_row<T: 'static>(
                             row.child(
                                 div()
                                     .text_xs()
-                                    .font_family("monospace")
+                                    .font_family(
+                                        echo_chat_render::text_run_intern::mono_font_family(),
+                                    )
                                     .text_color(colors::text_muted())
                                     .child(color),
                             )
@@ -2720,7 +2721,7 @@ fn render_highlight_blacklist_row<T: 'static>(
                 .child(
                     div()
                         .text_sm()
-                        .font_family("monospace")
+                        .font_family(echo_chat_render::text_run_intern::mono_font_family())
                         .text_color(if user.enabled {
                             colors::text_primary()
                         } else {
