@@ -2159,13 +2159,22 @@ impl ChatInputRenderer {
         self.ensure_eligibility_waker(&app, window, cx);
         let eligibility_block = eligibility_status.as_ref().map(|status| status.block);
         let eligibility_text = eligibility_block.map(|block| block.text(channel));
-        let send_block_reason = if channel.is_empty() {
+        let send_block = if channel.is_empty() {
             None
         } else {
-            backend::irc::ensure_authenticated_send_ready()
-                .err()
-                .map(|block| Self::send_block_status_text(&block))
+            backend::irc::ensure_authenticated_send_ready().err()
         };
+        if matches!(send_block, Some(backend::irc::SendBlock::NoAccount)) {
+            self.composer_draft_scratch = input_text;
+            return self.render_signed_out_composer(
+                split_id,
+                is_active_split,
+                reply_visible,
+                &app,
+                cx,
+            );
+        }
+        let send_block_reason = send_block.as_ref().map(Self::send_block_status_text);
         let send_blocked = send_block_reason.is_some();
         let send_feedback = self
             .send_feedback
@@ -2272,17 +2281,7 @@ impl ChatInputRenderer {
         let visible_line_count = composer_line_count.min(COMPOSER_MAX_VISIBLE_LINES);
         let composer_overflows = composer_line_count > COMPOSER_MAX_VISIBLE_LINES;
         let composer_height = Self::composer_surface_height(visible_line_count, show_context_row);
-        let surface_metrics = InputSurfaceMetrics::new(composer_height, reply_visible);
-        let composer_height_changed = self
-            .input_surface_metrics
-            .insert(split_id, surface_metrics)
-            .is_none_or(|previous| (previous.composer_height - composer_height).abs() > 0.5);
-        if composer_height_changed {
-            let app_for_composer_layout = app.clone();
-            cx.defer(move |cx| {
-                app_for_composer_layout.update(cx, |_app, cx| cx.notify());
-            });
-        }
+        self.record_composer_height(split_id, composer_height, reply_visible, &app, cx);
         let input_focus_for_click = input_focus.clone();
         let feedback_geometry_enabled =
             is_active_split && crate::bench::ui_fixture::feedback_ui_enabled();
@@ -2971,6 +2970,109 @@ impl ChatInputRenderer {
             element: input.into_any_element(),
             has_animated_draft_previews,
             room_modes_popover: popover,
+        }
+    }
+
+    /// Store the composer height for `split_id` and, when it changed, re-render
+    /// the app so the message canvas above gives up exactly that much room.
+    fn record_composer_height(
+        &mut self,
+        split_id: SplitId,
+        composer_height: f32,
+        reply_visible: bool,
+        app: &Entity<crate::app::EchoApp>,
+        cx: &mut Context<Self>,
+    ) {
+        let surface_metrics = InputSurfaceMetrics::new(composer_height, reply_visible);
+        let composer_height_changed = self
+            .input_surface_metrics
+            .insert(split_id, surface_metrics)
+            .is_none_or(|previous| (previous.composer_height - composer_height).abs() > 0.5);
+        if composer_height_changed {
+            let app_for_composer_layout = app.clone();
+            cx.defer(move |cx| {
+                app_for_composer_layout.update(cx, |_app, cx| cx.notify());
+            });
+        }
+    }
+
+    /// The composer while no Twitch account is signed in: one row with the
+    /// notice and a "Log in" action where the text field and its actions
+    /// would be, so there is no caret to type into and no emote picker to
+    /// open.
+    fn render_signed_out_composer(
+        &mut self,
+        split_id: SplitId,
+        is_active_split: bool,
+        reply_visible: bool,
+        app: &Entity<crate::app::EchoApp>,
+        cx: &mut Context<Self>,
+    ) -> RenderedComposer {
+        self.sync_input_caret(split_id, "", 0, is_active_split, false, cx);
+        if is_active_split {
+            self.composer_animation_urls.clear();
+        }
+        if self.room_modes_popover == Some(split_id) {
+            self.room_modes_popover = None;
+        }
+        let composer_height = Self::composer_surface_height(1, false);
+        self.record_composer_height(split_id, composer_height, reply_visible, app, cx);
+        let element = div()
+            .id("chat-input-container")
+            .font_family(echo_chat_render::text_run_intern::ui_font_family())
+            .h(px(composer_height))
+            .flex_shrink_0()
+            .w_full()
+            .overflow_hidden()
+            .bg(colors::bg_elevated())
+            .border_t_1()
+            .border_color(colors::border_subtle())
+            .flex()
+            .items_center()
+            .gap(px(Spacing::SM))
+            .pl(px(COMPOSER_FIELD_PADDING_LEFT))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(COMPOSER_PRIMARY_TEXT_PX))
+                    .text_color(colors::warning())
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(Self::send_block_status_text(
+                        &backend::irc::SendBlock::NoAccount,
+                    )),
+            )
+            .child(
+                div()
+                    .id("chat-input-log-in")
+                    .role(Role::Button)
+                    .aria_label("Log in to Twitch")
+                    .flex_shrink_0()
+                    .w(px(64.0))
+                    .h_full()
+                    .bg(colors::accent_transparent(0.16))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(colors::accent_transparent(0.22)))
+                    .on_accessible_activate(|_, _, _| {
+                        backend::ui_actions::push_pending_open_login();
+                    })
+                    .child(
+                        div()
+                            .text_size(px(COMPOSER_ACTION_TEXT_PX))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors::accent_hover())
+                            .child("Log in"),
+                    ),
+            )
+            .into_any_element();
+        RenderedComposer {
+            element,
+            has_animated_draft_previews: false,
+            room_modes_popover: None,
         }
     }
 
