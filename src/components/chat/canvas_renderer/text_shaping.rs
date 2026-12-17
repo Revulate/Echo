@@ -1802,4 +1802,42 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn mod_button_hitbox_covers_its_chip_on_a_tall_line() {
+        let mut builder = spacing_test_builder();
+        let line_top = builder.current_y;
+        let tall = builder.cached_line_height + 10.0;
+        builder.add_mod_button("Ban", "/ban someone", true);
+        builder.add_image(
+            "https://example.com/tall.png",
+            tall,
+            tall,
+            false,
+            ImageType::Emote {
+                name: "tall".into(),
+                tooltip_meta: None,
+            },
+            None,
+        );
+        builder.commit_line();
+
+        let (chip_y, chip_height) = builder
+            .segments
+            .iter()
+            .find_map(|segment| match segment {
+                LayoutSegment::InlineBox { y, height, .. } => Some((*y, *height)),
+                _ => None,
+            })
+            .expect("chip segment");
+        let hitbox = builder
+            .hitboxes
+            .iter()
+            .find(|hitbox| matches!(hitbox.kind, HitboxKind::ModAction { .. }))
+            .expect("mod action hitbox");
+        let top: f32 = hitbox.bounds.origin.y.into();
+        let height: f32 = hitbox.bounds.size.height.into();
+        assert!((top + height - (line_top + tall)).abs() < 1e-3);
+        assert!(top <= chip_y && top + height >= chip_y + chip_height);
+    }
 }

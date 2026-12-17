@@ -666,6 +666,9 @@ impl<'a> LayoutBuilder<'a> {
     ///
     /// This finalizes the line, calculating the actual line height based on
     /// the tallest element and positioning all items with proper baseline alignment.
+    /// Text and inline boxes sit at the bottom of a line taller than
+    /// `cached_line_height`, so the hitboxes placed over them at `current_y`
+    /// move down by the difference.
     pub(super) fn commit_line(&mut self) {
         if self.line_buffer.is_empty() {
             return;
@@ -684,7 +687,10 @@ impl<'a> LayoutBuilder<'a> {
                     HitboxKind::Username { .. }
                     | HitboxKind::Url { .. }
                     | HitboxKind::Mention { .. }
-                    | HitboxKind::Emote { .. } => {
+                    | HitboxKind::Emote { .. }
+                    | HitboxKind::Emoji { .. }
+                    | HitboxKind::AutomodAction { .. }
+                    | HitboxKind::ModAction { .. } => {
                         let old_y: f32 = hitbox.bounds.origin.y.into();
                         hitbox.bounds.origin.y = px(old_y + y_adjustment);
                     }
