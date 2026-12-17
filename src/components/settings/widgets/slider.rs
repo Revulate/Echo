@@ -45,6 +45,34 @@ fn snap_slider_value(value: f32, min: f32, max: f32, step: f32) -> f32 {
     snapped.clamp(min, max)
 }
 
+/// Value a press at `press_x` (relative to the track's left edge) seeks to.
+///
+/// `None` when the press lands on the thumb, so grabbing it to drag never
+/// moves it, or when the snapped value would not change.
+fn track_press_value(
+    press_x: f32,
+    track_width: f32,
+    thumb_size: f32,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+) -> Option<f32> {
+    let width = track_width.max(1.0);
+    let span = max - min;
+    let normalized = if span > 0.0 {
+        ((value - min) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if (press_x - normalized * width).abs() <= thumb_size / 2.0 {
+        return None;
+    }
+    let pressed = (press_x / width).clamp(0.0, 1.0);
+    let next = snap_slider_value(min + pressed * span, min, max, step);
+    ((next - value).abs() > f32::EPSILON).then_some(next)
+}
+
 /// Slider semantics for a custom-drawn slider: `Role::Slider` with its label
 /// and value attributes, a tab stop with the focus ring, arrow/Page/Home/End
 /// keys, and AccessKit increment/decrement. Values snap to `step`.
@@ -309,11 +337,15 @@ pub fn slider<
                             let Some(bounds) = track_bounds.get() else {
                                 return;
                             };
-                            let relative_x: f32 = (event.position.x - bounds.origin.x).into();
-                            let width: f32 = bounds.size.width.into();
-                            let norm = (relative_x / width.max(1.0)).clamp(0.0, 1.0);
-                            let next = snap_slider_value(min + norm * (max - min), min, max, step);
-                            if (next - value).abs() > f32::EPSILON {
+                            if let Some(next) = track_press_value(
+                                (event.position.x - bounds.origin.x).into(),
+                                bounds.size.width.into(),
+                                thumb_size,
+                                value,
+                                min,
+                                max,
+                                step,
+                            ) {
                                 on_change_click(next, cx);
                             }
                         }),
@@ -375,4 +407,36 @@ pub fn slider<
             .text_color(colors::text_primary())
             .child(display_value),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::track_press_value;
+
+    #[test]
+    fn pressing_the_thumb_does_not_seek() {
+        // Value 50 of 0..100 on a 200px track puts the thumb centre at 100px.
+        for press in [91.0, 100.0, 109.0] {
+            assert_eq!(
+                track_press_value(press, 200.0, 18.0, 50.0, 0.0, 100.0, 1.0),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn pressing_the_track_seeks_to_the_snapped_value() {
+        assert_eq!(
+            track_press_value(150.0, 200.0, 18.0, 50.0, 0.0, 100.0, 10.0),
+            Some(80.0)
+        );
+        assert_eq!(
+            track_press_value(-20.0, 200.0, 18.0, 50.0, 0.0, 100.0, 1.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            track_press_value(8.0, 200.0, 18.0, 0.0, 0.0, 100.0, 1.0),
+            None
+        );
+    }
 }

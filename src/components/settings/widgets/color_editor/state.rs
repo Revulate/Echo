@@ -31,6 +31,9 @@ pub(super) struct ColorEditorState {
     pub(super) value_text: String,
     dirty: bool,
     pub(super) invalid: bool,
+    /// The host closed while this editor held a typed edit; the field's
+    /// pending Blur commits it and then releases the editor.
+    release_pending: bool,
 }
 
 pub(super) fn color_editor_key<T: 'static>(id_prefix: &str, cx: &Context<T>) -> String {
@@ -84,6 +87,7 @@ pub(super) fn color_editor_state(
             value_text: color.to_rgb_hex(),
             dirty: false,
             invalid: false,
+            release_pending: false,
         }
     });
 
@@ -149,6 +153,7 @@ pub(super) fn toggle_color_editor(key: &str) {
             state.expanded = should_expand;
             state.active_field = None;
             state.invalid = false;
+            state.release_pending = false;
         }
     }
 
@@ -224,18 +229,67 @@ pub(super) fn release_color_editor_input(key: &str) {
 
 /// Release every colour editor's draft and input owned by `host`, so a
 /// settings surface that closes with an editor still open leaves nothing behind.
-pub(crate) fn release_color_editors_for_host(host: EntityId) {
+///
+/// With `keep_pending_edits`, an editor whose field holds a typed edit stays
+/// alive (collapsed) until the Blur that closing causes has committed it; the
+/// field then releases itself. A dropped host passes `false`: its field can no
+/// longer report anything.
+pub(crate) fn release_color_editors_for_host(host: EntityId, keep_pending_edits: bool) {
     let prefix = format!("{host:?}:");
+    let mut kept = Vec::new();
     if let Some(states) = COLOR_EDITOR_STATE.lock_or_recover().as_mut() {
-        states.retain(|key, _| !key.starts_with(&prefix));
+        states.retain(|key, state| {
+            if !key.starts_with(&prefix) {
+                return true;
+            }
+            let wait = keep_pending_edits
+                && editor_state::color_release_waits_for_blur(state.dirty, state.invalid);
+            if wait {
+                state.release_pending = true;
+                state.expanded = false;
+                kept.push(key.clone());
+            }
+            wait
+        });
     }
     let removed: Vec<_> = COLOR_EDITOR_INPUTS.with(|inputs| {
         inputs
             .borrow_mut()
-            .extract_if(|key, _| key.starts_with(&prefix))
+            .extract_if(|key, _| key.starts_with(&prefix) && !kept.contains(key))
             .collect()
     });
     drop(removed);
+}
+
+/// Finish a release deferred by [`release_color_editors_for_host`] once the
+/// field's Blur has been handled. Deferred so the subscription delivering the
+/// event is not dropped while it runs.
+fn finish_pending_release(key: &str, cx: &mut App) {
+    let pending = COLOR_EDITOR_STATE
+        .lock_or_recover()
+        .as_ref()
+        .and_then(|states| states.get(key))
+        .is_some_and(|state| state.release_pending);
+    if !pending {
+        return;
+    }
+    let key = key.to_string();
+    cx.defer(move |_| {
+        let still_pending = {
+            let mut guard = COLOR_EDITOR_STATE.lock_or_recover();
+            let Some(states) = guard.as_mut() else {
+                return;
+            };
+            let pending = states.get(&key).is_some_and(|state| state.release_pending);
+            if pending {
+                states.remove(&key);
+            }
+            pending
+        };
+        if still_pending {
+            release_color_editor_input(&key);
+        }
+    });
 }
 
 fn color_editor_draft_text(key: &str) -> String {
@@ -361,6 +415,7 @@ where
                         });
                     if is_blur && !should_commit {
                         with_color_editor_state(key, |state| state.active_field = None);
+                        finish_pending_release(key, cx);
                         cx.notify();
                         return;
                     }
@@ -381,6 +436,9 @@ where
                         with_color_editor_state(key, |state| state.active_field = None);
                     }
                     sync_color_editor_input_text(key, true, window, cx);
+                    if is_blur {
+                        finish_pending_release(key, cx);
+                    }
                     cx.notify();
                 }
             }

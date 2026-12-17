@@ -103,6 +103,20 @@ pub(super) fn settings_action_with_focus_return(
     return_focus: Option<FocusHandle>,
     focus: FocusHandle,
 ) -> Stateful<Div> {
+    settings_action_without_hover(id, label, action, return_focus, focus)
+        .hover(|style| style.bg(colors::bg_hover()))
+}
+
+/// [`settings_action_with_focus_return`] without its hover style, for a
+/// control that may be disabled: GPUI allows one hover style per element and
+/// `disabled_button` sets its own.
+pub(super) fn settings_action_without_hover(
+    id: impl Into<SharedString>,
+    label: &str,
+    action: MenuAction,
+    return_focus: Option<FocusHandle>,
+    focus: FocusHandle,
+) -> Stateful<Div> {
     let click = action.clone();
     div()
         .id(id.into())
@@ -113,7 +127,6 @@ pub(super) fn settings_action_with_focus_return(
         .rounded(Radii::md())
         .text_color(colors::text_secondary())
         .cursor_pointer()
-        .hover(|style| style.bg(colors::bg_hover()))
         .on_activate(move |_, window, cx| click(window, cx))
         .focus_visible(|style| {
             style

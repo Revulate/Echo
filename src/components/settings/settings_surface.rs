@@ -425,7 +425,7 @@ struct SearchRestore {
 impl Drop for SettingsSurface {
     fn drop(&mut self) {
         sections::release_host_editor_state(self.host_id);
-        super::widgets::release_color_editors_for_host(self.host_id);
+        super::widgets::release_color_editors_for_host(self.host_id, false);
     }
 }
 
@@ -718,7 +718,7 @@ impl SettingsSurface {
     /// reopened surface should land where the user left it.
     pub fn reset_session(&mut self) -> bool {
         sections::release_host_editor_state(self.host_id);
-        super::widgets::release_color_editors_for_host(self.host_id);
+        super::widgets::release_color_editors_for_host(self.host_id, true);
         self._diagnostics_refresh_task = None;
         self.last_rendered_section = None;
         self.uploader_inputs = None;

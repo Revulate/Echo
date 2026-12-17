@@ -1,7 +1,7 @@
 //! Select menus and menu buttons with the shared menu key contract.
 
 use super::SettingsMetrics;
-use super::focus::settings_action;
+use super::focus::settings_action_without_hover;
 use crate::components::ui::ButtonExt;
 use crate::components::ui::menu::{MenuAction, MenuKeyboard, MenuNav, menu_item, menu_panel};
 use crate::theme::colors;
@@ -146,12 +146,20 @@ fn render_settings_choice_menu<T: 'static>(
     });
     let expand = state.clone();
     let collapse = state.clone();
-    let trigger = settings_action(
+    let trigger = settings_action_without_hover(
         SharedString::from(format!("{id}-trigger")),
         label,
         open_action,
+        None,
         state.focus.clone().tab_stop(has_options),
     )
+    .map(|trigger| {
+        if has_options {
+            trigger.hover(|style| style.bg(colors::bg_hover()))
+        } else {
+            trigger.disabled_button()
+        }
+    })
     .role(if selected.is_some() {
         Role::ComboBox
     } else {
@@ -205,7 +213,7 @@ fn render_settings_choice_menu<T: 'static>(
                 outside.close(window, cx);
             }
         })
-        .child(trigger.when(!has_options, |trigger| trigger.disabled_button()))
+        .child(trigger)
         .when(is_open, |root| {
             root.child(
                 canvas(

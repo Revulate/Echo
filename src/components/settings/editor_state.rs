@@ -17,6 +17,14 @@ pub(crate) fn color_input_should_commit(
     !is_blur || dirty || draft_text != input_text
 }
 
+/// Whether closing settings keeps a colour editor alive until its field's
+/// pending Blur has committed a typed draft (or discarded it if it does not
+/// parse). A draft already flagged invalid is discarded either way, so it is
+/// released at once.
+pub(crate) fn color_release_waits_for_blur(dirty: bool, invalid: bool) -> bool {
+    dirty && !invalid
+}
+
 pub(crate) fn discard_invalid_color_input(dirty: &mut bool, invalid: &mut bool) {
     *dirty = false;
     *invalid = false;
@@ -237,6 +245,13 @@ mod tests {
         assert!(super::color_input_should_commit(
             false, false, "#FFFFFF", "#FFFFFF"
         ));
+    }
+    #[test]
+    fn closing_waits_for_blur_only_for_a_pending_valid_edit() {
+        assert!(super::color_release_waits_for_blur(true, false));
+        assert!(!super::color_release_waits_for_blur(true, true));
+        assert!(!super::color_release_waits_for_blur(false, false));
+        assert!(!super::color_release_waits_for_blur(false, true));
     }
     use super::*;
     use core::prelude::v1::test;
