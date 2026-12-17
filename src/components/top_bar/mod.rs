@@ -52,9 +52,11 @@ const UPDATE_BADGE_SIZE_PX: f32 = 14.0;
 const UPDATE_BADGE_ICON_PX: f32 = 10.0;
 const WINDOW_CONTROL_BUTTON_PX: f32 = 40.0;
 const WINDOW_CLOSE_BUTTON_PX: f32 = 44.0;
+/// Margin ahead of the minimize/maximize/close cluster, on top of the row gap.
+const WINDOW_CONTROLS_MARGIN_PX: f32 = Spacing::XXS;
 /// Width of the minimize/maximize/close cluster, including its leading margin.
 const WINDOW_CONTROLS_WIDTH_PX: f32 =
-    Spacing::XXS + 2.0 * WINDOW_CONTROL_BUTTON_PX + WINDOW_CLOSE_BUTTON_PX;
+    WINDOW_CONTROLS_MARGIN_PX + 2.0 * WINDOW_CONTROL_BUTTON_PX + WINDOW_CLOSE_BUTTON_PX;
 
 /// The titlebar's right padding: window controls sit nearly flush with the
 /// window edge, the action buttons alone keep a margin.
@@ -67,11 +69,12 @@ fn titlebar_right_padding(window_controls: bool) -> f32 {
 }
 
 /// Distance from the window's right edge to the account trigger's right edge:
-/// padding, window controls when Echo draws them, then Settings and its gap.
+/// padding, window controls and the row gap before them when Echo draws them,
+/// then Settings and its gap.
 fn account_trigger_right_inset(window_controls: bool) -> f32 {
     titlebar_right_padding(window_controls)
         + if window_controls {
-            WINDOW_CONTROLS_WIDTH_PX
+            WINDOW_CONTROLS_WIDTH_PX + Spacing::XXS
         } else {
             0.0
         }
@@ -1057,7 +1060,7 @@ fn render_window_controls() -> impl IntoElement + use<> {
         .flex()
         .items_center()
         .h_full()
-        .ml(px(Spacing::XXS))
+        .ml(px(WINDOW_CONTROLS_MARGIN_PX))
         .child(
             window_control_button_style()
                 .id("btn-minimize")
@@ -1412,8 +1415,9 @@ mod tests {
 
     #[test]
     fn account_trigger_inset_counts_window_controls_only_when_drawn() {
-        // 2px padding, 2 + 40 + 40 + 44 controls, 26px Settings, 2px gap.
-        assert_eq!(account_trigger_right_inset(true), 156.0);
+        // 2px padding, 2 + 40 + 40 + 44 controls, 2px row gap, 26px Settings,
+        // 2px row gap.
+        assert_eq!(account_trigger_right_inset(true), 158.0);
         // 8px padding, 26px Settings, 2px gap.
         assert_eq!(account_trigger_right_inset(false), 36.0);
     }

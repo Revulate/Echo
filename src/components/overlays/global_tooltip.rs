@@ -4,8 +4,6 @@
 //! above its owning native window and clamped to that window's viewport.
 
 use crate::backend::StreamInfo;
-use crate::backend::hotkeys;
-use crate::backend::hotkeys::HotkeyAction;
 use crate::components::chat::canvas_renderer::layout::HitboxKind;
 use crate::components::chat::canvas_renderer::tooltip::visible_layered_tooltip_emotes;
 use crate::theme::colors;
@@ -31,7 +29,6 @@ const TOOLTIP_ANIMATION_TICK_MS: u64 = 20;
 pub enum GlobalTooltipKind {
     CanvasHitbox(HitboxKind),
     Text(String),
-    HotkeyHint(HotkeyAction),
     StreamHeader {
         channel: String,
         stream_info: Option<StreamInfo>,
@@ -172,20 +169,6 @@ pub fn show_text_tooltip(
         owner_window,
         source,
         GlobalTooltipKind::Text(text),
-        position,
-    );
-}
-
-pub fn show_hotkey_hint_tooltip(
-    owner_window: AnyWindowHandle,
-    source: String,
-    action: HotkeyAction,
-    position: Point<Pixels>,
-) {
-    lock_or_reset(&GLOBAL_TOOLTIP_STATE, "state").show(
-        owner_window,
-        source,
-        GlobalTooltipKind::HotkeyHint(action),
         position,
     );
 }
@@ -331,20 +314,6 @@ pub fn render_global_tooltip_overlay(
         GlobalTooltipKind::Text(text) => {
             let width = ((text.chars().count() as f32) * 7.0 + 16.0).clamp(90.0, 260.0);
             (render_text_tooltip(text), width, 30.0)
-        }
-        GlobalTooltipKind::HotkeyHint(action) => {
-            let width = if let Some(binding) = hotkeys::get_binding(*action) {
-                let binding_display = binding.to_display();
-                ((binding_display.len() as f32) * 7.0 + 16.0).clamp(28.0, 140.0)
-            } else {
-                let label = action.display_name();
-                ((label.chars().count() as f32) * 6.5 + 16.0).clamp(90.0, 260.0)
-            };
-            (
-                crate::components::overlays::keyboard_hint_for_action(*action).into_any_element(),
-                width,
-                22.0,
-            )
         }
         GlobalTooltipKind::StreamHeader {
             channel,

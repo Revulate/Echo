@@ -122,7 +122,7 @@ impl EchoApp {
                 .unwrap_or(current)
                 .to_string()
         };
-        if crate::utils::channel_input::normalize_channel_input(&value).is_err() {
+        if !is_submittable_channel(&value) {
             cx.notify();
             return;
         }
@@ -214,6 +214,12 @@ impl EchoApp {
             cx.notify();
         }
     }
+}
+
+/// Whether the chooser may join `value`: Set channel and Enter both refuse an
+/// empty or invalid channel.
+fn is_submittable_channel(value: &str) -> bool {
+    crate::utils::channel_input::normalize_channel_input(value).is_ok_and(|login| !login.is_empty())
 }
 
 /// Move the chooser highlight one row, wrapping at either end, and scroll the
@@ -406,9 +412,8 @@ pub fn render_placeholder_pane(
     }
     let current = input.read(cx).value().to_string();
     let is_empty = current.is_empty();
-    let normalized = crate::utils::channel_input::normalize_channel_input(&current);
-    let typed_channel_valid = normalized.as_ref().is_ok_and(|login| !login.is_empty());
-    let helper = match normalized {
+    let typed_channel_valid = is_submittable_channel(&current);
+    let helper = match crate::utils::channel_input::normalize_channel_input(&current) {
         Err(error) => Some((error.message().to_string(), colors::error())),
         Ok(login) if !login.is_empty() && login != current.trim() => {
             Some((format!("Joins #{login}"), colors::text_muted()))
@@ -678,6 +683,7 @@ pub fn render_placeholder_pane(
                                             }
                                         })
                                         .on_accessible_activate(cx.listener(move |this, _, _, cx| {
+                                            crate::components::overlays::clear_global_tooltip();
                                             this.set_active_split(path_for_watching.clone(), cx);
                                             this.set_channel_for_path(
                                                 path_for_watching.clone(),
@@ -1233,4 +1239,19 @@ pub fn render_watching_pane(
             .inset_0(),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn chooser_submits_only_a_nonempty_valid_channel() {
+        assert!(!is_submittable_channel(""));
+        assert!(!is_submittable_channel("   "));
+        assert!(!is_submittable_channel("not a channel"));
+        assert!(is_submittable_channel("#xqc"));
+        assert!(is_submittable_channel("https://www.twitch.tv/xqc"));
+    }
 }
