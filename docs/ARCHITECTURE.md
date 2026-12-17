@@ -387,7 +387,10 @@ renderer changes, check the relevant items:
 - The settings UI reads and writes `crate::backend::settings` directly; it is
   the documented exception to reaching the backend through
   `src/backend/bridge/`.
-- Build pages from the primitives in `src/components/settings/widgets.rs`
+- Build pages from the primitives re-exported by
+  `src/components/settings/widgets.rs`; the code lives in one file per
+  widget family under `src/components/settings/widgets/` (`rows.rs`,
+  `switches.rs`, `select.rs`, `disclosure.rs`, `groups.rs`, `color_editor/`)
   (`setting_row`, `setting_toggle_row`, `setting_compact_row`,
   `labelled_toggle`, `settings_disclosure`, `settings_summary_disclosure`,
   `settings_select`, `settings_menu_button`, `settings_group`). Disclosure

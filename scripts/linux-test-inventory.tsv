@@ -416,6 +416,7 @@ text_core_test	crates/echo-text-core/src/emoji.rs	test_parse_emoji_multiple
 text_core_test	crates/echo-text-core/src/emoji.rs	test_parse_emoji_no_emoji
 text_core_test	crates/echo-text-core/src/emoji.rs	test_parse_emoji_zwj_sequence
 text_core_test	crates/echo-text-core/src/emoji.rs	twemoji_names_drop_the_variation_selector_outside_joined_sequences
+text_core_test	crates/echo-text-core/src/emoji.rs	twemoji_names_qualify_joined_sequences_typed_without_selectors
 text_core_test	crates/echo-text-core/src/similarity.rs	test_levenshtein_empty
 text_core_test	crates/echo-text-core/src/similarity.rs	test_levenshtein_identical
 text_core_test	crates/echo-text-core/src/similarity.rs	test_levenshtein_one_char_diff
@@ -699,6 +700,7 @@ root_test	src/components/chat/canvas_renderer/text_shaping.rs	ascii_text_slot_pr
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	cjk_text_wraps_without_whitespace
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	emoji_zwj_clusters_wrap_without_split_artifacts
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	long_url_wraps_and_preserves_source_text
+root_test	src/components/chat/canvas_renderer/text_shaping.rs	mod_button_hitbox_covers_its_chip_on_a_tall_line
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	rtl_text_keeps_logical_order_in_source_text
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	text_after_unicode_emoji_gets_boundary_space
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	text_after_unicode_emoji_with_authored_space_uses_boundary_gap
@@ -856,12 +858,14 @@ root_test	src/components/settings/settings_results.rs	appearance_rows_keep_page_
 root_test	src/components/settings/settings_results.rs	clipped_rows_move_only_as_far_as_needed_with_inset
 root_test	src/components/settings/settings_results.rs	font_search_tree_lists_only_matching_anchors_once
 root_test	src/components/settings/settings_results.rs	fully_visible_rows_do_not_move
+root_test	src/components/settings/settings_results.rs	keyword_only_anchor_is_listed_selected_and_announced
 root_test	src/components/settings/settings_results.rs	normal_browsing_has_no_setting_rows
 root_test	src/components/settings/settings_results.rs	only_the_exact_hit_is_selected
 root_test	src/components/settings/settings_results.rs	page_and_anchor_keep_the_multi_match_search_summary
 root_test	src/components/settings/settings_results.rs	revealed_rows_keep_a_capped_context_margin
 root_test	src/components/settings/settings_results.rs	row_stacking_uses_content_width_across_the_sidebar_transition
 root_test	src/components/settings/settings_surface.rs	search_query_normalization_matches_the_shared_single_line_input_contract
+root_test	src/components/splits/placeholder_pane.rs	chooser_submits_only_a_nonempty_valid_channel
 root_test	src/components/tabs/tab_bar_renderer.rs	a_tab_wider_than_the_lane_takes_the_lane_width
 root_test	src/components/tabs/tab_bar_renderer.rs	active_tab_stays_visible_in_source_order_without_overfilling
 root_test	src/components/tabs/tab_bar_renderer.rs	browser_chrome_includes_padding_indicators_and_close_slot
@@ -876,9 +880,12 @@ root_test	src/components/ui/input/element.rs	secure_accessibility_value_masks_th
 root_test	src/components/ui/input/state.rs	leaves_single_line_unicode_text_unchanged
 root_test	src/components/ui/input/state.rs	normalizes_all_supported_line_separators_without_joining_words
 root_test	src/components/ui/input/state.rs	utf16_ranges_preserve_astral_character_boundaries
+root_test	src/components/ui/menu.rs	anchored_menus_scroll_under_their_trigger_unless_too_low
 root_test	src/components/ui/menu.rs	clones_share_the_highlight_and_the_owner
 root_test	src/components/ui/menu.rs	content_height_counts_rows_padding_and_border
+root_test	src/components/ui/menu.rs	keyboard_reveal_scrolls_as_little_as_possible
 root_test	src/components/ui/menu.rs	navigation_keys_move_the_highlight_and_wrap
+root_test	src/components/ui/still_frame.rs	expired_waits_of_gone_views_are_dropped
 root_test	src/components/ui/still_frame.rs	landed_frame_starts_a_fresh_give_up_window
 root_test	src/diagnostics/fps_profiler.rs	test_frame_timing
 root_test	src/diagnostics/fps_profiler.rs	test_percentiles
@@ -912,6 +919,7 @@ root_test	src/theme/colors.rs	all_switch_states_remain_visible_on_custom_surface
 root_test	src/theme/colors.rs	dark_chrome_still_reads_on_every_dark_surface
 root_test	src/theme/colors.rs	dark_surfaces_are_ordered_and_a_visible_step_above_midnight
 root_test	src/theme/colors.rs	fixed_semantic_colors_read_on_their_surface_family
+root_test	src/theme/colors.rs	names_lightened_on_a_saturated_chat_background_clear_aa_on_it
 root_test	src/theme/colors.rs	neutral_and_off_switch_tokens_remain_identical_for_every_accent
 root_test	src/theme/colors.rs	normalized_user_colors_are_readable_and_keep_hue_saturation_and_alpha
 root_test	src/theme/colors.rs	off_switch_reads_dim_and_on_switch_reads_lit_at_a_glance
@@ -1020,7 +1028,7 @@ chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_force_
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_growth_respects_hysteresis_threshold
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_shrink_respects_hysteresis_threshold
 summary	contract_tools	38
-summary	root_tests	499
+summary	root_tests	506
 summary	cache_preload_tool_tests	1
 summary	autocomplete_core_tests	30
 summary	cache_policy_tests	20
@@ -1031,7 +1039,7 @@ summary	link_core_tests	38
 summary	media_cache_tests	58
 summary	core_tests	251
 summary	render_core_tests	47
-summary	text_core_tests	27
+summary	text_core_tests	28
 summary	root_doctests_runnable	3
 summary	root_doctests_ignored	5
 summary	cache_preload_tool_doctests_runnable	0
