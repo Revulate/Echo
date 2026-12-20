@@ -1,21 +1,17 @@
-From 95e8be87269cfb2527504565d37e4662c271a500 Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Sat, 26 Sep 2026 19:20:44 -0700
+From ed99ccc02f9d299c1201bd4f65673715eef0053a Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:49:55 -0700
 Subject: [PATCH] perf(gpui): skip fully transparent glyphs in paint_glyph
 
-A glyph painted with alpha 0 was still rasterized into the sprite atlas
-and emitted as a sprite that draws nothing. `Window::paint_glyph` now
-returns early for such glyphs. Hit testing and text layout do not depend
-on glyph sprites.
 ---
- crates/gpui/src/window.rs | 6 ++++++
- 1 file changed, 6 insertions(+)
+ crates/gpui/src/window.rs | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
 
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 0f5a5afa3c..ca913340ca 100644
+index 86118382..6c4c91e6 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -5255,6 +5255,12 @@ impl Window {
+@@ -5524,6 +5524,12 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -25,9 +21,23 @@ index 0f5a5afa3c..ca913340ca 100644
 +            return Ok(());
 +        }
 +
-         let element_opacity = self.element_opacity();
-         let scale_factor = self.scale_factor();
+         let mut state = self.glyph_paint_state();
+         let run = self.prepare_glyph_run(&mut state, font_id, font_size, color);
+         self.paint_glyph_with_state(&run, origin, glyph_id)
+@@ -5742,6 +5748,13 @@ impl Window {
+         origin: Point<Pixels>,
+         glyph_id: GlyphId,
+     ) -> Result<()> {
++        // A fully transparent glyph draws nothing; skip rasterizing it and
++        // emitting its sprite. `ShapedLine::paint` calls this directly rather
++        // than `paint_glyph`.
++        if state.color.a == 0.0 {
++            return Ok(());
++        }
++
+         let scale_factor = self.scale_factor;
          let glyph_origin = origin.scale(scale_factor);
+ 
 -- 
 2.56.1.windows.1
 

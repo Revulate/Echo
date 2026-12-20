@@ -2,8 +2,8 @@
 //! truncated successful bodies is retried until every asset loads, while HTTP 404
 //! and corrupt images fail after one request each.
 
+use echo_gpui::backend::gpui_http::EchoGpuiHttpClient;
 use gpui::{App, Asset, ImageAssetLoader, ImageCacheError, Resource};
-use reqwest_client::ReqwestClient;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -59,7 +59,7 @@ fn main() {
             // timeout enabled here so this non-test fixture also proves that
             // the reqwest response reader re-enters its owning Tokio runtime
             // instead of panicking when it lazily constructs the timeout.
-            let client = ReqwestClient::proxy_user_agent_and_read_timeout(
+            let client = EchoGpuiHttpClient::new(
                 None,
                 "Echo GPUI image retry checker",
                 Some(Duration::from_secs(2)),

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Reconstruct, or validate, the sibling GPUI fork that Cargo.toml's
-# [patch."https://github.com/zed-industries/zed"] section points at: Zed at the
-# revision Cargo.toml pins, plus scripts/gpui-fork-patches.txt applied with
-# `git am`, checked against the manifest's fork-tree. See docs/GPUI_FORK.md.
+# [patch."https://github.com/zed-industries/gpui"] section points at:
+# zed-industries/gpui at the revision Cargo.toml pins, plus
+# scripts/gpui-fork-patches.txt applied with `git am`, checked against the
+# manifest's fork-tree. See docs/GPUI_FORK.md.
 #
 # Usage: scripts/setup-gpui-fork.sh [fork-path]   (default: ../zed-gpui-fork)
 # setup-gpui-fork.ps1 is the PowerShell twin; keep their checks and messages alike.
@@ -33,11 +34,11 @@ done
 [[ -f "$patch_manifest" ]] || fail "missing patch manifest: $patch_manifest"
 
 mapfile -t cargo_revs < <(
-    grep -oE 'github\.com/zed-industries/zed", rev = "[0-9a-f]{40}"|^[[:space:]]*rev = "[0-9a-f]{40}"' \
+    grep -oE 'github\.com/zed-industries/gpui", rev = "[0-9a-f]{40}"|^[[:space:]]*rev = "[0-9a-f]{40}"' \
         "$repo_root/Cargo.toml" | grep -oE '[0-9a-f]{40}' | sort -u
 )
 ((${#cargo_revs[@]} > 0)) || fail "could not read the GPUI revision from Cargo.toml"
-((${#cargo_revs[@]} == 1)) || fail "Cargo.toml pins more than one Zed revision: ${cargo_revs[*]}"
+((${#cargo_revs[@]} == 1)) || fail "Cargo.toml pins more than one GPUI revision: ${cargo_revs[*]}"
 pinned_rev="${cargo_revs[0]}"
 
 expected_tree="$(sed -nE 's/^fork-tree[[:space:]]*=[[:space:]]*([0-9a-f]{40})[[:space:]]*$/\1/p' "$patch_manifest")"
@@ -52,8 +53,8 @@ for patch_file in "${patch_files[@]}"; do
 done
 
 if [[ ! -d "$fork_path/.git" ]]; then
-    printf 'Cloning Zed into %s (blob-filtered)...\n' "$fork_path"
-    git clone --filter=blob:none https://github.com/zed-industries/zed "$fork_path"
+    printf 'Cloning GPUI into %s (blob-filtered)...\n' "$fork_path"
+    git clone --filter=blob:none https://github.com/zed-industries/gpui "$fork_path"
 fi
 
 require_clean_fork

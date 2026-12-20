@@ -7,10 +7,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+echo_gpui = { path = "../.." }
 futures = "0.3"
 gpui.workspace = true
 gpui_platform.workspace = true
-reqwest_client.workspace = true
 
 [[bin]]
 name = "gpui-image-retry-check"

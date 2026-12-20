@@ -1,64 +1,49 @@
-From 3a6fd269663570b013e970009a9fee9aebdbcf96 Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Wed, 12 Aug 2026 14:11:30 -0700
+From 21b46e50824f815e0da60509402bb89b2fbc3955 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:39:32 -0700
 Subject: [PATCH] gpui: bound remote SVG raster allocations
 
+Add SvgRenderer::render_single_frame_with_max_rendered_rgba_bytes and check the rendered RGBA byte budget before tiny_skia::Pixmap::new in rasterize_tree. Enforce the 64 MiB limit only for remote Resource::Uri SVG loads in ImageAssetLoader; local and bundled SVGs remain unchanged.
 ---
- crates/gpui/src/elements/img.rs |  6 +++-
- crates/gpui/src/svg_renderer.rs | 56 ++++++++++++++++++++++++++++++---
- 2 files changed, 56 insertions(+), 6 deletions(-)
+ crates/gpui/src/assets/image_loader.rs |  6 ++-
+ crates/gpui/src/svg_renderer.rs        | 70 ++++++++++++++++++++++----
+ 2 files changed, 66 insertions(+), 10 deletions(-)
 
-diff --git a/crates/gpui/src/elements/img.rs b/crates/gpui/src/elements/img.rs
-index c94558d55a..b367155e01 100644
---- a/crates/gpui/src/elements/img.rs
-+++ b/crates/gpui/src/elements/img.rs
-@@ -804,7 +804,11 @@ impl Asset for ImageAssetLoader {
-                 Ok(Arc::new(RenderImage::new(data)))
+diff --git a/crates/gpui/src/assets/image_loader.rs b/crates/gpui/src/assets/image_loader.rs
+index d5c3181d..f3ca127e 100644
+--- a/crates/gpui/src/assets/image_loader.rs
++++ b/crates/gpui/src/assets/image_loader.rs
+@@ -122,7 +122,11 @@ impl Asset for ImageAssetLoader {
+                 svg.into_image(1.0).map_err(Into::into)
              } else {
                  svg_renderer
 -                    .render_single_frame(&bytes, 1.0)
 +                    .render_single_frame_with_max_rendered_rgba_bytes(
 +                        &bytes,
 +                        1.0,
-+                        enforce_uri_decode_bounds.then_some(IMAGE_URI_MAX_FRAME_RGBA_BYTES),
++                        is_remote_uri.then_some(decode_limits.max_frame_bytes),
 +                    )
                      .map_err(Into::into)
              }
          }
 diff --git a/crates/gpui/src/svg_renderer.rs b/crates/gpui/src/svg_renderer.rs
-index ce0e2b076d..10a7ea1270 100644
+index 8e573d9a..922c964a 100644
 --- a/crates/gpui/src/svg_renderer.rs
 +++ b/crates/gpui/src/svg_renderer.rs
-@@ -254,6 +254,15 @@ impl SvgRenderer {
-         &self,
+@@ -254,7 +254,7 @@ impl SvgRenderer {
          svg: &ParsedSvg,
          size: impl Into<SvgSize>,
-+    ) -> Result<Arc<RenderImage>, usvg::Error> {
-+        self.render_parsed_with_max_rendered_rgba_bytes(svg, size, None)
-+    }
-+
-+    fn render_parsed_with_max_rendered_rgba_bytes(
-+        &self,
-+        svg: &ParsedSvg,
-+        size: impl Into<SvgSize>,
-+        max_rendered_rgba_bytes: Option<u64>,
      ) -> Result<Arc<RenderImage>, usvg::Error> {
-         let (size, image_scale_factor) = match size.into() {
-             SvgSize::Size(size) => (SvgSize::Size(size), 1.0),
-@@ -263,7 +272,7 @@ impl SvgRenderer {
-                 SMOOTH_SVG_SCALE_FACTOR,
-             ),
-         };
--        let pixmap = rasterize_tree(&svg.0, size)?;
-+        let pixmap = rasterize_tree(&svg.0, size, max_rendered_rgba_bytes)?;
-         let mut buffer =
-             image::ImageBuffer::from_raw(pixmap.width(), pixmap.height(), pixmap.take()).unwrap();
+-        rasterize_image(&svg.tree, size.into()).map(Arc::new)
++        rasterize_image(&svg.tree, size.into(), None).map(Arc::new)
+     }
  
-@@ -281,9 +290,27 @@ impl SvgRenderer {
-         &self,
+     /// Renders the given bytes into an image buffer.
+@@ -266,7 +266,22 @@ impl SvgRenderer {
          bytes: &[u8],
          scale_factor: f32,
-+    ) -> Result<Arc<RenderImage>, usvg::Error> {
+     ) -> Result<Arc<RenderImage>, usvg::Error> {
+-        self.parse_svg(bytes)?.into_image(scale_factor)
 +        self.render_single_frame_with_max_rendered_rgba_bytes(bytes, scale_factor, None)
 +    }
 +
@@ -72,38 +57,89 @@ index ce0e2b076d..10a7ea1270 100644
 +        bytes: &[u8],
 +        scale_factor: f32,
 +        max_rendered_rgba_bytes: Option<u64>,
-     ) -> Result<Arc<RenderImage>, usvg::Error> {
-         let svg = self.parse_svg(bytes)?;
--        self.render_parsed(&svg, scale_factor)
-+        self.render_parsed_with_max_rendered_rgba_bytes(
-+            &svg,
-+            SvgSize::ScaleFactor(scale_factor),
-+            max_rendered_rgba_bytes,
-+        )
++    ) -> Result<Arc<RenderImage>, usvg::Error> {
++        self.parse_svg(bytes)?
++            .into_image_with_max_rendered_rgba_bytes(scale_factor, max_rendered_rgba_bytes)
      }
  
-     pub(crate) fn render_alpha_mask(
-@@ -321,11 +348,15 @@ impl SvgRenderer {
+     pub(crate) fn with_svg<T>(
+@@ -308,7 +323,12 @@ impl ParsedSvg {
+         max_dimension: DevicePixels,
+     ) -> Result<SvgAlphaMask> {
+         anyhow::ensure!(!requested_size.is_zero(), "can't render at a zero size");
+-        let pixmap = rasterize_tree(&self.tree, SvgSize::Size(requested_size), max_dimension)?;
++        let pixmap = rasterize_tree(
++            &self.tree,
++            SvgSize::Size(requested_size),
++            max_dimension,
++            None,
++        )?;
+         let size = Size::new(
+             DevicePixels(pixmap.width() as i32),
+             DevicePixels(pixmap.height() as i32),
+@@ -322,7 +342,19 @@ impl ParsedSvg {
+     }
  
-     fn render_pixmap(&self, bytes: &[u8], size: SvgSize) -> Result<Pixmap, usvg::Error> {
-         let tree = usvg::Tree::from_data(bytes, &self.usvg_options)?;
--        rasterize_tree(&tree, size)
-+        rasterize_tree(&tree, size, None)
+     pub(crate) fn into_image(self, scale_factor: f32) -> Result<Arc<RenderImage>, usvg::Error> {
+-        let mut image = rasterize_image(&self.tree, SvgSize::ScaleFactor(scale_factor))?;
++        self.into_image_with_max_rendered_rgba_bytes(scale_factor, None)
++    }
++
++    pub(crate) fn into_image_with_max_rendered_rgba_bytes(
++        self,
++        scale_factor: f32,
++        max_rendered_rgba_bytes: Option<u64>,
++    ) -> Result<Arc<RenderImage>, usvg::Error> {
++        let mut image = rasterize_image(
++            &self.tree,
++            SvgSize::ScaleFactor(scale_factor),
++            max_rendered_rgba_bytes,
++        )?;
+         if !self.contains_raster_image {
+             image.svg = Some(Arc::new(self));
+         }
+@@ -366,7 +398,7 @@ impl ParsedSvg {
+         } else {
+             requested_size
+         };
+-        let pixmap = rasterize_tree(&self.tree, SvgSize::ExactSize(sample_size), MAX_SIZE)?;
++        let pixmap = rasterize_tree(&self.tree, SvgSize::ExactSize(sample_size), MAX_SIZE, None)?;
+         let mut bytes = if supersample {
+             downsample_premultiplied(pixmap.data(), pixmap.width() as usize)
+         } else {
+@@ -377,7 +409,11 @@ impl ParsedSvg {
      }
  }
  
--fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
-+fn rasterize_tree(
+-fn rasterize_image(tree: &usvg::Tree, size: SvgSize) -> Result<RenderImage, usvg::Error> {
++fn rasterize_image(
 +    tree: &usvg::Tree,
 +    size: SvgSize,
 +    max_rendered_rgba_bytes: Option<u64>,
-+) -> Result<Pixmap, usvg::Error> {
-     // Cap the size of the rendered pixmap to avoid texture allocation panics
-     // Related issue: #56466
-     const MAX_SIZE: f32 = 8192.0;
-@@ -350,8 +381,23 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
-     width *= scale;
-     height *= scale;
++) -> Result<RenderImage, usvg::Error> {
+     let (size, image_scale_factor) = match size {
+         SvgSize::Size(size) => (SvgSize::Size(size), 1.0),
+         SvgSize::ExactSize(size) => (SvgSize::ExactSize(size), 1.0),
+@@ -386,7 +422,7 @@ fn rasterize_image(tree: &usvg::Tree, size: SvgSize) -> Result<RenderImage, usvg
+             SMOOTH_SVG_SCALE_FACTOR,
+         ),
+     };
+-    let pixmap = rasterize_tree(tree, size, MAX_SIZE)?;
++    let pixmap = rasterize_tree(tree, size, MAX_SIZE, max_rendered_rgba_bytes)?;
+     let (width, height) = (pixmap.width(), pixmap.height());
+     let mut rgba = pixmap.take();
+     convert_to_bgra(&mut rgba);
+@@ -452,6 +488,7 @@ fn rasterize_tree(
+     tree: &usvg::Tree,
+     size: SvgSize,
+     max_dimension: DevicePixels,
++    max_rendered_rgba_bytes: Option<u64>,
+ ) -> Result<Pixmap, usvg::Error> {
+     let svg_size = tree.size();
+     let (width, height) = match size {
+@@ -471,8 +508,23 @@ fn rasterize_tree(
+     }
+     let (width, height) = cap_pixmap_sides(width, height, max_dimension);
  
 +    let pixmap_width = width as u32;
 +    let pixmap_height = height as u32;
@@ -126,6 +162,15 @@ index ce0e2b076d..10a7ea1270 100644
          .ok_or(usvg::Error::InvalidSize)?;
  
      let transform = resvg::tiny_skia::Transform::from_scale(
+@@ -973,7 +1025,7 @@ mod tests {
+             r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="60"><text xml:space="preserve" x="10" y="45" font-family="IBM Plex Sans" font-size="40">{text}</text></svg>"#
+         );
+         let svg = renderer.parse_svg(svg.as_bytes())?;
+-        let pixmap = rasterize_tree(&svg.tree, SvgSize::ScaleFactor(1.), MAX_SIZE)?;
++        let pixmap = rasterize_tree(&svg.tree, SvgSize::ScaleFactor(1.), MAX_SIZE, None)?;
+         let width = pixmap.width() as usize;
+         let inked_columns = (0..width)
+             .filter(|column| {
 -- 
 2.56.1.windows.1
 

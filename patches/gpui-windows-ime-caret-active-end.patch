@@ -1,23 +1,18 @@
-From 685dae8a57ba29244e590bb8c214cbf407fd8557 Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Sat, 17 Oct 2026 22:12:20 -0700
-Subject: [PATCH] fix(gpui_windows): place the IME window at the selection's
- active end
+From f3dc39dd0bf3fdbf92a5a1c745306ec3e253f016 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:38:29 -0700
+Subject: [PATCH] fix(gpui_platform_windows): place the IME window at the
+ selection's active end
 
-retrieve_caret_position asked for the bounds of the whole selected range,
-whose origin is its left edge, so with a forward selection (or any input
-that reports range bounds from one fixed end) the candidate window opened
-at the wrong side of the selection. It now asks for the collapsed caret at
-the active end: the start of a reversed selection, otherwise its end.
 ---
- crates/gpui_windows/src/events.rs | 11 +++++++++--
+ crates/gpui_platform_windows/src/window/events.rs | 11 +++++++++--
  1 file changed, 9 insertions(+), 2 deletions(-)
 
-diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
-index 58f08f8b46..9dca4e44c6 100644
---- a/crates/gpui_windows/src/events.rs
-+++ b/crates/gpui_windows/src/events.rs
-@@ -697,8 +697,15 @@ impl WindowsWindowInner {
+diff --git a/crates/gpui_platform_windows/src/window/events.rs b/crates/gpui_platform_windows/src/window/events.rs
+index 9658d5ec..ea0c6fa2 100644
+--- a/crates/gpui_platform_windows/src/window/events.rs
++++ b/crates/gpui_platform_windows/src/window/events.rs
+@@ -760,8 +760,15 @@ impl WindowsWindowInner {
  
      fn retrieve_caret_position(&self) -> Option<POINT> {
          self.with_input_handler_and_scale_factor(|input_handler, scale_factor| {

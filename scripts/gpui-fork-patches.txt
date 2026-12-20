@@ -1,40 +1,32 @@
-# The GPUI fork: Zed at the revision the root Cargo.toml pins (the `rev` of the
-# gpui, gpui_platform and reqwest_client entries in [workspace.dependencies]),
+# The GPUI fork: zed-industries/gpui at the revision the root Cargo.toml pins
+# (the `rev` of the gpui and gpui_platform entries in [workspace.dependencies]),
 # plus the patches below applied in order with `git am`. setup-gpui-fork.sh and
 # setup-gpui-fork.ps1 read this file; docs/GPUI_FORK.md describes each patch.
 #
 # fork-tree is the git tree id of the fork after the last patch. It changes
 # whenever the base revision or any patch changes; recompute it with
 # `git -C ../zed-gpui-fork rev-parse 'HEAD^{tree}'` after rebuilding the series.
-fork-tree = 383751ee775de7ed1f0e25578d0b51aac3b2f742
+fork-tree = eba9888f4e93d2bf944bf4a4b009d7081611e09d
 
-patches/gpui-paint-fork.patch
 patches/gpui-image-features.patch
-patches/gpui-gpu-timestamps.patch
+patches/gpui-asset-source-diagnostics.patch
+patches/gpui-shaped-line-inline-decorations.patch
 patches/gpui-image-transport-retry.patch
-patches/gpui-image-response-bounds.patch
 patches/gpui-image-decode-bounds.patch
 patches/gpui-svg-rendered-bounds.patch
-patches/gpui-reqwest-runtime-bound-body.patch
-patches/gpui-image-decode-budget.patch
-patches/gpui-windows-window-teardown.patch
-patches/gpui-windows-cursor-stability.patch
-patches/gpui-asset-source-diagnostics.patch
-patches/gpui-bidi-text-geometry.patch
-patches/gpui-windows-atlas-retirement-stability.patch
+patches/gpui-linux-activation-token.patch
 patches/gpui-windows-device-lost-retry.patch
 patches/gpui-windows-hardware-adapter-preference.patch
-patches/gpui-skip-transparent-glyphs.patch
-patches/gpui-animated-image-patching.patch
 patches/gpui-windows-minimize-vsync-recovery-fixes.patch
-patches/gpui-shaped-line-inline-decorations.patch
-patches/gpui-releasable-images-painted-text.patch
 patches/gpui-windows-mouse-leave-exit.patch
 patches/gpui-windows-ime-caret-active-end.patch
-patches/gpui-text-wrap-measure-cache.patch
-patches/gpui-atlas-drop-scoped-refresh.patch
-patches/gpui-linux-activation-token.patch
-patches/gpui-a11y-reuse-cached-view-nodes.patch
 patches/gpui-windows-frame-demand.patch
 patches/gpui-high-rate-input-present-apple-only.patch
-patches/gpui-http-client-tls-ring-only.patch
+patches/gpui-paint-fork.patch
+patches/gpui-gpu-timestamps.patch
+patches/gpui-skip-transparent-glyphs.patch
+patches/gpui-releasable-images-painted-text.patch
+patches/gpui-animated-image-patching.patch
+patches/gpui-bidi-text-geometry.patch
+patches/gpui-export-bidi-geometry.patch
+patches/gpui-open-window-sync.patch

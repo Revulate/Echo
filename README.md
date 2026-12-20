@@ -3,7 +3,7 @@
 Echo is a chat client for Twitch.
 
 It is a native desktop application for Windows and Linux, written in Rust on
-top of the [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)
+top of the [GPUI](https://github.com/zed-industries/gpui)
 UI framework.
 
 Echo is an independent project and is not affiliated with or endorsed by Twitch.
@@ -87,11 +87,11 @@ Prebuilt Windows and Linux x64 builds are attached to each
 SHA-256 checksums. Installed Windows builds update themselves. To build from
 source instead:
 
-Echo builds against a small fork of GPUI that is reconstructed from a pinned Zed
-revision plus the patches in [`patches/`](patches/). The setup script clones Zed
-into `../zed-gpui-fork`, next to your Echo checkout, applies the patch series and
-verifies the result. Nothing compiles until it has run. See
-[docs/GPUI_FORK.md](docs/GPUI_FORK.md) for details.
+Echo builds against a small fork of GPUI that is reconstructed from a pinned
+`zed-industries/gpui` revision plus the patches in [`patches/`](patches/). The
+setup script clones `zed-industries/gpui` into `../zed-gpui-fork`, next to your
+Echo checkout, applies the patch series and verifies the result. Nothing
+compiles until it has run. See [docs/GPUI_FORK.md](docs/GPUI_FORK.md) for details.
 
 The Rust toolchain is pinned in `rust-toolchain.toml`; `rustup` installs it
 automatically on the first `cargo` command. You also need Git.

@@ -20,7 +20,7 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $sourceRoot = Join-Path $repositoryRoot "src"
 $wrapperRelativePath = "components/ui/native_window_root.rs"
 $wrapperPath = Join-Path $sourceRoot $wrapperRelativePath
-$directOpenWindowPattern = "\.open_window\s*\("
+$directOpenWindowPattern = "\.open_window(?:_sync)?\s*\("
 $wrapperCallPattern = "\bopen_native_window\s*\("
 
 if (-not (Test-Path -LiteralPath $wrapperPath)) {

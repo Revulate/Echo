@@ -34,7 +34,6 @@ use echo_gpui::{
     diagnostics::profiling, log, managers, state, theme,
 };
 use gpui::*;
-use reqwest_client::ReqwestClient;
 use std::{sync::Arc, time::Duration};
 
 /// GPUI only uses this client for finite media assets. Match Echo's own
@@ -78,26 +77,10 @@ fn log_gpu_adapter(window: &Window) {
     }
 }
 
-/// GPUI's image/media client, routed through Echo's proxy setting.
-///
-/// The fork's `reqwest_client` attaches `NoProxy::from_env()` to the proxy, so
-/// hosts listed in `NO_PROXY`/`no_proxy` bypass Echo's proxy for GPUI media
-/// requests, while Echo's own clients still route them through it.
-fn build_gpui_http_client() -> gpui::Result<ReqwestClient> {
+/// GPUI's image/media client, routed strictly through Echo's proxy setting.
+fn build_gpui_http_client() -> gpui::Result<backend::gpui_http::EchoGpuiHttpClient> {
     let proxy = backend::http::effective_proxy_url();
-    let no_proxy_set = ["NO_PROXY", "no_proxy"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
-    if proxy.is_some() && no_proxy_set {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        WARNED.call_once(|| {
-            echo_gpui::log_net!(
-                warn,
-                "NO_PROXY is set: media requests to the hosts it lists bypass Echo's proxy"
-            );
-        });
-    }
-    ReqwestClient::proxy_user_agent_and_read_timeout(
+    backend::gpui_http::EchoGpuiHttpClient::new(
         proxy,
         identity::USER_AGENT,
         Some(GPUI_MEDIA_BODY_READ_TIMEOUT),

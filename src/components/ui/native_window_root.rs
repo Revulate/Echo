@@ -24,7 +24,7 @@ pub fn open_native_window<V: 'static + Render>(
     options: WindowOptions,
     build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> Result<WindowHandle<NativeWindowRoot>> {
-    cx.open_window(options, |window, cx| {
+    cx.open_window_sync(options, |window, cx| {
         window.set_patch_present_damage(
             crate::components::chat::canvas_renderer::painter::patch_present_damage_enabled(),
         );

@@ -1,22 +1,19 @@
-From 01dc39e59a3ea794bb9380fb48f68dc92b69e560 Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Mon, 5 Oct 2026 17:21:25 -0700
+From ec3d8189d64f6421099be6158f72ac7ecb3ba200 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:36:30 -0700
 Subject: [PATCH] perf(gpui): store 8 decoration runs inline in ShapedLine
 
-ShapedLine kept 32 DecorationRuns inline, about 3 KB per shaped line
-even though adjacent runs with the same styling merge and most lines
-carry one to three. Eight stay inline; more spill to the heap with the
-same behavior.
+ShapedLine kept 32 DecorationRuns inline (~3 KB per shaped line) even though adjacent identical runs merge and most lines carry 1-3. Store 8 inline via DecorationRuns and spill additional runs to the heap.
 ---
- crates/gpui/src/text_system.rs      |  2 +-
- crates/gpui/src/text_system/line.rs | 12 +++++++++---
- 2 files changed, 10 insertions(+), 4 deletions(-)
+ crates/gpui/src/text_system.rs      | 2 +-
+ crates/gpui/src/text_system/line.rs | 9 ++++++++-
+ 2 files changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
-index 0b75b980e6..d86e532382 100644
+index c817d471..2684bb96 100644
 --- a/crates/gpui/src/text_system.rs
 +++ b/crates/gpui/src/text_system.rs
-@@ -681,7 +681,7 @@ impl WindowTextSystem {
+@@ -905,7 +905,7 @@ impl WindowTextSystem {
              "text argument should not contain newlines"
          );
  
@@ -26,7 +23,7 @@ index 0b75b980e6..d86e532382 100644
              if let Some(last_run) = decoration_runs.last_mut()
                  && last_run.color == run.color
 diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
-index 9241585aa9..aa3ccd7c35 100644
+index 25280bd2..8fb0ebe2 100644
 --- a/crates/gpui/src/text_system/line.rs
 +++ b/crates/gpui/src/text_system/line.rs
 @@ -38,6 +38,13 @@ pub struct DecorationRun {
@@ -52,16 +49,6 @@ index 9241585aa9..aa3ccd7c35 100644
  }
  
  impl ShapedLine {
-@@ -67,8 +74,7 @@ impl ShapedLine {
-             line: self,
-             // Echo's bidi geometry lives in `LineLayout::split_at`; only plain byte-ordered
-             // lines take the incremental path.
--            unordered_remainder: (!byte_ordered || self.layout.has_bidi_runs)
--                .then(|| self.clone()),
-+            unordered_remainder: (!byte_ordered || self.layout.has_bidi_runs).then(|| self.clone()),
-             byte_index: 0,
-             run_index: 0,
-             glyph_index: 0,
 -- 
 2.56.1.windows.1
 

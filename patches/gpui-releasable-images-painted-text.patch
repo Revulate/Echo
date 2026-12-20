@@ -1,54 +1,34 @@
-From d80ce78635982d0b11626004bc0456bedb78cc7a Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Mon, 5 Oct 2026 19:22:31 -0700
-Subject: [PATCH] perf(gpui): release image pixels after upload; add a
- painted-text primitive
+From 064e22b5ca04988e01eb7fa4b34e8d1940362ad3 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:55:10 -0700
+Subject: [PATCH] perf(gpui): release image pixels after upload; add
+ painted-text primitive and drop_paint_mask
 
-RenderImage::new_releasable creates a single-frame image whose CPU
-pixels are dropped once a window has uploaded them to its sprite atlas,
-while only one window is open. A later atlas miss (a window opened
-afterwards, or a lost device) rebuilds them through the image's pixel
-source; when that fails the sprite is skipped instead of panicking.
-paint_image and patch_animated_image share the upload path.
-
-PaintedText is a scene primitive that rebuilds a 7TV-style name paint
-per pixel: stroke rings and a gradient or image fill drawn through a
-glyph mask, then drop shadows from precomputed weights. Its mask is an
-8-bit atlas tile (AtlasKey::PaintMask, PaintMask) stacking the coverage
-and one block per shadow; the fill can sample an image frame from the
-polychrome atlas, and patch_animated_image swaps that frame without a
-redraw. Window::paint_painted_text, App/Window::drop_paint_mask and
-PlatformWindow::supports_painted_text expose it. The Direct3D 11
-renderer draws it with a new shader (mask at t0, instances at t1, fill
-at t4); other renderers report no support and skip it.
-
-Rebased onto Zed 7279c76ef7: the vertex shader clips the quad to the
-content mask with upstream's `clip_to_mask` instead of clip distances,
-and the draw passes the depth-stencil state. The fill moved from t2 to
-t4, because upstream's path renderer binds its curve and paint buffers
-at t2 and t3 for the whole frame. An animated painted text's slot index
-lives in a new `slot` field (the struct is now 916 bytes). Painted texts
-never share a draw order with a painted text they overlap, because they
-batch by texture rather than in paint order.
 ---
- crates/gpui/src/app.rs                      |  11 +
- crates/gpui/src/assets.rs                   | 162 ++++++++-
- crates/gpui/src/platform.rs                 |  11 +
- crates/gpui/src/scene.rs                    | 294 +++++++++++++++-
- crates/gpui/src/window.rs                   | 372 +++++++++++++++++---
- crates/gpui_apple/src/metal_renderer.rs     |   2 +
- crates/gpui_wgpu/src/wgpu_renderer.rs       |   2 +
- crates/gpui_windows/build.rs                |   1 +
- crates/gpui_windows/src/directx_renderer.rs | 105 +++++-
- crates/gpui_windows/src/shaders.hlsl        | 289 +++++++++++++++
- crates/gpui_windows/src/window.rs           |   4 +
- 11 files changed, 1186 insertions(+), 67 deletions(-)
+ crates/gpui/src/app.rs                        |  11 +
+ crates/gpui/src/assets.rs                     | 153 +++++++++-
+ crates/gpui/src/gpui.rs                       |  21 +-
+ crates/gpui/src/platform.rs                   |  30 +-
+ crates/gpui/src/scene.rs                      | 241 +++++++++++++++
+ crates/gpui/src/window.rs                     | 196 +++++++++++-
+ crates/gpui/src/window/image_atlas.rs         |  56 +++-
+ crates/gpui_platform_windows/src/graphics.rs  |   9 +
+ crates/gpui_platform_windows/src/window.rs    |   4 +
+ crates/gpui_renderer_d3d11/build.rs           |   3 +-
+ .../gpui_renderer_d3d11/src/directx_atlas.rs  |   4 +-
+ .../src/directx_renderer.rs                   | 107 ++++++-
+ crates/gpui_renderer_d3d11/src/shaders.hlsl   | 289 ++++++++++++++++++
+ crates/gpui_renderer_metal/src/metal_atlas.rs |   4 +-
+ .../gpui_renderer_metal/src/metal_renderer.rs |   2 +
+ crates/gpui_renderer_wgpu/src/wgpu_atlas.rs   |  25 +-
+ .../gpui_renderer_wgpu/src/wgpu_renderer.rs   |   3 +
+ 17 files changed, 1105 insertions(+), 53 deletions(-)
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 9e64eae739..019475b4e7 100644
+index f4eb992d..011ab0dd 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
-@@ -3333,6 +3333,17 @@ impl App {
+@@ -3414,6 +3414,17 @@ impl App {
          }
      }
  
@@ -67,28 +47,17 @@ index 9e64eae739..019475b4e7 100644
      #[cfg(any(feature = "inspector", debug_assertions))]
      pub fn set_inspector_renderer(&mut self, f: crate::InspectorRenderer) {
 diff --git a/crates/gpui/src/assets.rs b/crates/gpui/src/assets.rs
-index cb8b47ed01..48e51f253f 100644
+index a07be776..55e069d6 100644
 --- a/crates/gpui/src/assets.rs
 +++ b/crates/gpui/src/assets.rs
-@@ -2,11 +2,15 @@ use crate::{DevicePixels, Pixels, Result, SharedString, Size, size};
+@@ -1,4 +1,5 @@
+ use crate::{DevicePixels, ImageFormat, ParsedSvg, Pixels, Result, SharedString, Size, size};
++use parking_lot::{Mutex, MutexGuard};
  use smallvec::SmallVec;
  
- use image::{Delay, Frame};
-+use parking_lot::{Mutex, MutexGuard};
  use std::{
-     borrow::Cow,
-     fmt,
-     hash::Hash,
--    sync::atomic::{AtomicUsize, Ordering::SeqCst},
-+    sync::{
-+        Arc,
-+        atomic::{AtomicUsize, Ordering::SeqCst},
-+    },
- };
- 
- /// A source of assets for this app to use.
-@@ -39,6 +43,19 @@ pub struct RenderImageParams {
-     pub frame_index: usize,
+@@ -234,6 +235,19 @@ impl ImageFrame {
+     }
  }
  
 +/// Rebuilds the BGRA pixels of a released single-frame image.
@@ -99,7 +68,7 @@ index cb8b47ed01..48e51f253f 100644
 +/// A single frame whose CPU pixels are dropped once it is in a sprite atlas.
 +struct ReleasablePixels {
 +    size: Size<DevicePixels>,
-+    delay: Delay,
++    delay: Duration,
 +    resident: Mutex<Option<Vec<u8>>>,
 +    source: RenderImagePixelSource,
 +}
@@ -107,25 +76,26 @@ index cb8b47ed01..48e51f253f 100644
  /// A cached and processed image, in BGRA format
  pub struct RenderImage {
      /// The ID associated with this image
-@@ -46,6 +63,7 @@ pub struct RenderImage {
-     /// The scale factor of this image on render.
-     pub(crate) scale_factor: f32,
-     data: SmallVec<[Frame; 1]>,
+@@ -244,6 +258,7 @@ pub struct RenderImage {
+     /// rasterized again at the size it is painted at.
+     pub(crate) svg: Option<Arc<ParsedSvg>>,
+     data: SmallVec<[ImageFrame; 1]>,
 +    releasable: Option<ReleasablePixels>,
  }
  
  impl PartialEq for RenderImage {
-@@ -59,24 +77,117 @@ impl Eq for RenderImage {}
- impl RenderImage {
-     /// Create a new image from the given data.
-     pub fn new(data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
--        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
--
-         Self {
--            id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
-+            id: next_image_id(),
+@@ -253,6 +268,7 @@ impl PartialEq for RenderImage {
+             scale_factor: _,
+             svg: _,
+             data: _,
++            releasable: _,
+         } = self;
+         *id == other.id
+     }
+@@ -272,6 +288,39 @@ impl RenderImage {
              scale_factor: 1.0,
-             data: data.into(),
+             svg: None,
+             data,
 +            releasable: None,
 +        }
 +    }
@@ -141,16 +111,20 @@ index cb8b47ed01..48e51f253f 100644
 +    pub fn new_releasable(
 +        width: u32,
 +        height: u32,
-+        delay: Delay,
++        delay: Duration,
 +        pixels: Vec<u8>,
 +        source: RenderImagePixelSource,
 +    ) -> Self {
 +        Self {
-+            id: next_image_id(),
++            id: ImageId::next(),
 +            scale_factor: 1.0,
++            svg: None,
 +            data: SmallVec::new(),
 +            releasable: Some(ReleasablePixels {
-+                size: size(width.into(), height.into()),
++                size: size(
++                    DevicePixels(width.try_into().expect("image width fits in i32")),
++                    DevicePixels(height.try_into().expect("image height fits in i32")),
++                ),
 +                delay,
 +                resident: Mutex::new(Some(pixels)),
 +                source,
@@ -158,14 +132,15 @@ index cb8b47ed01..48e51f253f 100644
          }
      }
  
+@@ -283,12 +332,78 @@ impl RenderImage {
+     }
+ 
      /// Convert this image into a byte slice.
 +    ///
 +    /// Always `None` for an image created with [`Self::new_releasable`]; use
 +    /// [`Self::with_pixels`] to read those.
      pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
-         self.data
-             .get(frame_index)
-             .map(|frame| frame.buffer().as_raw().as_slice())
+         self.data.get(frame_index).map(ImageFrame::as_bytes)
      }
  
 +    /// Run `f` on a frame's BGRA pixels: borrowed, still resident, or rebuilt
@@ -235,18 +210,18 @@ index cb8b47ed01..48e51f253f 100644
 +        }
          self.data
              .get(frame_index)
-             .map(|frame| {
-@@ -94,6 +205,9 @@ impl RenderImage {
+             .map(ImageFrame::size)
+@@ -303,6 +418,9 @@ impl RenderImage {
  
      /// Get the delay of this frame from the previous
-     pub fn delay(&self, frame_index: usize) -> Delay {
+     pub fn frame_duration(&self, frame_index: usize) -> Duration {
 +        if let Some(releasable) = self.releasable.as_ref().filter(|_| frame_index == 0) {
 +            return releasable.delay;
 +        }
          self.data
              .get(frame_index)
-             .map(|frame| frame.delay())
-@@ -102,15 +216,25 @@ impl RenderImage {
+             .map(|frame| frame.delay)
+@@ -311,7 +429,11 @@ impl RenderImage {
  
      /// Get the number of frames for this image.
      pub fn frame_count(&self) -> usize {
@@ -259,23 +234,18 @@ index cb8b47ed01..48e51f253f 100644
      }
  }
  
-+fn next_image_id() -> ImageId {
-+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-+    ImageId(NEXT_ID.fetch_add(1, SeqCst))
-+}
-+
- impl fmt::Debug for RenderImage {
+@@ -319,7 +441,8 @@ impl fmt::Debug for RenderImage {
      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
          f.debug_struct("ImageData")
              .field("id", &self.id)
--            .field("size", &self.data.first().map(|f| f.buffer().dimensions()))
+-            .field("size", &self.data.first().map(ImageFrame::size))
 +            .field("size", &self.size(0))
 +            .field("releasable", &self.releasable.is_some())
              .finish()
      }
  }
-@@ -130,4 +254,30 @@ mod tests {
-         assert_eq!(image.delay(0), Delay::from_numer_denom_ms(100, 1));
+@@ -355,4 +478,30 @@ mod tests {
+         assert_eq!(image.frame_duration(0), Duration::from_millis(100));
          let _ = format!("{image:?}");
      }
 +
@@ -284,7 +254,7 @@ index cb8b47ed01..48e51f253f 100644
 +        let image = RenderImage::new_releasable(
 +            1,
 +            1,
-+            Delay::from_numer_denom_ms(50, 1),
++            Duration::from_millis(50),
 +            vec![1, 2, 3, 4],
 +            Arc::new(|| Some(vec![5, 6, 7, 8])),
 +        );
@@ -305,13 +275,59 @@ index cb8b47ed01..48e51f253f 100644
 +        assert_eq!(image.with_pixels(1, |bytes| bytes.len()), None);
 +    }
  }
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index bfd1b554..211f6800 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -148,7 +148,8 @@ pub use assets::{
+     AnyImageCache, AssetSource, BgraImage, DefaultImageDecoder, Image, ImageAssetLoader,
+     ImageCache, ImageCacheError, ImageCacheItem, ImageCacheProvider, ImageDecodeLimits,
+     ImageDecoder, ImageFrame, ImageId, ImageSource, ImgResourceLoader, RenderImage,
+-    RenderImageParams, RetainAllImageCache, RetainAllImageCacheProvider, retain_all,
++    RenderImageParams, RenderImagePixelSource, RetainAllImageCache, RetainAllImageCacheProvider,
++    retain_all,
+ };
+ pub use atlas::{AtlasTextureId, AtlasTextureKind, AtlasTile, TileId};
+ pub use color::{
+@@ -301,9 +302,13 @@ pub use profiler::{
+ };
+ pub use refineable::{Cascade, CascadeSlot, IsEmpty, Refineable};
+ pub use scene::{
+-    BorderStyle, ContentMask, DrawOrder, HitboxId, MonochromeSprite, NativeViewId, PaddedBool32,
+-    PaintNativeView, PaintSurface, PaintedPath, PathPaint, PolychromeSprite, Primitive,
+-    PrimitiveBatch, Quad, Scene, Shadow, SpriteAnimationId, SubpixelSprite, Underline, quad_depth,
++    BorderStyle, ContentMask, DrawOrder, HitboxId, MonochromeSprite, NativeViewId,
++    PAINTED_TEXT_LAYER_CIRCLE, PAINTED_TEXT_LAYER_ELLIPSE, PAINTED_TEXT_LAYER_IMAGE,
++    PAINTED_TEXT_LAYER_LINEAR, PAINTED_TEXT_LAYER_NONE, PAINTED_TEXT_LAYER_SOLID,
++    PAINTED_TEXT_MAX_LAYERS, PAINTED_TEXT_MAX_RINGS, PAINTED_TEXT_MAX_SHADOWS,
++    PAINTED_TEXT_MAX_STOPS, PaddedBool32, PaintNativeView, PaintSurface, PaintedPath, PaintedText,
++    PaintedTextLayer, PaintedTextStop, PathPaint, PolychromeSprite, Primitive, PrimitiveBatch,
++    Quad, Scene, Shadow, SpriteAnimationId, SubpixelSprite, Underline, quad_depth,
+     quad_depth_scale,
+ };
+ pub use shared_uri::SharedUri;
+@@ -352,10 +357,10 @@ pub use window::DebugBelow;
+ pub use window::{
+     A11ySubtreeBuilder, AnyWindowHandle, ArenaClearNeeded, DEFAULT_WINDOW_SIZE, DismissEvent,
+     DispatchEventResult, DispatchPhase, ElementId, FallbackPromptRenderer, FocusOutEvent,
+-    Focusable, Hitbox, HitboxBehavior, ManagedView, NativeView, PaintQuad, PendingInputStatus,
+-    PendingInputTimeoutStatus, Prompt, PromptHandle, PromptResponse, RenderablePromptHandle,
+-    ShapedLineRasterMask, TooltipId, Window, WindowControlArea, WindowHandle, WindowId,
+-    fallback_prompt_renderer, fill, outline, quad,
++    Focusable, Hitbox, HitboxBehavior, ManagedView, NativeView, PaintMask, PaintQuad,
++    PendingInputStatus, PendingInputTimeoutStatus, Prompt, PromptHandle, PromptResponse,
++    RenderablePromptHandle, ShapedLineRasterMask, TooltipId, Window, WindowControlArea,
++    WindowHandle, WindowId, fallback_prompt_renderer, fill, outline, quad,
+ };
+ 
+ #[cfg(not(target_family = "wasm"))]
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 7e5330e59a..95f93d48c3 100644
+index 8d2ff2c0..c81e08cd 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -1475,6 +1475,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
-     /// present only the damaged regions; the default ignores it.
-     fn set_present_damage(&self, _regions: Option<&[Bounds<ScaledPixels>]>) {}
+@@ -1506,6 +1506,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         None
+     }
  
 +    /// Whether the renderer draws [`crate::PaintedText`] primitives.
 +    ///
@@ -321,10 +337,10 @@ index 7e5330e59a..95f93d48c3 100644
 +        false
 +    }
 +
-     /// Cumulative CPU time the renderer spent per frame stage.
-     ///
-     /// Local Echo extension (`echo-paint-fork`). The default returns `None`.
-@@ -1841,6 +1849,8 @@ pub enum AtlasKey {
+     fn show_window_menu(&self, _position: Point<Pixels>) {}
+     fn window_controls(&self) -> WindowControls {
+         WindowControls::default()
+@@ -2116,6 +2124,8 @@ pub enum AtlasKey {
      Glyph(RenderGlyphParams),
      Svg(RenderSvgParams),
      Image(RenderImageParams),
@@ -333,7 +349,7 @@ index 7e5330e59a..95f93d48c3 100644
  }
  
  impl AtlasKey {
-@@ -1858,6 +1868,7 @@ impl AtlasKey {
+@@ -2133,6 +2143,7 @@ impl AtlasKey {
              }
              AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
              AtlasKey::Image(_) => AtlasTextureKind::Polychrome,
@@ -341,113 +357,92 @@ index 7e5330e59a..95f93d48c3 100644
          }
      }
  }
+@@ -2196,7 +2207,8 @@ pub trait PlatformAtlas {
+         Ok(tile.map(|tile| AtlasEntry { tile, svg_size }))
+     }
+ 
+-    fn remove(&self, key: &AtlasKey);
++    /// Removes the tile for `key`, returning the tile if one was present.
++    fn remove(&self, key: &AtlasKey) -> Option<AtlasTile>;
+ 
+     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool);
+ 
+@@ -2323,13 +2335,13 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
+         }
+     }
+ 
+-    pub fn remove(&mut self, key: &AtlasKey) {
+-        if let Some(entry) = self.tiles_by_key.remove(key) {
+-            self.backend.remove(entry.tile);
+-            if matches!(key, AtlasKey::Glyph(_)) {
+-                self.glyphs_invalidated.mark();
+-            }
++    pub fn remove(&mut self, key: &AtlasKey) -> Option<AtlasTile> {
++        let entry = self.tiles_by_key.remove(key)?;
++        self.backend.remove(entry.tile);
++        if matches!(key, AtlasKey::Glyph(_)) {
++            self.glyphs_invalidated.mark();
+         }
++        Some(entry.tile)
+     }
+ 
+     pub fn remove_where(&mut self, mut predicate: impl FnMut(&AtlasKey) -> bool) {
+@@ -2440,8 +2452,8 @@ impl PlatformAtlas for HeadlessAtlas {
+         self.state.borrow_mut().get_or_insert_with(key, build)
+     }
+ 
+-    fn remove(&self, key: &AtlasKey) {
+-        self.state.borrow_mut().remove(key);
++    fn remove(&self, key: &AtlasKey) -> Option<AtlasTile> {
++        self.state.borrow_mut().remove(key)
+     }
+ 
+     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index 36cd97c624..e2d2fcab32 100644
+index ca5dafab..57e0f3f1 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
-@@ -59,6 +59,7 @@ pub struct Scene {
+@@ -94,6 +94,7 @@ pub struct Scene {
      pub monochrome_sprites: Vec<MonochromeSprite>,
      pub subpixel_sprites: Vec<SubpixelSprite>,
      pub polychrome_sprites: Vec<PolychromeSprite>,
 +    pub painted_texts: Vec<PaintedText>,
      pub surfaces: Vec<PaintSurface>,
+     pub native_views: Vec<PaintNativeView>,
      animations: Vec<SpriteAnimation>,
-     /// Images that `Window::patch_animated_image` can show another frame of,
-@@ -84,6 +85,7 @@ impl Scene {
+@@ -116,6 +117,7 @@ impl Scene {
          self.monochrome_sprites.clear();
          self.subpixel_sprites.clear();
          self.polychrome_sprites.clear();
 +        self.painted_texts.clear();
          self.surfaces.clear();
+         self.native_views.clear();
          self.animations.clear();
-         self.animated_image_slots.clear();
-@@ -131,21 +133,34 @@ impl Scene {
-         }
+@@ -157,6 +159,7 @@ impl Scene {
+             + self.monochrome_sprites.len()
+             + self.subpixel_sprites.len()
+             + self.polychrome_sprites.len()
++            + self.painted_texts.len()
+             + self.surfaces.len()
+             + self.native_views.len()
      }
- 
--    /// Inserts `sprite` as an animated image slot (local Echo extension).
--    /// Returns whether it was kept, rather than clipped away.
-+    /// Inserts a polychrome sprite or painted text as an animated image slot
-+    /// (local Echo extension). Returns whether it was kept, rather than
-+    /// clipped away.
-     ///
--    /// The slot's index is stored in the sprite's `pad`, which renderers ignore,
--    /// so [`Self::finish`] can find the sprite after sorting and
--    /// [`Self::replay`] can carry the slot into the next scene.
-+    /// The slot's index is stored in the sprite's `pad` or the text's `slot`,
-+    /// which renderers ignore, so [`Self::finish`] can find the primitive after
-+    /// sorting and [`Self::replay`] can carry the slot into the next scene.
-     pub(crate) fn insert_animated_image(
-         &mut self,
--        mut sprite: PolychromeSprite,
-+        primitive: impl Into<Primitive>,
-         mut slot: AnimatedImageSlot,
-     ) -> bool {
--        sprite.pad = animated_image_slot_id(self.animated_image_slots.len());
-+        let id = animated_image_slot_id(self.animated_image_slots.len());
-+        let mut primitive = primitive.into();
-+        slot.kind = match &mut primitive {
-+            Primitive::PolychromeSprite(sprite) => {
-+                sprite.pad = id;
-+                AnimatedSlotKind::Sprite
-+            }
-+            Primitive::PaintedText(text) => {
-+                text.slot = id;
-+                AnimatedSlotKind::PaintedText
-+            }
-+            _ => return self.try_insert_primitive(primitive),
-+        };
-         slot.op_index = self.paint_operations.len();
-         slot.primitive_index = None;
--        if self.try_insert_primitive(sprite.into()) {
-+        if self.try_insert_primitive(primitive) {
-             self.animated_image_slots.push(slot);
-             true
-         } else {
-@@ -257,6 +272,7 @@ impl Scene {
+@@ -309,6 +312,7 @@ impl Scene {
              Primitive::PolychromeSprite(sprite) => self
                  .polychrome_sprites
-                 .push(PolychromeSprite { order, ..sprite }),
-+            Primitive::PaintedText(text) => self.painted_texts.push(PaintedText { order, ..*text }),
-             Primitive::Surface(mut surface) => {
+                 .push(PolychromeSprite { order, ..*sprite }),
++            Primitive::PaintedText(text) => self.painted_texts.push(PaintedText { order, ..**text }),
+             Primitive::Surface(surface) => {
+                 let mut surface = surface.clone();
                  surface.order = order;
-                 self.surfaces.push(surface);
-@@ -281,6 +297,10 @@ impl Scene {
-                         // Slot ids, like animation ids, index the scene they were
-                         // inserted into.
-                         self.insert_animated_image(*sprite, slot);
-+                    } else if let Primitive::PaintedText(text) = primitive
-+                        && let Some(slot) = prev_scene.animated_image_slot(text.slot)
-+                    {
-+                        self.insert_animated_image(**text, slot);
-                     } else {
-                         self.insert_primitive(primitive.clone());
-                     }
-@@ -307,6 +327,7 @@ impl Scene {
+@@ -402,6 +406,7 @@ impl Scene {
          sort_in_place(&mut self.polychrome_sprites, keys, |sprite| {
              (sprite.order, sprite.tile.texture_id.index)
          });
 +        self.painted_texts.sort_by_key(PaintedText::sort_key);
          self.surfaces.sort_by_key(|surface| surface.order);
- 
-         // Sorting moved the sprites, so animations learn where theirs ended up.
-@@ -327,6 +348,15 @@ impl Scene {
-                     slot.primitive_index = Some(index);
-                 }
-             }
-+            for (index, text) in self.painted_texts.iter().enumerate() {
-+                if let Some(slot) = text
-+                    .slot
-+                    .checked_sub(1)
-+                    .and_then(|slot| self.animated_image_slots.get_mut(slot as usize))
-+                {
-+                    slot.primitive_index = Some(index);
-+                }
-+            }
-         }
-     }
- 
-@@ -353,6 +383,8 @@ impl Scene {
+         self.native_views
+             .sort_by_key(|native_view| native_view.order);
+@@ -461,6 +466,8 @@ impl Scene {
              subpixel_sprites_iter: self.subpixel_sprites.iter().peekable(),
              polychrome_sprites_start: 0,
              polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
@@ -455,90 +450,66 @@ index 36cd97c624..e2d2fcab32 100644
 +            painted_texts_iter: self.painted_texts.iter().peekable(),
              surfaces_start: 0,
              surfaces_iter: self.surfaces.iter().peekable(),
-         }
-@@ -410,11 +442,23 @@ pub(crate) struct AnimatedImageSlot {
-     pub(crate) op_index: usize,
-     pub(crate) visible_bounds: Bounds<Pixels>,
-     pub(crate) image_bounds: Bounds<Pixels>,
-+    pub(crate) kind: AnimatedSlotKind,
-     /// Index of the slot's primitive in the sorted primitive array, once
-     /// [`Scene::finish`] has run.
-     pub(crate) primitive_index: Option<usize>,
- }
- 
-+/// The primitive an [`AnimatedImageSlot`] patches.
-+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-+pub(crate) enum AnimatedSlotKind {
-+    /// A polychrome sprite showing the image frame, in
-+    /// [`Scene::polychrome_sprites`].
-+    Sprite,
-+    /// A [`PaintedText`] whose fill texture is the image frame, in
-+    /// [`Scene::painted_texts`].
-+    PaintedText,
-+}
-+
- impl AnimatedImageSlot {
-     pub(crate) fn new(
-         key: u64,
-@@ -426,6 +470,7 @@ impl AnimatedImageSlot {
-             op_index: 0,
-             visible_bounds,
-             image_bounds,
-+            kind: AnimatedSlotKind::Sprite,
-             primitive_index: None,
-         }
-     }
-@@ -465,6 +510,7 @@ pub(crate) enum PrimitiveKind {
+             native_views_start: 0,
+@@ -537,6 +544,7 @@ enum PrimitiveKind {
      MonochromeSprite,
      SubpixelSprite,
      PolychromeSprite,
 +    PaintedText,
      Surface,
+     NativeView,
  }
- 
-@@ -480,6 +526,9 @@ impl PrimitiveKind {
+@@ -553,6 +561,9 @@ impl PrimitiveKind {
              Self::MonochromeSprite => Self::Underline,
              Self::SubpixelSprite => Self::MonochromeSprite,
              Self::PolychromeSprite => Self::SubpixelSprite,
 +            // Painted texts batch by texture like sprites, so two that overlap
 +            // must not share a draw order.
 +            Self::PaintedText => Self::PolychromeSprite,
-             kind => kind,
-         }
-     }
-@@ -501,6 +550,7 @@ pub enum Primitive {
+             kind @ (Self::Shadow
+             | Self::Quad
+             | Self::Path
+@@ -665,6 +676,7 @@ pub enum Primitive {
      MonochromeSprite(MonochromeSprite),
      SubpixelSprite(SubpixelSprite),
      PolychromeSprite(PolychromeSprite),
 +    PaintedText(Box<PaintedText>),
      Surface(PaintSurface),
+     NativeView(PaintNativeView),
  }
- 
-@@ -515,6 +565,7 @@ impl Primitive {
+@@ -680,6 +692,7 @@ impl Primitive {
              Primitive::MonochromeSprite(_) => PrimitiveKind::MonochromeSprite,
              Primitive::SubpixelSprite(_) => PrimitiveKind::SubpixelSprite,
              Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
 +            Primitive::PaintedText(_) => PrimitiveKind::PaintedText,
              Primitive::Surface(_) => PrimitiveKind::Surface,
+             Primitive::NativeView(_) => PrimitiveKind::NativeView,
          }
-     }
-@@ -528,6 +579,7 @@ impl Primitive {
+@@ -694,6 +707,7 @@ impl Primitive {
              Primitive::MonochromeSprite(sprite) => &sprite.bounds,
              Primitive::SubpixelSprite(sprite) => &sprite.bounds,
              Primitive::PolychromeSprite(sprite) => &sprite.bounds,
 +            Primitive::PaintedText(text) => &text.bounds,
              Primitive::Surface(surface) => &surface.bounds,
+             Primitive::NativeView(native_view) => &native_view.bounds,
          }
-     }
-@@ -555,6 +607,7 @@ impl Primitive {
+@@ -708,6 +722,7 @@ impl Primitive {
+             | Primitive::Path(_)
+             | Primitive::Underline(_)
+             | Primitive::PolychromeSprite(_)
++            | Primitive::PaintedText(_)
+             | Primitive::Surface(_)
+             | Primitive::NativeView(_) => TransformationMatrix::unit(),
+         }
+@@ -728,6 +743,7 @@ impl Primitive {
              Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
              Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
              Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
 +            Primitive::PaintedText(text) => &text.content_mask,
              Primitive::Surface(surface) => &surface.content_mask,
+             Primitive::NativeView(native_view) => &native_view.content_mask,
          }
-     }
-@@ -582,6 +635,8 @@ struct BatchIterator<'a> {
+@@ -756,6 +772,8 @@ struct BatchIterator<'a> {
      subpixel_sprites_iter: Peekable<slice::Iter<'a, SubpixelSprite>>,
      polychrome_sprites_start: usize,
      polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
@@ -546,8 +517,8 @@ index 36cd97c624..e2d2fcab32 100644
 +    painted_texts_iter: Peekable<slice::Iter<'a, PaintedText>>,
      surfaces_start: usize,
      surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
- }
-@@ -616,6 +671,10 @@ impl<'a> Iterator for BatchIterator<'a> {
+     native_views_start: usize,
+@@ -792,6 +810,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.polychrome_sprites_iter.peek().map(|s| s.order),
                  PrimitiveKind::PolychromeSprite,
              ),
@@ -558,7 +529,7 @@ index 36cd97c624..e2d2fcab32 100644
              (
                  self.surfaces_iter.peek().map(|s| s.order),
                  PrimitiveKind::Surface,
-@@ -751,6 +810,28 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -933,6 +955,28 @@ impl<'a> Iterator for BatchIterator<'a> {
                      range: sprites_start..sprites_end,
                  })
              }
@@ -587,7 +558,7 @@ index 36cd97c624..e2d2fcab32 100644
              PrimitiveKind::Surface => {
                  let surfaces_start = self.surfaces_start;
                  let mut surfaces_end = surfaces_start + 1;
-@@ -796,6 +877,12 @@ pub enum PrimitiveBatch {
+@@ -994,6 +1038,12 @@ pub enum PrimitiveBatch {
          texture_id: AtlasTextureId,
          range: Range<usize>,
      },
@@ -598,9 +569,9 @@ index 36cd97c624..e2d2fcab32 100644
 +        range: Range<usize>,
 +    },
      Surfaces(Range<usize>),
+     NativeViews(Range<usize>),
  }
- 
-@@ -828,6 +915,15 @@ impl PrimitiveBatch {
+@@ -1027,6 +1077,15 @@ impl PrimitiveBatch {
                      texture_id.index
                  )
              }
@@ -614,9 +585,9 @@ index 36cd97c624..e2d2fcab32 100644
 +                mask_texture_id.index
 +            ),
              Self::Surfaces(range) => format!("surfaces ({})", range.len()),
+             Self::NativeViews(range) => format!("native views ({})", range.len()),
          }
-     }
-@@ -1137,6 +1233,155 @@ impl From<PolychromeSprite> for Primitive {
+@@ -1215,6 +1274,155 @@ impl From<PolychromeSprite> for Primitive {
      }
  }
  
@@ -704,7 +675,7 @@ index 36cd97c624..e2d2fcab32 100644
 +    pub slot: u32,
 +}
 +
-+// The HLSL `PaintedText` in gpui_windows/src/shaders.hlsl reads this layout
++// The HLSL `PaintedText` in gpui_renderer_d3d11/src/shaders.hlsl reads this layout
 +// from a structured buffer, field for field with 4-byte packing.
 +const _: () = assert!(std::mem::size_of::<PaintedText>() == 916);
 +
@@ -772,9 +743,9 @@ index 36cd97c624..e2d2fcab32 100644
  #[derive(Clone, Debug)]
  #[allow(missing_docs)]
  pub struct PaintSurface {
-@@ -1364,4 +1609,37 @@ mod tests {
-         scene.pop_layer();
-         assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
+@@ -1670,4 +1878,37 @@ mod tests {
+         assert_eq!(nested.underlines.len(), direct.underlines.len());
+         assert_eq!(nested.native_views.len(), direct.native_views.len());
      }
 +
 +    fn painted_text(x: f32, mask_texture: u32) -> PaintedText {
@@ -811,30 +782,27 @@ index 36cd97c624..e2d2fcab32 100644
 +    }
  }
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 91f49b3e0c..4c844f3856 100644
+index 6c4c91e6..0fe5b694 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -28,9 +28,10 @@ use crate::{
-     WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
- };
- 
-+use crate::AtlasKey;
- use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
- use crate::interactive::TouchEvent;
--use crate::scene::{AnimatedImageSlot, PaintOperation, Primitive};
-+use crate::scene::{AnimatedImageSlot, AnimatedSlotKind, PaintOperation, PaintedText, Primitive};
- use anyhow::{Context as _, Result, anyhow};
- use collections::{FxHashMap, FxHashSet};
- use derive_more::{Deref, DerefMut};
-@@ -1283,6 +1284,7 @@ pub struct Window {
-     is_minimizable: bool,
-     last_window_bounds: WindowBounds,
-     sprite_atlas: Arc<dyn PlatformAtlas>,
+@@ -34,7 +34,7 @@ use crate::{
+     point,
+     prelude::*,
+     px, rems,
+-    scene::SpriteAnimation,
++    scene::{PaintedText, SpriteAnimation},
+     size,
+     svg_renderer::SvgContent,
+     text_system::LineLayoutIndex,
+@@ -1302,6 +1302,7 @@ pub struct Window {
+     last_text_input_configuration: Option<TextInputConfiguration>,
+     focused_text_input: Option<FocusId>,
+     image_cache_stack: Vec<AnyImageCache>,
 +    _open_window_count: OpenWindowCount,
-     text_system: Rc<WindowTextSystem>,
-     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
-     rem_size: Pixels,
-@@ -1686,6 +1688,27 @@ fn default_bounds(
+     pub(crate) rendered_frame: Frame,
+     freed_records: FreedRecords,
+     next_hitbox_id: HitboxId,
+@@ -1702,6 +1703,31 @@ fn default_bounds(
      window_bounds_ctor(Bounds::new(final_origin, base_size))
  }
  
@@ -842,6 +810,10 @@ index 91f49b3e0c..4c844f3856 100644
 +/// while another window could still need them, so a second window does not
 +/// rebuild every frame it shares with the first.
 +static OPEN_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
++pub(super) fn open_window_count() -> usize {
++    OPEN_WINDOWS.load(std::sync::atomic::Ordering::Relaxed)
++}
 +
 +/// Counts a constructed window in [`OPEN_WINDOWS`] until it is dropped.
 +struct OpenWindowCount;
@@ -862,130 +834,56 @@ index 91f49b3e0c..4c844f3856 100644
  impl Window {
      pub(crate) fn new(
          handle: AnyWindowHandle,
-@@ -2450,6 +2473,7 @@ impl Window {
-             is_minimizable,
-             last_window_bounds: window_bounds,
-             sprite_atlas,
+@@ -2510,6 +2536,7 @@ impl Window {
+             requested_autoscroll: None,
+             last_text_input_configuration: None,
+             focused_text_input: None,
 +            _open_window_count: OpenWindowCount::new(),
-             text_system,
-             text_rendering_mode: cx.text_rendering_mode.clone(),
-             rem_size: px(16.),
-@@ -5803,24 +5827,11 @@ impl Window {
-             return Ok(false);
-         }
+             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+             freed_records: FreedRecords::default(),
+             next_frame_callbacks,
+@@ -2613,6 +2640,31 @@ pub struct DispatchEventResult {
+     pub default_prevented: bool,
+ }
  
--        let params = RenderImageParams {
--            image_id: data.id,
--            frame_index,
-+        let Some(tile) = image_atlas_tile(&*self.sprite_atlas, &data, frame_index)? else {
-+            // A released image that can no longer rebuild its pixels.
-+            return Ok(false);
-         };
- 
--        let tile = self
--            .sprite_atlas
--            .get_or_insert_with(params.into(), &mut || {
--                Ok(Some((
--                    data.size(frame_index),
--                    Cow::Borrowed(
--                        data.as_bytes(frame_index)
--                            .expect("It's the caller's job to pass a valid frame index"),
--                    ),
--                )))
--            })?
--            .expect("Callback above only returns Some");
--
-         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
-         let sub_tile = visible_image_tile(tile, visible_bounds, image_bounds);
- 
-@@ -5919,42 +5930,55 @@ impl Window {
-                 return false;
-             }
-         };
--        let Some(frame_bytes) = data.as_bytes(frame_index) else {
--            self.frame_stage_statistics.animated_image_patch_rejections[3] += 1;
--            return false;
--        };
--        let params = RenderImageParams {
--            image_id: data.id,
--            frame_index,
--        };
--        let Ok(Some(tile)) = self
--            .sprite_atlas
--            .get_or_insert_with(params.into(), &mut || {
--                Ok(Some((data.size(frame_index), Cow::Borrowed(frame_bytes))))
--            })
--        else {
-+        let Ok(Some(tile)) = image_atlas_tile(&*self.sprite_atlas, data, frame_index) else {
-             self.frame_stage_statistics.animated_image_patch_rejections[3] += 1;
-             return false;
-         };
--        let tile = visible_image_tile(tile, resolved.visible_bounds, resolved.image_bounds);
- 
-         let scene = &mut self.rendered_frame.scene;
--        let Some(sprite) = resolved
--            .primitive_index
--            .and_then(|index| scene.polychrome_sprites.get_mut(index))
--        else {
--            return false;
-+        let damage = match resolved.kind {
-+            AnimatedSlotKind::Sprite => {
-+                let tile = visible_image_tile(tile, resolved.visible_bounds, resolved.image_bounds);
-+                let Some(sprite) = resolved
-+                    .primitive_index
-+                    .and_then(|index| scene.polychrome_sprites.get_mut(index))
-+                else {
-+                    return false;
-+                };
-+                if sprite.tile == tile {
-+                    return true;
-+                }
-+                sprite.tile = tile;
-+                let damage = sprite.bounds.intersect(&sprite.content_mask.bounds);
-+                if let Some(PaintOperation::Primitive(Primitive::PolychromeSprite(painted))) =
-+                    scene.paint_operations.get_mut(resolved.op_index)
-+                {
-+                    painted.tile = tile;
-+                }
-+                damage
-+            }
-+            AnimatedSlotKind::PaintedText => {
-+                let Some(text) = resolved
-+                    .primitive_index
-+                    .and_then(|index| scene.painted_texts.get_mut(index))
-+                else {
-+                    return false;
-+                };
-+                if text.has_fill_texture != 0 && text.fill_tile == tile {
-+                    return true;
-+                }
-+                text.fill_tile = tile;
-+                text.has_fill_texture = 1;
-+                let damage = text.bounds.intersect(&text.content_mask.bounds);
-+                if let Some(PaintOperation::Primitive(Primitive::PaintedText(painted))) =
-+                    scene.paint_operations.get_mut(resolved.op_index)
-+                {
-+                    painted.fill_tile = tile;
-+                    painted.has_fill_texture = 1;
-+                }
-+                damage
-+            }
-         };
--        if sprite.tile == tile {
--            return true;
--        }
--        sprite.tile = tile;
--        let damage = sprite.bounds.intersect(&sprite.content_mask.bounds);
--        if let Some(PaintOperation::Primitive(Primitive::PolychromeSprite(painted))) =
--            scene.paint_operations.get_mut(resolved.op_index)
--        {
--            painted.tile = tile;
--        }
- 
-         if let PresentDamage::Regions(regions) = &mut self.present_damage {
-             regions.push(damage);
-@@ -5989,6 +6013,78 @@ impl Window {
-         });
++/// Windows alive in this process. A releasable image keeps its CPU pixels
++/// while another window could still need them, so a second window does not
++/// rebuild every frame it shares with the first.
++static OPEN_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
++pub(super) fn open_window_count() -> usize {
++    OPEN_WINDOWS.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// Counts a constructed window in [`OPEN_WINDOWS`] until it is dropped.
++struct OpenWindowCount;
++
++impl OpenWindowCount {
++    fn new() -> Self {
++        OPEN_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        Self
++    }
++}
++
++impl Drop for OpenWindowCount {
++    fn drop(&mut self) {
++        OPEN_WINDOWS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
++    }
++}
++
+ impl Window {
+     pub(crate) fn was_view_rendered(&self, view_id: EntityId) -> bool {
+         self.rendered_frame
+@@ -3986,6 +4038,7 @@ impl Window {
+                     AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
+                     AtlasKey::Svg(_) => true,
+                     AtlasKey::Image(_) => false,
++                    AtlasKey::PaintMask(_) => false,
+                 });
+                 self.sprite_atlas.take_glyphs_invalidated();
+                 self.glyph_cache.clear();
+@@ -6083,6 +6136,97 @@ impl Window {
+         Ok(())
      }
  
 +    /// Whether this window's renderer draws [`Self::paint_painted_text`]
@@ -1000,18 +898,23 @@ index 91f49b3e0c..4c844f3856 100644
 +    /// `bounds` is the padded canvas the mask covers, in logical pixels. The
 +    /// window fills in the primitive's order, bounds, content mask, tiles and
 +    /// opacity. `fill` is the texture for an image layer. With `slot_key`, a
-+    /// later [`Self::patch_animated_image`] for that key swaps the fill
-+    /// texture without redrawing. Returns whether anything was painted.
++    /// later `patch_animated_image` for that key swaps the fill texture
++    /// without redrawing. Returns whether anything was painted.
 +    pub fn paint_painted_text(
 +        &mut self,
 +        bounds: Bounds<Pixels>,
 +        mask: &PaintMask,
 +        fill: Option<(&Arc<RenderImage>, usize)>,
 +        mut text: PaintedText,
-+        slot_key: Option<u64>,
++        _slot_key: Option<u64>,
 +    ) -> Result<bool> {
 +        self.invalidator.debug_assert_paint();
 +        if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
++            return Ok(false);
++        }
++        let snapped_bounds = self.snap_bounds(bounds);
++        let content_mask = self.snapped_content_mask();
++        if snapped_bounds.intersect(&content_mask.bounds).is_empty() {
 +            return Ok(false);
 +        }
 +        let Some(mask_tile) = self
@@ -1023,15 +926,13 @@ index 91f49b3e0c..4c844f3856 100644
 +            return Ok(false);
 +        };
 +        let fill_tile = match fill {
-+            Some((image, frame_index)) => {
-+                image_atlas_tile(&*self.sprite_atlas, image, frame_index)?
-+            }
++            Some((image, frame_index)) => self.image_tile_for_paint(image, frame_index, None)?,
 +            None => None,
 +        };
 +
 +        text.order = 0;
-+        text.bounds = self.snap_bounds(bounds);
-+        text.content_mask = self.snapped_content_mask();
++        text.bounds = snapped_bounds;
++        text.content_mask = content_mask;
 +        text.mask_tile = mask_tile;
 +        text.canvas_height = mask.block_height;
 +        text.has_fill_texture = fill_tile.is_some() as u32;
@@ -1039,32 +940,48 @@ index 91f49b3e0c..4c844f3856 100644
 +        text.opacity *= self.element_opacity();
 +        text.slot = 0;
 +
-+        let scene = &mut self.next_frame.scene;
-+        Ok(match slot_key {
-+            Some(key) => {
-+                scene.insert_animated_image(text, AnimatedImageSlot::new(key, bounds, bounds))
-+            }
-+            None => {
-+                let op_count = scene.len();
-+                scene.insert_primitive(text);
-+                scene.len() > op_count
-+            }
-+        })
++        self.rendered_frame.insert_primitive(text);
++        Ok(true)
 +    }
 +
 +    /// Removes a [`PaintMask`] from the sprite atlas (local Echo extension).
 +    pub fn drop_paint_mask(&mut self, mask_id: u64) {
-+        if self.sprite_atlas.remove(&AtlasKey::PaintMask(mask_id)) {
-+            // Cached scenes can still reference the retired tile.
++        if let Some(tile) = self.sprite_atlas.remove(&AtlasKey::PaintMask(mask_id)) {
++            self.refresh_if_scene_uses_tiles(&[tile]);
++        }
++    }
++
++    /// Cached views replay primitives from the last rendered scene, so a
++    /// retired tile it still draws would be presented again after its atlas
++    /// slot is freed or reused. Only then force a redraw without cached views
++    /// (local Echo extension).
++    fn refresh_if_scene_uses_tiles(&mut self, tiles: &[AtlasTile]) {
++        if tiles.is_empty() {
++            return;
++        }
++        let retired = |tile: &AtlasTile| {
++            tiles
++                .iter()
++                .any(|t| t.texture_id == tile.texture_id && t.tile_id == tile.tile_id)
++        };
++        let scene = &self.rendered_frame.scene;
++        let referenced = scene.polychrome_sprites.iter().any(|s| retired(&s.tile))
++            || scene.monochrome_sprites.iter().any(|s| retired(&s.tile))
++            || scene.subpixel_sprites.iter().any(|s| retired(&s.tile))
++            || scene
++                .painted_texts
++                .iter()
++                .any(|s| retired(&s.mask_tile) || retired(&s.fill_tile));
++        if referenced {
 +            self.refresh();
 +        }
 +    }
 +
-     /// Removes an image from the sprite atlas.
-     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
-         let mut removed_any = false;
-@@ -11573,6 +11669,88 @@ fn duration_nanos(duration: std::time::Duration) -> u64 {
-     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+     /// Paint a surface into the scene for the next frame at the current z-index.
+     ///
+     /// This method should only be called as part of the paint phase of element drawing.
+@@ -9137,6 +9281,52 @@ pub struct ShapedLineRasterMask {
+     pub scale_factor: f32,
  }
  
 +/// Glyph coverage and drop-shadow weights for [`Window::paint_painted_text`]
@@ -1113,6 +1030,28 @@ index 91f49b3e0c..4c844f3856 100644
 +    }
 +}
 +
+ #[cfg(test)]
+ mod tests {
+     use std::{
+@@ -10221,8 +10411,8 @@ mod tests {
+                 self.inner.get_or_insert_with(key, build)
+             }
+ 
+-            fn remove(&self, key: &AtlasKey) {
+-                self.inner.remove(key);
++            fn remove(&self, key: &AtlasKey) -> Option<AtlasTile> {
++                self.inner.remove(key)
+             }
+ 
+             fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+diff --git a/crates/gpui/src/window/image_atlas.rs b/crates/gpui/src/window/image_atlas.rs
+index e84f66bb..202a7690 100644
+--- a/crates/gpui/src/window/image_atlas.rs
++++ b/crates/gpui/src/window/image_atlas.rs
+@@ -293,6 +293,42 @@ impl WindowImageAtlasCache {
+     }
+ }
+ 
 +/// The atlas tile of an image frame, uploading the frame on a miss.
 +///
 +/// A releasable image ([`RenderImage::new_releasable`]) uploads its resident
@@ -1120,8 +1059,8 @@ index 91f49b3e0c..4c844f3856 100644
 +/// them after the release. It drops its CPU copy once a tile exists, but only
 +/// while a single window is open, so windows showing the same image do not
 +/// each rebuild it. `Ok(None)` when a released image cannot rebuild its pixels.
-+fn image_atlas_tile(
-+    atlas: &dyn PlatformAtlas,
++pub(super) fn image_atlas_tile(
++    atlas: &dyn crate::PlatformAtlas,
 +    data: &RenderImage,
 +    frame_index: usize,
 +) -> Result<Option<AtlasTile>> {
@@ -1143,177 +1082,139 @@ index 91f49b3e0c..4c844f3856 100644
 +        Ok(Some((data.size(frame_index), bytes)))
 +    })?;
 +    drop(resident);
-+    if tile.is_some() && OPEN_WINDOWS.load(std::sync::atomic::Ordering::Relaxed) <= 1 {
++    if tile.is_some() && super::open_window_count() <= 1 {
 +        data.release_pixels();
 +    }
 +    Ok(tile)
 +}
 +
- /// The part of `tile` that shows `visible_bounds` of an image drawn at `image_bounds`.
- fn visible_image_tile(
-     tile: AtlasTile,
-@@ -11621,17 +11799,18 @@ fn visible_image_tile(
+ impl Window {
+     pub(super) fn image_tile_for_paint(
+         &mut self,
+@@ -308,15 +344,9 @@ impl Window {
+                     image_id: image.id,
+                     frame_index,
+                 };
+-                let tile = self
+-                    .sprite_atlas
+-                    .get_or_insert_with(params.into(), &mut || {
+-                        let bytes = image
+-                            .as_bytes(frame_index)
+-                            .expect("It's the caller's job to pass a valid frame index");
+-                        Ok(Some((image.size(frame_index), Cow::Borrowed(bytes))))
+-                    })?;
+-                let Some(tile) = tile else {
++                let Some(tile) =
++                    image_atlas_tile(self.sprite_atlas.as_ref(), image, frame_index)?
++                else {
+                     return Ok(None);
+                 };
+                 (ImageTileKey::Frame(params), params, tile)
+@@ -1053,8 +1083,8 @@ mod tests {
+             })
+         }
  
- #[cfg(test)]
- mod animated_image_patch_tests {
--    use std::{sync::Arc, time::Duration};
-+    use std::{rc::Rc, sync::Arc, time::Duration};
+-        fn remove(&self, key: &AtlasKey) {
+-            self.atlas.remove(key);
++        fn remove(&self, key: &AtlasKey) -> Option<crate::AtlasTile> {
++            self.atlas.remove(key)
+         }
  
-     use image::{Frame, Rgba, RgbaImage};
-     use smallvec::SmallVec;
+         fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+@@ -1252,8 +1282,8 @@ mod tests {
+             Ok(self.keys.borrow().get(&key).copied())
+         }
  
-     use super::{AnimatedImageSlotResolution, PresentDamage};
-+    use crate::scene::AnimatedSlotKind;
-     use crate::{
-         AnyView, AppContext as _, AtlasTile, Bounds, Context, Corners, Entity, IntoElement,
--        ParentElement as _, Pixels, Render, RenderImage, RenderImageParams, StyleRefinement,
--        Styled as _, TestAppContext, TimedTransformation, Transformation, Window, WindowHandle,
--        canvas, div, fill, point, prelude::FluentBuilder as _, px, red, size, svg,
-+        PaintMask, PaintedText, ParentElement as _, Pixels, Render, RenderImage, RenderImageParams,
-+        StyleRefinement, Styled as _, TestAppContext, TimedTransformation, Transformation, Window,
-+        WindowHandle, canvas, div, fill, point, prelude::FluentBuilder as _, px, red, size, svg,
-     };
+-        fn remove(&self, key: &AtlasKey) {
+-            self.keys.borrow_mut().remove(key);
++        fn remove(&self, key: &AtlasKey) -> Option<crate::AtlasTile> {
++            self.keys.borrow_mut().remove(key)
+         }
  
-     const SQUARE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="8" height="16"/></svg>"#;
-@@ -11935,4 +12114,95 @@ mod animated_image_patch_tests {
-         })
-         .unwrap();
+         fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+diff --git a/crates/gpui_platform_windows/src/graphics.rs b/crates/gpui_platform_windows/src/graphics.rs
+index 8ba71f01..5a78f1c4 100644
+--- a/crates/gpui_platform_windows/src/graphics.rs
++++ b/crates/gpui_platform_windows/src/graphics.rs
+@@ -176,4 +176,13 @@ impl GraphicsRenderer {
+             Self::Unrendered => None,
+         }
      }
 +
-+    /// Paints painted text `9`, filled with an animated image, inside nested
-+    /// layers after an ordinary painted text.
-+    struct PaintedTextView {
-+        image: Arc<RenderImage>,
-+        mask: Rc<PaintMask>,
-+    }
-+
-+    impl Render for PaintedTextView {
-+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-+            let image = self.image.clone();
-+            let mask = self.mask.clone();
-+            canvas(
-+                |_, _, _| {},
-+                move |_, _, window, _| {
-+                    assert!(
-+                        window
-+                            .paint_painted_text(
-+                                square(60.),
-+                                &mask,
-+                                None,
-+                                PaintedText::default(),
-+                                None
-+                            )
-+                            .unwrap()
-+                    );
-+                    window.paint_layer(|window| {
-+                        window.paint_quad(fill(square(0.), red()));
-+                        window.paint_layer(|window| {
-+                            assert!(
-+                                window
-+                                    .paint_painted_text(
-+                                        square(5.),
-+                                        &mask,
-+                                        Some((&image, 0)),
-+                                        PaintedText::default(),
-+                                        Some(9),
-+                                    )
-+                                    .unwrap()
-+                            );
-+                        });
-+                    });
-+                },
-+            )
-+            .size_full()
++    pub(crate) fn supports_painted_text(&self) -> bool {
++        match *self {
++            #[cfg(feature = "d3d11")]
++            Self::D3D11(_) => true,
++            #[cfg(test)]
++            Self::Unrendered => false,
 +        }
 +    }
-+
-+    /// The fill tile of key `9`'s painted text in the presented scene.
-+    fn painted_text_fill(window: &Window) -> AtlasTile {
-+        let Some(AnimatedImageSlotResolution::Resolved(slot)) = window
-+            .rendered_frame
-+            .animated_image_sprites
-+            .get(&9)
-+            .copied()
-+        else {
-+            panic!("the painted text slot did not resolve");
-+        };
-+        assert_eq!(slot.kind, AnimatedSlotKind::PaintedText);
-+        let index = slot.primitive_index.expect("a resolved slot has a text");
-+        let text = &window.rendered_frame.scene.painted_texts[index];
-+        assert_eq!(text.bounds, square(5.).scale(window.scale_factor()));
-+        assert_eq!(text.has_fill_texture, 1);
-+        text.fill_tile
-+    }
-+
-+    #[crate::test]
-+    fn painted_text_slots_patch_in_layers_and_replayed_views(cx: &mut TestAppContext) {
-+        let image = two_frame_image();
-+        let mask = Rc::new(PaintMask::new(10, 10, 1, vec![255; 100]).expect("mask size"));
-+        let child = cx.new(|_| PaintedTextView {
-+            image: image.clone(),
-+            mask,
-+        });
-+        let window = open_view(child.into(), false, cx);
-+
-+        cx.update_window(window.into(), |_, window, _| {
-+            assert_eq!(painted_text_fill(window), frame_tile(window, &image, 0));
-+            assert!(window.patch_animated_image(9, &image, 1));
-+            assert_eq!(painted_text_fill(window), frame_tile(window, &image, 1));
-+        })
-+        .unwrap();
-+
-+        draw_replaying_child(window, cx);
-+        cx.update_window(window.into(), |_, window, _| {
-+            assert_eq!(painted_text_fill(window), frame_tile(window, &image, 1));
-+            assert!(window.patch_animated_image(9, &image, 0));
-+            assert_eq!(painted_text_fill(window), frame_tile(window, &image, 0));
-+        })
-+        .unwrap();
-+    }
  }
-diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
-index 86eff3d48b..c2da32c140 100644
---- a/crates/gpui_apple/src/metal_renderer.rs
-+++ b/crates/gpui_apple/src/metal_renderer.rs
-@@ -837,6 +837,8 @@ impl MetalRenderer {
-                         instance_bindings,
-                         &command_encoder,
-                     ),
-+                // Never emitted: this renderer reports no painted-text support.
-+                PrimitiveBatch::PaintedTexts { .. } => {}
-                 PrimitiveBatch::Surfaces(range) => {
-                     if let Err(error) = self.draw_surfaces(
-                         &scene.surfaces[range.clone()],
-diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index 53af304a9f..9dce3d1bff 100644
---- a/crates/gpui_wgpu/src/wgpu_renderer.rs
-+++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
-@@ -1543,6 +1543,8 @@ impl WgpuRendererCore {
-                     // Surfaces are macOS-only for video playback and are not
-                     // implemented by the WGPU renderer.
-                     PrimitiveBatch::Surfaces(_surfaces) => {}
-+                    // Never emitted: this renderer reports no painted-text support.
-+                    PrimitiveBatch::PaintedTexts { .. } => {}
-                 }
-             }
-         }
-diff --git a/crates/gpui_windows/build.rs b/crates/gpui_windows/build.rs
-index 4b5c3d66d7..b1f89065df 100644
---- a/crates/gpui_windows/build.rs
-+++ b/crates/gpui_windows/build.rs
-@@ -40,6 +40,7 @@ mod shader_compilation {
-             "monochrome_sprite",
-             "subpixel_sprite",
-             "polychrome_sprite",
-+            "painted_text",
-         ];
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 1aa7700f..3e16696c 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1593,6 +1593,10 @@ impl PlatformWindow for WindowsWindow {
+         self.state.renderer.borrow().gpu_frame_statistics()
+     }
  
-         let rust_binding_path = format!("{}/shaders_bytes.rs", out_dir);
-diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index 6c49c49df3..abe5f1771d 100644
---- a/crates/gpui_windows/src/directx_renderer.rs
-+++ b/crates/gpui_windows/src/directx_renderer.rs
-@@ -282,6 +282,7 @@ struct DirectXRenderPipelines {
++    fn supports_painted_text(&self) -> bool {
++        self.state.renderer.borrow().supports_painted_text()
++    }
++
+     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+         let scale_factor = self.state.scale_factor.get();
+         let caret_position = POINT {
+diff --git a/crates/gpui_renderer_d3d11/build.rs b/crates/gpui_renderer_d3d11/build.rs
+index 45407e19..3844068c 100644
+--- a/crates/gpui_renderer_d3d11/build.rs
++++ b/crates/gpui_renderer_d3d11/build.rs
+@@ -5,7 +5,7 @@ use std::{
+     path::{Path, PathBuf},
+ };
+ 
+-const SHADER_MODULES: [&str; 8] = [
++const SHADER_MODULES: [&str; 9] = [
+     "quad",
+     "opaque_quad",
+     "shadow",
+@@ -14,6 +14,7 @@ const SHADER_MODULES: [&str; 8] = [
+     "monochrome_sprite",
+     "subpixel_sprite",
+     "polychrome_sprite",
++    "painted_text",
+ ];
+ 
+ /// Pairs of (entry point suffix, compiled file suffix).
+diff --git a/crates/gpui_renderer_d3d11/src/directx_atlas.rs b/crates/gpui_renderer_d3d11/src/directx_atlas.rs
+index 887ad637..bfe92a2d 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_atlas.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_atlas.rs
+@@ -125,8 +125,8 @@ impl PlatformAtlas for DirectXAtlas {
+         self.state.borrow_mut().get_or_insert_with(key, build)
+     }
+ 
+-    fn remove(&self, key: &AtlasKey) {
+-        self.state.borrow_mut().remove(key);
++    fn remove(&self, key: &AtlasKey) -> Option<AtlasTile> {
++        self.state.borrow_mut().remove(key)
+     }
+ 
+     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 8f8d7737..e98a1b9b 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -11,7 +11,7 @@ use std::{
+ use anyhow::{Context, Result};
+ use gpui::{
+     AtlasTextureId, DevicePixels, GpuFrameStatistics, GpuSpecs, MonochromeSprite, PaintSurface,
+-    PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas, PolychromeSprite,
++    PaintedPath, PaintedText, PathCurve, PathPaint, PathTile, PlatformAtlas, PolychromeSprite,
+     PresentStatistics, PrimitiveBatch, Quad, Scene, Shadow, Size, SubpixelSprite, Underline,
+     WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+ };
+@@ -342,6 +342,7 @@ struct DirectXRenderPipelines {
      mono_sprites: PipelineState<MonochromeSprite>,
      subpixel_sprites: PipelineState<SubpixelSprite>,
      poly_sprites: PipelineState<PolychromeSprite>,
@@ -1321,7 +1222,7 @@ index 6c49c49df3..abe5f1771d 100644
  }
  
  struct DirectXGlobalElements {
-@@ -717,12 +718,22 @@ impl DirectXRenderer {
+@@ -772,6 +773,16 @@ impl D3D11Renderer {
                  PrimitiveBatch::PolychromeSprites { texture_id, range } => {
                      self.draw_polychrome_sprites(texture_id, range.start, range.len())
                  }
@@ -1336,7 +1237,9 @@ index 6c49c49df3..abe5f1771d 100644
 +                    range.len(),
 +                ),
                  PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
-             }
+                 // Native views are only composited on macOS.
+                 PrimitiveBatch::NativeViews(_) => Ok(()),
+@@ -779,7 +790,7 @@ impl D3D11Renderer {
              .with_context(|| {
                  format!(
                      "scene too large:\
@@ -1345,7 +1248,7 @@ index 6c49c49df3..abe5f1771d 100644
                      scene.paths.len(),
                      scene.shadows.len(),
                      scene.quads.len(),
-@@ -730,6 +741,7 @@ impl DirectXRenderer {
+@@ -787,6 +798,7 @@ impl D3D11Renderer {
                      scene.monochrome_sprites.len(),
                      scene.subpixel_sprites.len(),
                      scene.polychrome_sprites.len(),
@@ -1353,7 +1256,7 @@ index 6c49c49df3..abe5f1771d 100644
                      scene.surfaces.len(),
                  )
              })?;
-@@ -980,6 +992,14 @@ impl DirectXRenderer {
+@@ -1049,6 +1061,14 @@ impl D3D11Renderer {
              )?;
          }
  
@@ -1368,7 +1271,7 @@ index 6c49c49df3..abe5f1771d 100644
          Ok(())
      }
  
-@@ -1125,6 +1145,38 @@ impl DirectXRenderer {
+@@ -1194,6 +1214,38 @@ impl D3D11Renderer {
          )
      }
  
@@ -1407,7 +1310,7 @@ index 6c49c49df3..abe5f1771d 100644
      fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
          if surfaces.is_empty() {
              return Ok(());
-@@ -1384,6 +1436,13 @@ impl DirectXRenderPipelines {
+@@ -1456,6 +1508,13 @@ impl DirectXRenderPipelines {
              16,
              create_blend_state(device)?,
          )?;
@@ -1421,7 +1324,7 @@ index 6c49c49df3..abe5f1771d 100644
          let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
  
          Ok(Self {
-@@ -1397,6 +1456,7 @@ impl DirectXRenderPipelines {
+@@ -1469,6 +1528,7 @@ impl DirectXRenderPipelines {
              mono_sprites,
              subpixel_sprites,
              poly_sprites,
@@ -1429,7 +1332,7 @@ index 6c49c49df3..abe5f1771d 100644
          })
      }
  }
-@@ -1600,6 +1660,40 @@ impl<T> PipelineState<T> {
+@@ -1669,6 +1729,42 @@ impl<T> PipelineState<T> {
          Ok(())
      }
  
@@ -1462,7 +1365,9 @@ index 6c49c49df3..abe5f1771d 100644
 +            device_context.PSSetShaderResources(0, Some(mask));
 +            device_context.PSSetShaderResources(4, Some(fill));
 +            device_context.DrawInstanced(4, instance_count, 0, 0);
-+            device_context.PSSetShaderResources(4, Some(&[None]));
++            let unbound = [None];
++            device_context.PSSetShaderResources(0, Some(&unbound));
++            device_context.PSSetShaderResources(4, Some(&unbound));
 +        }
 +        Ok(())
 +    }
@@ -1470,7 +1375,7 @@ index 6c49c49df3..abe5f1771d 100644
      fn draw_range_with_texture(
          &self,
          device_context: &ID3D11DeviceContext,
-@@ -2112,6 +2206,7 @@ pub(crate) mod shader_resources {
+@@ -2233,6 +2329,7 @@ pub(crate) mod shader_resources {
          MonochromeSprite,
          SubpixelSprite,
          PolychromeSprite,
@@ -1478,40 +1383,24 @@ index 6c49c49df3..abe5f1771d 100644
      }
  
      #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-@@ -2185,6 +2280,10 @@ pub(crate) mod shader_resources {
-                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
-                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
-                 },
-+                ShaderModule::PaintedText => match target {
-+                    ShaderTarget::Vertex => PAINTED_TEXT_VERTEX_BYTES,
-+                    ShaderTarget::Fragment => PAINTED_TEXT_FRAGMENT_BYTES,
-+                },
-             };
-             Self { inner: bytes }
-         }
-@@ -2265,6 +2364,7 @@ pub(crate) mod shader_resources {
-                 ShaderModule::MonochromeSprite => "monochrome_sprite",
-                 ShaderModule::SubpixelSprite => "subpixel_sprite",
-                 ShaderModule::PolychromeSprite => "polychrome_sprite",
-+                ShaderModule::PaintedText => "painted_text",
+@@ -2277,6 +2374,12 @@ pub(crate) mod shader_resources {
+             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
+                 compiled_shader!("polychrome_sprite_ps")
              }
-         }
-     }
-@@ -2466,7 +2566,8 @@ fn scene_instance_bytes(scene: &Scene) -> u64 {
-         + size_of_val(scene.underlines.as_slice())
-         + size_of_val(scene.monochrome_sprites.as_slice())
-         + size_of_val(scene.subpixel_sprites.as_slice())
--        + size_of_val(scene.polychrome_sprites.as_slice())) as u64
-+        + size_of_val(scene.polychrome_sprites.as_slice())
-+        + size_of_val(scene.painted_texts.as_slice())) as u64
- }
- 
- /// `region` as a back-buffer rectangle, grown to whole pixels and clipped to
-diff --git a/crates/gpui_windows/src/shaders.hlsl b/crates/gpui_windows/src/shaders.hlsl
-index e849773b10..0b2502b23e 100644
---- a/crates/gpui_windows/src/shaders.hlsl
-+++ b/crates/gpui_windows/src/shaders.hlsl
-@@ -1370,3 +1370,292 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
++            (ShaderModule::PaintedText, ShaderStage::Vertex) => {
++                compiled_shader!("painted_text_vs")
++            }
++            (ShaderModule::PaintedText, ShaderStage::Fragment) => {
++                compiled_shader!("painted_text_ps")
++            }
+         };
+         // The build script emits empty placeholders when it cannot run fxc.exe.
+         anyhow::ensure!(
+diff --git a/crates/gpui_renderer_d3d11/src/shaders.hlsl b/crates/gpui_renderer_d3d11/src/shaders.hlsl
+index 531f3eac..44063abf 100644
+--- a/crates/gpui_renderer_d3d11/src/shaders.hlsl
++++ b/crates/gpui_renderer_d3d11/src/shaders.hlsl
+@@ -1425,3 +1425,292 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
      color.a *= input.opacity * saturate(0.5 - distance);
      return color;
  }
@@ -1804,21 +1693,103 @@ index e849773b10..0b2502b23e 100644
 +    }
 +    return float4(canvas.rgb / canvas.a, canvas.a * painted_texts[id].opacity);
 +}
-diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index d5b6ebc6ff..f21663eba3 100644
---- a/crates/gpui_windows/src/window.rs
-+++ b/crates/gpui_windows/src/window.rs
-@@ -1090,6 +1090,10 @@ impl PlatformWindow for WindowsWindow {
-         self.state.renderer.borrow_mut().set_present_damage(regions);
+diff --git a/crates/gpui_renderer_metal/src/metal_atlas.rs b/crates/gpui_renderer_metal/src/metal_atlas.rs
+index 0660484a..54c4c349 100644
+--- a/crates/gpui_renderer_metal/src/metal_atlas.rs
++++ b/crates/gpui_renderer_metal/src/metal_atlas.rs
+@@ -149,8 +149,8 @@ impl PlatformAtlas for MetalAtlas {
+         self.state.borrow_mut().get_or_insert_with(key, build)
      }
  
-+    fn supports_painted_text(&self) -> bool {
-+        true
-+    }
-+
-     fn renderer_cpu_statistics(&self) -> Option<RendererCpuStatistics> {
-         Some(self.state.renderer.borrow().renderer_cpu_statistics())
+-    fn remove(&self, key: &AtlasKey) {
+-        self.state.borrow_mut().remove(key);
++    fn remove(&self, key: &AtlasKey) -> Option<AtlasTile> {
++        self.state.borrow_mut().remove(key)
      }
+ 
+     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+diff --git a/crates/gpui_renderer_metal/src/metal_renderer.rs b/crates/gpui_renderer_metal/src/metal_renderer.rs
+index 9228303d..6f35f1b4 100644
+--- a/crates/gpui_renderer_metal/src/metal_renderer.rs
++++ b/crates/gpui_renderer_metal/src/metal_renderer.rs
+@@ -827,6 +827,8 @@ impl MetalRenderer {
+                         instance_bindings,
+                         &command_encoder,
+                     ),
++                // Never emitted: this renderer reports no painted-text support.
++                PrimitiveBatch::PaintedTexts { .. } => {}
+                 PrimitiveBatch::Surfaces(range) => {
+                     if let Err(error) = self.draw_surfaces(
+                         &scene.surfaces[range.clone()],
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_atlas.rs b/crates/gpui_renderer_wgpu/src/wgpu_atlas.rs
+index d634e075..fdd668a6 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_atlas.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_atlas.rs
+@@ -294,22 +294,24 @@ impl PlatformAtlas for WgpuAtlas {
+         self.state.borrow_mut().get_or_insert_with(key, build)
+     }
+ 
+-    fn remove(&self, key: &AtlasKey) {
++    fn remove(&self, key: &AtlasKey) -> Option<AtlasTile> {
+         #[cfg(not(target_family = "wasm"))]
+-        let reclaim_targets = {
++        let (removed, reclaim_targets) = {
+             let mut state = self.state.borrow_mut();
+             let dropped_before = state.backend.dropped_texture_count;
+-            state.remove(key);
+-            (state.backend.dropped_texture_count != dropped_before).then(|| {
+-                (
+-                    Arc::clone(&state.backend.device),
+-                    Arc::clone(&state.backend.queue),
+-                    Arc::clone(&state.backend.reclaim_poll),
+-                )
+-            })
++            let removed = state.remove(key);
++            let reclaim_targets =
++                (state.backend.dropped_texture_count != dropped_before).then(|| {
++                    (
++                        Arc::clone(&state.backend.device),
++                        Arc::clone(&state.backend.queue),
++                        Arc::clone(&state.backend.reclaim_poll),
++                    )
++                });
++            (removed, reclaim_targets)
+         };
+         #[cfg(target_family = "wasm")]
+-        self.state.borrow_mut().remove(key);
++        let removed = self.state.borrow_mut().remove(key);
+         #[cfg(not(target_family = "wasm"))]
+         if let Some((device, queue, reclaim_poll)) = reclaim_targets {
+             match device.poll(wgpu::PollType::Poll) {
+@@ -318,6 +320,7 @@ impl PlatformAtlas for WgpuAtlas {
+                 Err(error) => log::debug!("wgpu atlas remove poll skipped: {error}"),
+             }
+         }
++        removed
+     }
+ 
+     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+index 0e4b5706..caf34dcf 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -1608,6 +1608,8 @@ impl WgpuRendererCore {
+                     // Surfaces are macOS-only for video playback and are not
+                     // implemented by the WGPU renderer.
+                     PrimitiveBatch::Surfaces(_surfaces) => {}
++                    // Never emitted: this renderer reports no painted-text support.
++                    PrimitiveBatch::PaintedTexts { .. } => {}
+                     // Native views are only composited by the Metal renderer.
+                     PrimitiveBatch::NativeViews(_) => {}
+                 }
+@@ -1730,6 +1732,7 @@ impl WgpuRendererCore {
+                 PrimitiveBatch::MonochromeSprites { texture_id, .. }
+                 | PrimitiveBatch::SubpixelSprites { texture_id, .. }
+                 | PrimitiveBatch::PolychromeSprites { texture_id, .. } => texture_id,
++                PrimitiveBatch::PaintedTexts { .. } => continue,
+                 _ => continue,
+             };
+             if !texture_ids.contains(&texture_id) {
 -- 
 2.56.1.windows.1
 

@@ -1,33 +1,224 @@
-From a5888c4b2dc06970e41441277906a39b8b7ee2a1 Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Wed, 23 Sep 2026 19:13:40 -0700
-Subject: [PATCH] fix(gpui_windows): retry GPU device-lost recovery instead of
- panicking
+From c0bfbfefbc808512cf237a53fba25c8c45cf19a4 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:35:59 -0700
+Subject: [PATCH] fix(gpui_renderer_d3d11,gpui_platform_windows): retry GPU
+ device-lost recovery instead of panicking
 
-A driver reset (TDR), driver update or GPU switch can take several seconds.
-The VSync thread now retries recovery with 0.5-5 s backoff for up to 60 s and
-only panics after that; a window renderer that fails to recover requests
-another attempt instead of panicking, and draws are skipped while its
-devices or resources are missing.
-
-A window's failed recovery counts as a failed attempt (backoff and the 60 s
-cap apply even when the shared devices were recreated), and the episode only
-ends once a swap chain presents again or the device stays healthy for the
-full window. The renderer remembers whether it was created without
-DirectComposition, so a retry after a partial teardown rebuilds the same
-swap chain kind.
 ---
- crates/gpui_windows/src/directx_renderer.rs | 25 ++++++----
- crates/gpui_windows/src/events.rs           |  6 ++-
- crates/gpui_windows/src/platform.rs         | 52 +++++++++++++++++++--
- 3 files changed, 71 insertions(+), 12 deletions(-)
+ crates/gpui_platform_windows/src/graphics.rs  |  2 +-
+ crates/gpui_platform_windows/src/platform.rs  |  5 +-
+ .../gpui_platform_windows/src/vsync_worker.rs | 76 +++++++++++----
+ .../src/window/events.rs                      |  3 +-
+ .../src/directx_renderer.rs                   | 19 ++--
+ .../src/gpui_renderer_d3d11.rs                | 96 +++++++++++++++----
+ 6 files changed, 155 insertions(+), 46 deletions(-)
 
-diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index c52e9155ef..91c2e11612 100644
---- a/crates/gpui_windows/src/directx_renderer.rs
-+++ b/crates/gpui_windows/src/directx_renderer.rs
-@@ -35,6 +35,11 @@ pub(crate) struct FontInfo {
-     pub is_bgr: bool,
+diff --git a/crates/gpui_platform_windows/src/graphics.rs b/crates/gpui_platform_windows/src/graphics.rs
+index d35c798d..c9b53744 100644
+--- a/crates/gpui_platform_windows/src/graphics.rs
++++ b/crates/gpui_platform_windows/src/graphics.rs
+@@ -22,7 +22,7 @@ impl GraphicsSession {
+     pub(crate) fn device_monitor(
+         &self,
+         _on_recovered: impl Fn(&Self) + Send + 'static,
+-    ) -> fn() -> Result<()> {
++    ) -> fn() -> Result<Option<std::time::Duration>> {
+         match *self {}
+     }
+ 
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index 18266f49..1cfab398 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -415,7 +415,10 @@ impl WindowsPlatform {
+         self.inner.state.graphics.borrow_mut().take();
+     }
+ 
+-    fn begin_vsync_thread(&self, device_monitor: impl FnMut() -> Result<()> + Send + 'static) {
++    fn begin_vsync_thread(
++        &self,
++        device_monitor: impl FnMut() -> Result<Option<std::time::Duration>> + Send + 'static,
++    ) {
+         let worker = Arc::new(VsyncWorker::default());
+         self.inner.replace_vsync(Some(worker.clone()));
+         let all_windows = self.inner.windows.vsync_windows();
+diff --git a/crates/gpui_platform_windows/src/vsync_worker.rs b/crates/gpui_platform_windows/src/vsync_worker.rs
+index 9d94a0e0..d5529985 100644
+--- a/crates/gpui_platform_windows/src/vsync_worker.rs
++++ b/crates/gpui_platform_windows/src/vsync_worker.rs
+@@ -16,6 +16,12 @@ pub(crate) struct VsyncWorker {
+     changed: Condvar,
+ }
+ 
++enum DeviceCheck {
++    Ready(u64),
++    RetryAfter(Duration),
++    Stopped,
++}
++
+ impl VsyncWorker {
+     pub(crate) fn wake(&self) {
+         let mut generation = self.generation.lock();
+@@ -32,21 +38,22 @@ impl VsyncWorker {
+         self.stopped.load(Ordering::Acquire)
+     }
+ 
+-    fn check_device(&self, check: impl FnOnce() -> Result<()>) -> Option<u64> {
++    fn check_device(&self, check: impl FnOnce() -> Result<Option<Duration>>) -> DeviceCheck {
+         // Recovery can synchronously call the UI thread. Take the snapshot
+         // first and hold no lock across recovery or the following window scan.
+         let generation = *self.generation.lock();
+         if self.is_stopped() {
+-            return None;
++            return DeviceCheck::Stopped;
+         }
+         let result = check();
+         if self.is_stopped() {
+-            return None;
++            return DeviceCheck::Stopped;
+         }
+-        if let Err(err) = result {
+-            panic!("Device lost: {err}");
++        match result {
++            Ok(None) => DeviceCheck::Ready(generation),
++            Ok(Some(retry_after)) => DeviceCheck::RetryAfter(retry_after),
++            Err(err) => panic!("Device lost: {err}"),
+         }
+-        Some(generation)
+     }
+ 
+     fn wait_while_idle(&self, seen: u64, timeout: Duration) -> WaitTimeoutResult {
+@@ -57,9 +64,28 @@ impl VsyncWorker {
+         )
+     }
+ 
++    fn wait_for_retry(&self, delay: Duration) {
++        let deadline = std::time::Instant::now() + delay;
++        let mut generation = self.generation.lock();
++        while !self.is_stopped() {
++            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
++            if remaining.is_zero() {
++                break;
++            }
++            let seen = *generation;
++            self.changed.wait_while_for(
++                &mut generation,
++                |g| *g == seen && !self.is_stopped(),
++                remaining,
++            );
++        }
++    }
++
+     #[cfg(test)]
+     pub(crate) fn woken_by(&self, action: impl FnOnce()) -> bool {
+-        let seen = self.check_device(|| Ok(())).unwrap();
++        let DeviceCheck::Ready(seen) = self.check_device(|| Ok(None)) else {
++            panic!("expected ready device check");
++        };
+         action();
+         !self.wait_while_idle(seen, Duration::ZERO).timed_out() && !self.is_stopped()
+     }
+@@ -67,7 +93,7 @@ impl VsyncWorker {
+     pub(crate) fn run(
+         &self,
+         mut wait_for_vsync: impl FnMut() -> gpui::FrameRequestSource,
+-        mut check_device: impl FnMut() -> Result<()>,
++        mut check_device: impl FnMut() -> Result<Option<Duration>>,
+         mut request_frames: impl FnMut(
+             Option<gpui_scheduler::Instant>,
+             gpui::FrameRequestSource,
+@@ -81,8 +107,14 @@ impl VsyncWorker {
+                 gpui::FrameRequestSource::LocalSchedule
+             };
+             let at = gpui::PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+-            let Some(generation) = self.check_device(&mut check_device) else {
+-                break;
++            let generation = match self.check_device(&mut check_device) {
++                DeviceCheck::Stopped => break,
++                DeviceCheck::RetryAfter(delay) => {
++                    active = false;
++                    self.wait_for_retry(delay);
++                    continue;
++                }
++                DeviceCheck::Ready(generation) => generation,
+             };
+             let Some(needs_vsync) = request_frames(at, source) else {
+                 break;
+@@ -113,7 +145,7 @@ mod tests {
+         .into_iter();
+         worker.run(
+             || NativeCallback,
+-            || Ok(()),
++            || Ok(None),
+             |_, source| {
+                 let (expected, needs_vsync) = scans.next().unwrap();
+                 assert_eq!(source, expected);
+@@ -130,12 +162,12 @@ mod tests {
+     #[test]
+     fn a_wake_during_device_check_prevents_parking() {
+         let worker = VsyncWorker::default();
+-        let seen = worker
+-            .check_device(|| {
+-                worker.wake();
+-                Ok(())
+-            })
+-            .unwrap();
++        let DeviceCheck::Ready(seen) = worker.check_device(|| {
++            worker.wake();
++            Ok(None)
++        }) else {
++            panic!("expected ready device check");
++        };
+         // A zero deadline distinguishes a stale snapshot from a timed-out wait.
+         assert!(!worker.wait_while_idle(seen, Duration::ZERO).timed_out());
+     }
+@@ -143,11 +175,15 @@ mod tests {
+     #[test]
+     fn a_wake_during_the_scan_only_invalidates_the_current_wait() {
+         let worker = VsyncWorker::default();
+-        let seen = worker.check_device(|| Ok(())).unwrap();
++        let DeviceCheck::Ready(seen) = worker.check_device(|| Ok(None)) else {
++            panic!("expected ready device check");
++        };
+         worker.wake();
+         worker.wake();
+         assert!(!worker.wait_while_idle(seen, Duration::ZERO).timed_out());
+-        let next = worker.check_device(|| Ok(())).unwrap();
++        let DeviceCheck::Ready(next) = worker.check_device(|| Ok(None)) else {
++            panic!("expected ready device check");
++        };
+         assert!(worker.wait_while_idle(next, Duration::ZERO).timed_out());
+     }
+ 
+@@ -160,7 +196,7 @@ mod tests {
+                 worker.stop();
+                 gpui::FrameRequestSource::NativeCallback
+             },
+-            || Ok(()),
++            || Ok(None),
+             |_, _| {
+                 scans += 1;
+                 Some(true)
+diff --git a/crates/gpui_platform_windows/src/window/events.rs b/crates/gpui_platform_windows/src/window/events.rs
+index 6bf04a78..ec7b3fff 100644
+--- a/crates/gpui_platform_windows/src/window/events.rs
++++ b/crates/gpui_platform_windows/src/window/events.rs
+@@ -1604,7 +1604,8 @@ impl WindowsWindowInner {
+             return Some(0);
+         };
+         if let Err(err) = result {
+-            panic!("Device lost: {err}");
++            log::error!("Window renderer did not recover from a lost device, retrying: {err:#}");
++            return Some(0);
+         }
+         // Make sure the first `draw_window` after recovery (whether it comes
+         // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 1354a268..6a40db6b 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -99,6 +99,11 @@ impl RenderTargetKind {
+     }
  }
  
 +/// Swap chain presents that succeeded in any window, so device-lost recovery
@@ -35,26 +226,10 @@ index c52e9155ef..91c2e11612 100644
 +pub(crate) static SUCCESSFUL_PRESENTS: std::sync::atomic::AtomicU64 =
 +    std::sync::atomic::AtomicU64::new(0);
 +
- pub(crate) struct DirectXRenderer {
-     hwnd: HWND,
-     atlas: Arc<DirectXAtlas>,
-@@ -43,6 +48,7 @@ pub(crate) struct DirectXRenderer {
-     globals: DirectXGlobalElements,
-     pipelines: DirectXRenderPipelines,
-     direct_composition: Option<DirectComposition>,
-+    disable_direct_composition: bool,
-     font_info: &'static FontInfo,
-     gpu_timing_enabled: bool,
-     gpu_timing_unavailable: bool,
-@@ -366,6 +372,7 @@ impl DirectXRenderer {
-             globals,
-             pipelines,
-             direct_composition,
-+            disable_direct_composition,
-             font_info: Self::get_font_info(),
-             gpu_timing_enabled: false,
-             gpu_timing_unavailable: false,
-@@ -381,11 +388,11 @@ impl DirectXRenderer {
+ /// Renders GPUI scenes into a window using Direct3D 11.
+ pub struct D3D11Renderer {
+     target: RenderTargetKind,
+@@ -341,11 +346,11 @@ impl D3D11Renderer {
      }
  
      fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
@@ -66,34 +241,20 @@ index c52e9155ef..91c2e11612 100644
 -            .expect("devices missing")
 +            .context("devices missing")?
              .device_context;
-         update_buffer(
-             device_context,
-@@ -444,11 +451,13 @@ impl DirectXRenderer {
-         let result = unsafe {
-             self.resources
-                 .as_ref()
--                .expect("resources missing")
-+                .context("resources missing")?
-                 .swap_chain
-                 .Present(0, DXGI_PRESENT(0))
-         };
+         let FontRenderingParams {
+             gamma_ratios,
+@@ -416,7 +421,9 @@ impl D3D11Renderer {
+             .as_ref()
+             .context("offscreen renderers have no swap chain to present")?;
+         let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
 -        result.ok().context("Presenting swap chain failed")
 +        result.ok().context("Presenting swap chain failed")?;
-+        SUCCESSFUL_PRESENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        SUCCESSFUL_PRESENTS.fetch_add(1, Ordering::Relaxed);
 +        Ok(())
      }
  
      pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
-@@ -459,7 +468,7 @@ impl DirectXRenderer {
-     }
- 
-     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
--        let disable_direct_composition = self.direct_composition.is_none();
-+        let disable_direct_composition = self.disable_direct_composition;
- 
-         self.gpu_frame_timer.take();
-         self.gpu_timing_unavailable = false;
-@@ -545,9 +554,9 @@ impl DirectXRenderer {
+@@ -485,9 +492,9 @@ impl D3D11Renderer {
          scene: &Scene,
          background_appearance: WindowBackgroundAppearance,
      ) -> Result<()> {
@@ -105,106 +266,149 @@ index c52e9155ef..91c2e11612 100644
 +            // and likely lack the textures it needs, or recovery is still pending
              return Ok(());
          }
-         if let (Some(timer), Some(devices)) = (self.gpu_frame_timer.as_mut(), self.devices.as_ref()) {
-diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
-index 9d53715541..b33bdc13ec 100644
---- a/crates/gpui_windows/src/events.rs
-+++ b/crates/gpui_windows/src/events.rs
-@@ -1374,7 +1374,11 @@ impl WindowsWindowInner {
-             .borrow_mut()
-             .handle_device_lost(&devices)
-         {
--            panic!("Device lost: {err}");
-+            log::error!("Window renderer did not recover from a lost device, retrying: {err:#}");
-+            self.state
-+                .invalidate_devices
-+                .store(true, std::sync::atomic::Ordering::Release);
-+            return Some(0);
-         }
-         // Make sure the first `draw_window` after recovery (whether it comes
-         // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
-diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index b03e4141e1..cd5750276c 100644
---- a/crates/gpui_windows/src/platform.rs
-+++ b/crates/gpui_windows/src/platform.rs
-@@ -442,6 +442,10 @@ impl WindowsPlatform {
-             .name("VSyncProvider".to_owned())
-             .spawn(move || {
-                 let vsync_provider = VSyncProvider::new();
-+                let mut device_lost_since: Option<std::time::Instant> = None;
-+                let mut last_recovery_at = std::time::Instant::now();
-+                let mut presents_at_recovery = 0u64;
-+                let mut recovery_attempts = 0u32;
-                 loop {
-                     let signal_source = vsync_provider.wait_for_vsync();
-                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
-@@ -451,14 +455,45 @@ impl WindowsPlatform {
-                     if check_device_lost(&directx_device.device)
-                         || invalidate_devices.fetch_and(false, Ordering::Acquire)
-                     {
--                        if let Err(err) = handle_gpu_device_lost(
-+                        let lost_since =
-+                            *device_lost_since.get_or_insert_with(std::time::Instant::now);
-+                        let result = handle_gpu_device_lost(
-                             &mut directx_device,
-                             platform_window.as_raw(),
-                             validation_number,
-                             &all_windows,
--                        ) {
--                            panic!("Device lost: {err}");
-+                        );
-+                        // A window renderer that failed to recover asks for
-+                        // another attempt through `invalidate_devices`.
-+                        let window_failed = invalidate_devices.swap(false, Ordering::AcqRel);
-+                        last_recovery_at = std::time::Instant::now();
-+                        presents_at_recovery = SUCCESSFUL_PRESENTS.load(Ordering::Relaxed);
-+                        let failure = match result {
-+                            Err(err) => Some(err),
-+                            Ok(()) if window_failed => {
-+                                Some(anyhow!("a window renderer did not recover"))
-+                            }
-+                            Ok(()) => None,
-+                        };
-+                        if let Some(err) = failure {
-+                            if lost_since.elapsed() >= DEVICE_LOST_RECOVERY_WINDOW {
-+                                panic!("Device lost: {err}");
-+                            }
-+                            let delay = device_lost_retry_delay(recovery_attempts);
-+                            recovery_attempts = recovery_attempts.saturating_add(1);
-+                            log::warn!(
-+                                "GPU device recovery failed (attempt {recovery_attempts}), retrying in {delay:?}: {err:#}"
-+                            );
-+                            std::thread::sleep(delay);
-+                            invalidate_devices.store(true, Ordering::Release);
-+                            continue;
-                         }
-+                    } else if device_lost_since.is_some()
-+                        && (SUCCESSFUL_PRESENTS.load(Ordering::Relaxed) != presents_at_recovery
-+                            || last_recovery_at.elapsed() >= DEVICE_LOST_RECOVERY_WINDOW)
-+                    {
-+                        device_lost_since = None;
-+                        recovery_attempts = 0;
-                     }
-                     let Some(all_windows) = all_windows.upgrade() else {
-                         break;
-@@ -1760,6 +1795,17 @@ fn is_window_station_visible() -> bool {
-     result.is_ok() && flags.dwFlags & WSF_VISIBLE as u32 != 0
+         self.render(scene, clear_color(background_appearance))?;
+diff --git a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+index d75a694d..22feb4ce 100644
+--- a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
++++ b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+@@ -11,13 +11,14 @@ use std::sync::{
+     Arc,
+     atomic::{AtomicBool, Ordering},
+ };
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ use anyhow::{Context, Result};
+ use windows::Win32::Foundation::HWND;
+ 
+ use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
+ pub use directx_renderer::D3D11Renderer;
++use directx_renderer::SUCCESSFUL_PRESENTS;
+ #[cfg(any(test, feature = "headless-renderer"))]
+ pub use headless::D3D11HeadlessRenderer;
+ 
+@@ -30,6 +31,17 @@ pub struct FontRenderingParams {
+     pub is_bgr: bool,
  }
  
 +/// How long a lost GPU device may stay unrecoverable before GPUI gives up.
 +/// Driver resets (TDR), driver updates and GPU switches can take several
-+/// seconds; the window stays alive with draws skipped meanwhile.
-+const DEVICE_LOST_RECOVERY_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
++/// seconds; windows stay alive with draws skipped meanwhile.
++const DEVICE_LOST_RECOVERY_WINDOW: Duration = Duration::from_secs(60);
 +
-+fn device_lost_retry_delay(attempt: u32) -> std::time::Duration {
-+    std::time::Duration::from_millis(500)
++fn device_lost_retry_delay(attempt: u32) -> Duration {
++    Duration::from_millis(500)
 +        .saturating_mul(1 << attempt.min(4))
-+        .min(std::time::Duration::from_secs(5))
++        .min(Duration::from_secs(5))
 +}
 +
- fn handle_gpu_device_lost(
-     directx_devices: &mut DirectXDevices,
-     platform_window: HWND,
+ /// Shared D3D11 devices for windows in one graphics session.
+ #[derive(Clone)]
+ pub struct D3D11Session {
+@@ -71,7 +83,13 @@ impl D3D11Session {
+ 
+     /// Rebuilds one window's resources using the recovered session's devices.
+     pub fn recover_renderer(&self, renderer: &mut D3D11Renderer) -> Result<()> {
+-        renderer.handle_device_lost(&self.devices)
++        let result = renderer.handle_device_lost(&self.devices);
++        if result.is_err() {
++            // Ask the monitor for another attempt even when the shared devices
++            // were recreated successfully.
++            self.invalidate_devices.store(true, Ordering::Release);
++        }
++        result
+     }
+ 
+     /// True for snapshots of the same session, including after device replacement.
+@@ -81,29 +99,73 @@ impl D3D11Session {
+ 
+     /// Returns a check for the frame thread. On device loss the callback receives
+     /// the replacement session snapshot to install before drawing again.
++    ///
++    /// Returns `Ok(Some(delay))` when recovery failed transiently and should be
++    /// retried after `delay`, `Ok(None)` when healthy or recovered, and `Err`
++    /// only after the device stays unrecoverable for the full recovery window.
+     pub fn device_monitor(
+         &self,
+         on_recovered: impl Fn(&D3D11Session) + Send + 'static,
+-    ) -> impl FnMut() -> Result<()> + Send + 'static {
++    ) -> impl FnMut() -> Result<Option<Duration>> + Send + 'static {
+         let mut graphics = self.clone();
++        let mut device_lost_since: Option<Instant> = None;
++        let mut last_recovery_at = Instant::now();
++        let mut presents_at_recovery = 0u64;
++        let mut recovery_attempts = 0u32;
+         move || {
+             let device_lost = unsafe { graphics.devices.device.GetDeviceRemovedReason() };
+-            if let Err(error) = device_lost {
++            let invalidated = graphics.invalidate_devices.swap(false, Ordering::AcqRel);
++            if let Err(error) = &device_lost {
+                 log::error!("DirectX device lost detected: {error:?}");
+-            } else if !graphics.invalidate_devices.swap(false, Ordering::Acquire) {
+-                return Ok(());
+             }
+-
+-            // Recreating the device too soon after loss can leave windows blank.
+-            std::thread::sleep(Duration::from_millis(350));
+-            graphics.devices = try_to_recover_from_device_lost(|| {
+-                DirectXDevices::new()
+-                    .context("Failed to recreate new DirectX devices after device lost")
+-            })?;
+-            log::info!("DirectX devices successfully recreated.");
+-
+-            on_recovered(&graphics);
+-            Ok(())
++            if device_lost.is_err() || invalidated {
++                let lost_since = *device_lost_since.get_or_insert_with(Instant::now);
++                // Recreating the device too soon after loss can leave windows blank.
++                std::thread::sleep(Duration::from_millis(350));
++                let result = try_to_recover_from_device_lost(|| {
++                    DirectXDevices::new()
++                        .context("Failed to recreate new DirectX devices after device lost")
++                });
++                let window_failed = match &result {
++                    Ok(devices) => {
++                        graphics.devices = devices.clone();
++                        log::info!("DirectX devices successfully recreated.");
++                        on_recovered(&graphics);
++                        // A window renderer that failed to recover asks for
++                        // another attempt through `invalidate_devices`.
++                        graphics.invalidate_devices.swap(false, Ordering::AcqRel)
++                    }
++                    Err(_) => false,
++                };
++                last_recovery_at = Instant::now();
++                presents_at_recovery = SUCCESSFUL_PRESENTS.load(Ordering::Relaxed);
++                let failure = match result {
++                    Err(err) => Some(err),
++                    Ok(_) if window_failed => {
++                        Some(anyhow::anyhow!("a window renderer did not recover"))
++                    }
++                    Ok(_) => None,
++                };
++                if let Some(err) = failure {
++                    if lost_since.elapsed() >= DEVICE_LOST_RECOVERY_WINDOW {
++                        return Err(err);
++                    }
++                    let delay = device_lost_retry_delay(recovery_attempts);
++                    recovery_attempts = recovery_attempts.saturating_add(1);
++                    log::warn!(
++                        "GPU device recovery failed (attempt {recovery_attempts}), retrying in {delay:?}: {err:#}"
++                    );
++                    graphics.invalidate_devices.store(true, Ordering::Release);
++                    return Ok(Some(delay));
++                }
++            } else if device_lost_since.is_some()
++                && (SUCCESSFUL_PRESENTS.load(Ordering::Relaxed) != presents_at_recovery
++                    || last_recovery_at.elapsed() >= DEVICE_LOST_RECOVERY_WINDOW)
++            {
++                device_lost_since = None;
++                recovery_attempts = 0;
++            }
++            Ok(None)
+         }
+     }
+ }
 -- 
 2.56.1.windows.1
 

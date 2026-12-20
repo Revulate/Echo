@@ -1,29 +1,35 @@
-From c04d8b1f19323a24ad347e2185c566a754c42faa Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Tue, 9 Jun 2026 20:59:16 -0700
+From 4fa681d1c7aaa9c319197a82824712cca4d2e2cb Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:47:08 -0700
 Subject: [PATCH 1/2] gpui: add Window::rasterize_shaped_line_mask for Echo
  exact 7TV paints
 
-Expose a position-independent grayscale glyph-coverage mask for (a byte
-subrange of) a ShapedLine. Echo composites exact 7TV name-paint fills
-(linear/radial/repeating gradients, image textures) and gaussian-blurred
-glyph-shaped shadows on the CPU, caches the flattened result, and paints
-it as a regular image sprite.
-
-Rasterization has to live inside GPUI because raster_bounds/
-rasterize_glyph and RenderGlyphParams are pub(crate).
-
-Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
 ---
- crates/gpui/src/window.rs | 177 ++++++++++++++++++++++++++++++++++++++
- 1 file changed, 177 insertions(+)
+ crates/gpui/src/gpui.rs   |   4 +-
+ crates/gpui/src/window.rs | 181 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 183 insertions(+), 2 deletions(-)
 
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index 3769d69b..4430a6cb 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -354,8 +354,8 @@ pub use window::{
+     DispatchEventResult, DispatchPhase, ElementId, FallbackPromptRenderer, FocusOutEvent,
+     Focusable, Hitbox, HitboxBehavior, ManagedView, NativeView, PaintQuad, PendingInputStatus,
+     PendingInputTimeoutStatus, Prompt, PromptHandle, PromptResponse, RenderablePromptHandle,
+-    TooltipId, Window, WindowControlArea, WindowHandle, WindowId, fallback_prompt_renderer, fill,
+-    outline, quad,
++    ShapedLineRasterMask, TooltipId, Window, WindowControlArea, WindowHandle, WindowId,
++    fallback_prompt_renderer, fill, outline, quad,
+ };
+ 
+ #[cfg(not(target_family = "wasm"))]
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 5b8f5deb86..f64f8dbd0e 100644
+index 1149c06c..e305f896 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -5322,6 +5322,164 @@ impl Window {
-         Ok(())
+@@ -5527,6 +5527,168 @@ impl Window {
+         self.paint_glyph_with_state(&run, origin, glyph_id)
      }
  
 +    /// Rasterize the grayscale glyph-coverage mask for `line` at the window's current
@@ -70,10 +76,10 @@ index 5b8f5deb86..f64f8dbd0e 100644
 +
 +        for run in &layout.runs {
 +            for glyph in &run.glyphs {
-+                if let Some(range) = byte_range.as_ref() {
-+                    if !range.contains(&glyph.index) {
-+                        continue;
-+                    }
++                if let Some(range) = byte_range.as_ref()
++                    && !range.contains(&glyph.index)
++                {
++                    continue;
 +                }
 +
 +                let logical_origin = point(glyph.position.x, baseline_y + glyph.position.y);
@@ -97,7 +103,9 @@ index 5b8f5deb86..f64f8dbd0e 100644
 +                    continue;
 +                }
 +
-+                let (mask_size, bytes) = self.text_system().rasterize_glyph(&params)?;
++                let (mask_size, bytes) = self
++                    .text_system()
++                    .rasterize_glyph_with_bounds(&params, raster_bounds)?;
 +                let width = mask_size.width.0.max(0) as usize;
 +                let height = mask_size.height.0.max(0) as usize;
 +                if width == 0 || height == 0 {
@@ -147,7 +155,9 @@ index 5b8f5deb86..f64f8dbd0e 100644
 +                        1 => glyph.bytes[pixel_i],
 +                        3 => {
 +                            let i = pixel_i * 3;
-+                            glyph.bytes[i].max(glyph.bytes[i + 1]).max(glyph.bytes[i + 2])
++                            glyph.bytes[i]
++                                .max(glyph.bytes[i + 1])
++                                .max(glyph.bytes[i + 2])
 +                        }
 +                        channels => {
 +                            let i = pixel_i * channels;
@@ -184,10 +194,10 @@ index 5b8f5deb86..f64f8dbd0e 100644
 +        }))
 +    }
 +
-     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
-         // Checked first because it's cheap, while some platforms lock the window to read its
-         // background appearance, and this runs for every glyph.
-@@ -8361,6 +8519,25 @@ fn with_element_arena_erased(callback: &mut dyn FnMut(&mut Arena)) -> Result<(),
+     /// Captures what painting glyphs needs from the window, so that painting a line computes
+     /// it once rather than for every glyph.
+     pub(crate) fn glyph_paint_state(&self) -> GlyphPaintState {
+@@ -8911,6 +9073,25 @@ fn with_element_arena_erased(callback: &mut dyn FnMut(&mut Arena)) -> Result<(),
      }
  }
  
@@ -217,41 +227,28 @@ index 5b8f5deb86..f64f8dbd0e 100644
 2.56.1.windows.1
 
 
-From 373bdac215cfbbed2eec2b0dcfe0abc0fc34511c Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Thu, 11 Jun 2026 18:59:31 -0700
+From 4ba2139bcb7a9a8e6dfff6ca1776cb9604d4885c Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:48:40 -0700
 Subject: [PATCH 2/2] gpui: add Window::present_statistics for Echo metrics
  overlay
 
-Expose swap-chain present timing so Echo's in-app metrics overlay can show
-real present (vsync) latency instead of a stubbed "n/a".
-
-On Windows, DirectXRenderer::present_statistics maps
-IDXGISwapChain::GetFrameStatistics (the swap chain is flip-model:
-DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) plus the high-resolution performance
-counter into a small PresentStatistics { present_count, present_latency_ms }.
-present_latency_ms is the age of the most recently scanned-out frame
-(now QPC - SyncQPCTime). Returns None when statistics are unavailable, when
-DXGI reports them transiently disjoint, or before the first vsync-aligned
-present -- never fabricated. The PlatformWindow trait method defaults to None,
-so macOS/Linux/test backends are unaffected. GPU timestamp queries remain out
-of scope (no query-heap pipeline).
-
-Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
 ---
- crates/gpui/src/gpui.rs                     | 17 +++++++
- crates/gpui/src/platform.rs                 | 11 +++-
- crates/gpui/src/window.rs                   | 34 +++++++++----
- crates/gpui_windows/src/directx_renderer.rs | 56 +++++++++++++++++++++
- crates/gpui_windows/src/window.rs           |  4 ++
- 5 files changed, 111 insertions(+), 11 deletions(-)
+ crates/gpui/src/gpui.rs                       | 17 +++++
+ crates/gpui/src/platform.rs                   | 13 +++-
+ crates/gpui/src/window.rs                     | 16 ++++-
+ crates/gpui_platform_windows/src/graphics.rs  | 14 +++-
+ crates/gpui_platform_windows/src/window.rs    |  4 ++
+ crates/gpui_renderer_d3d11/Cargo.toml         |  1 +
+ .../src/directx_renderer.rs                   | 70 +++++++++++++++++--
+ 7 files changed, 124 insertions(+), 11 deletions(-)
 
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
-index abd966d750..dc70f54164 100644
+index 4430a6cb..d43b334b 100644
 --- a/crates/gpui/src/gpui.rs
 +++ b/crates/gpui/src/gpui.rs
-@@ -353,3 +353,20 @@ pub struct GpuSpecs {
-     /// Further information about the driver, as reported by Vulkan.
+@@ -554,3 +554,20 @@ pub struct GpuSpecs {
+     /// Driver version information, or the OS version for Metal.
      pub driver_info: String,
  }
 +
@@ -272,21 +269,23 @@ index abd966d750..dc70f54164 100644
 +    pub present_latency_ms: f64,
 +}
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 86520ab049..4f70327e55 100644
+index 03fc53b6..2083a1e8 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -40,7 +40,8 @@ use crate::{
-     Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, Corners,
-     DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
-     FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
--    LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
-+    LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, PresentStatistics,
-+    Priority,
-     RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene, ShapedGlyph,
-     ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window, WindowControlArea,
-     hash, point, px, size,
-@@ -1444,6 +1445,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
-     fn set_client_corner_radii(&self, _radii: Corners<Pixels>) {}
+@@ -61,8 +61,9 @@ use crate::{
+     BackgroundExecutor, Bounds, Corners, DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult,
+     Edges, ExternalDragPayload, Font, FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId,
+     GpuSpecs, Hsla, Image, Keymap, LineLayout, MissingGlyphSink, Pixels, PlatformGestures,
+-    PlatformInput, Point, Priority, RenderGlyphParams, RenderImageParams, RenderSvgParams, Scene,
+-    ShapedGlyph, ShapedRun, SharedString, Size, Task, TileId, Window, point, px, size,
++    PlatformInput, Point, PresentStatistics, Priority, RenderGlyphParams, RenderImageParams,
++    RenderSvgParams, Scene, ShapedGlyph, ShapedRun, SharedString, Size, Task, TileId, Window, point,
++    px, size,
+ };
+ #[cfg(test)]
+ use anyhow::Context as _;
+@@ -1482,6 +1483,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn is_subpixel_rendering_supported(&self) -> bool;
      fn gpu_specs(&self) -> Option<GpuSpecs>;
  
 +    /// Present/swap-chain timing for the most recently scanned-out frame, if the
@@ -297,51 +296,26 @@ index 86520ab049..4f70327e55 100644
 +        None
 +    }
 +
-     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
- 
-     // Mobile platform methods.
+     fn show_window_menu(&self, _position: Point<Pixels>) {}
+     fn window_controls(&self) -> WindowControls {
+         WindowControls::default()
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index f64f8dbd0e..cafed03fa5 100644
+index e305f896..539059e9 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -16,15 +16,16 @@ use crate::{
-     Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
-     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
-     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
--    Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
--    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
--    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
--    SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
--    SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
--    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
--    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
--    WindowBounds, WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams,
--    WindowTextSystem, WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
-+    Point, PolychromeSprite, PresentStatistics, Priority, PromptButton, PromptLevel, Quad, Render,
-+    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
-+    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
-+    SharedString, Size, SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style,
-+    SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap, Task,
-+    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
-+    TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
-+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
-+    WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, point,
-+    prelude::*, px, rems, size, transparent_black,
- };
- 
- use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
-@@ -5443,7 +5444,9 @@ impl Window {
-                         1 => glyph.bytes[pixel_i],
-                         3 => {
-                             let i = pixel_i * 3;
--                            glyph.bytes[i].max(glyph.bytes[i + 1]).max(glyph.bytes[i + 2])
-+                            glyph.bytes[i]
-+                                .max(glyph.bytes[i + 1])
-+                                .max(glyph.bytes[i + 2])
-                         }
-                         channels => {
-                             let i = pixel_i * channels;
-@@ -7577,6 +7580,17 @@ impl Window {
+@@ -17,8 +17,9 @@ use crate::{
+     InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, LayoutId,
+     Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
+     MouseUpEvent, NativeViewId, PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay,
+-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
+-    PromptButton, PromptLevel, Quad, Rems, Render, RenderGlyphParams, RenderImage, RenderSvgParams,
++    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
++    PresentStatistics, Priority, PromptButton, PromptLevel, Quad, Rems, Render, RenderGlyphParams,
++    RenderImage, RenderSvgParams,
+     ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels,
+     Scene, Shadow, SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style,
+     SubpixelSprite, Subscription, Task, TextInputConfiguration, TextInputStateChange,
+@@ -7994,6 +7995,17 @@ impl Window {
          self.platform_window.gpu_specs()
      }
  
@@ -356,14 +330,98 @@ index f64f8dbd0e..cafed03fa5 100644
 +        self.platform_window.present_statistics()
 +    }
 +
-     /// Perform titlebar double-click action.
-     /// This is macOS specific.
+     /// Performs the platform's titlebar double-click action where supported.
      pub fn titlebar_double_click(&self) {
-diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index 8573fe4030..70aaf35b55 100644
---- a/crates/gpui_windows/src/directx_renderer.rs
-+++ b/crates/gpui_windows/src/directx_renderer.rs
-@@ -877,6 +877,62 @@ impl DirectXRenderer {
+         self.platform_window
+diff --git a/crates/gpui_platform_windows/src/graphics.rs b/crates/gpui_platform_windows/src/graphics.rs
+index c9b53744..1b7b5be2 100644
+--- a/crates/gpui_platform_windows/src/graphics.rs
++++ b/crates/gpui_platform_windows/src/graphics.rs
+@@ -1,7 +1,10 @@
+ use std::rc::Rc;
+ 
+ use anyhow::Result;
+-use gpui::{DevicePixels, GpuSpecs, PlatformAtlas, Scene, Size, WindowBackgroundAppearance};
++use gpui::{
++    DevicePixels, GpuSpecs, PlatformAtlas, PresentStatistics, Scene, Size,
++    WindowBackgroundAppearance,
++};
+ use windows::Win32::Foundation::HWND;
+ 
+ pub(crate) const WINDOWING_REQUIRES_D3D11: &str = "Windows windowing requires the `d3d11` feature";
+@@ -144,4 +147,13 @@ impl GraphicsRenderer {
+             Self::Unrendered => None,
+         }
+     }
++
++    pub(crate) fn present_statistics(&self) -> Option<PresentStatistics> {
++        match *self {
++            #[cfg(feature = "d3d11")]
++            Self::D3D11(ref renderer) => renderer.present_statistics(),
++            #[cfg(test)]
++            Self::Unrendered => None,
++        }
++    }
+ }
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 0f44b7a1..a10bfcad 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1581,6 +1581,10 @@ impl PlatformWindow for WindowsWindow {
+         self.state.renderer.borrow().gpu_specs()
+     }
+ 
++    fn present_statistics(&self) -> Option<PresentStatistics> {
++        self.state.renderer.borrow().present_statistics()
++    }
++
+     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+         let scale_factor = self.state.scale_factor.get();
+         let caret_position = POINT {
+diff --git a/crates/gpui_renderer_d3d11/Cargo.toml b/crates/gpui_renderer_d3d11/Cargo.toml
+index f326dbb5..6c5fe15d 100644
+--- a/crates/gpui_renderer_d3d11/Cargo.toml
++++ b/crates/gpui_renderer_d3d11/Cargo.toml
+@@ -36,6 +36,7 @@ windows = { workspace = true, features = [
+     "Win32_Graphics_Direct3D11",
+     "Win32_Graphics_DirectComposition",
+     "Win32_Graphics_Dxgi_Common",
++    "Win32_System_Performance",
+ ] }
+ 
+ [target.'cfg(target_os = "windows")'.build-dependencies]
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index f22d895e..2a40e47a 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -11,8 +11,9 @@ use std::{
+ use anyhow::{Context, Result};
+ use gpui::{
+     AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
+-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
+-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
++    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PresentStatistics, PrimitiveBatch, Quad,
++    Scene, Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth,
++    quad_depth_scale,
+ };
+ use gpui_util::ResultExt;
+ #[cfg(any(test, feature = "headless-renderer"))]
+@@ -55,10 +56,10 @@ use windows::{
+                     DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT,
+                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_SAMPLE_DESC,
+                 },
+-                DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH,
+-                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+-                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
+-                IDXGISwapChain1,
++                DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_FRAME_STATISTICS, DXGI_PRESENT, DXGI_SCALING_NONE,
++                DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
++                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1,
++                IDXGIDevice, IDXGIFactory6, IDXGISwapChain1,
+             },
+         },
+     },
+@@ -1032,6 +1033,63 @@ impl D3D11Renderer {
          })
      }
  
@@ -375,19 +433,20 @@ index 8573fe4030..70aaf35b55 100644
 +    /// uses `DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL`). Returns `None` when no statistics are
 +    /// available yet, when DXGI reports the data is transiently disjoint, or when the
 +    /// performance counter is unusable. Never fabricates values.
-+    pub(crate) fn present_statistics(&self) -> Option<PresentStatistics> {
++    pub fn present_statistics(&self) -> Option<PresentStatistics> {
 +        use windows::Win32::System::Performance::{
 +            QueryPerformanceCounter, QueryPerformanceFrequency,
 +        };
 +
 +        let resources = self.resources.as_ref()?;
++        let swap_chain = resources.swap_chain.as_ref()?;
 +        let mut stats = DXGI_FRAME_STATISTICS::default();
 +        // SAFETY: `stats` is a valid, fully-owned out-param for the duration of the call.
 +        // GetFrameStatistics returns an HRESULT; any failure (most notably
 +        // DXGI_ERROR_FRAME_STATISTICS_DISJOINT, which means the data is momentarily
 +        // inconsistent, e.g. just after a mode change) is treated as "not available right
 +        // now" rather than an error.
-+        let hr = unsafe { resources.swap_chain.GetFrameStatistics(&mut stats) };
++        let hr = unsafe { swap_chain.GetFrameStatistics(&mut stats) };
 +        if hr.is_err() {
 +            return None;
 +        }
@@ -423,24 +482,9 @@ index 8573fe4030..70aaf35b55 100644
 +        })
 +    }
 +
-     pub(crate) fn get_font_info() -> &'static FontInfo {
-         static CACHED_FONT_INFO: OnceLock<FontInfo> = OnceLock::new();
-         CACHED_FONT_INFO.get_or_init(|| unsafe {
-diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index 5d8415af72..e8ffa413b1 100644
---- a/crates/gpui_windows/src/window.rs
-+++ b/crates/gpui_windows/src/window.rs
-@@ -1063,6 +1063,10 @@ impl PlatformWindow for WindowsWindow {
-         self.state.renderer.borrow().gpu_specs().log_err()
-     }
- 
-+    fn present_statistics(&self) -> Option<PresentStatistics> {
-+        self.state.renderer.borrow().present_statistics()
-+    }
-+
-     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
-         let scale_factor = self.state.scale_factor.get();
-         let caret_position = POINT {
+     /// Resumes drawing after the scene has been rebuilt with the recovered device.
+     pub fn mark_drawable(&mut self) {
+         self.skip_draws = false;
 -- 
 2.56.1.windows.1
 

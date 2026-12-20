@@ -1505,7 +1505,7 @@ fn font_weight_for_7tv_paint(
 }
 
 fn uses_bold_metrics(font_weight: Option<FontWeight>) -> bool {
-    matches!(font_weight, Some(FontWeight::SEMIBOLD | FontWeight::BOLD))
+    matches!(font_weight, Some(w) if w == FontWeight::SEMIBOLD || w == FontWeight::BOLD)
 }
 
 /// Moderation buttons act on a chatter: skip system rows, the viewer's own

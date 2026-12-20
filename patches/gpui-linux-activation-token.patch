@@ -1,32 +1,21 @@
-From ed0f96bf213aae547ae7aedc473f551a488c04dd Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Wed, 21 Oct 2026 17:53:36 -0700
+From 1eddce1da571026786eb2a11446eca42515f007f Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:40:13 -0700
 Subject: [PATCH] feat(gpui): activate a window with a token from another
  process
 
-A single-instance app forwards a second launch's XDG_ACTIVATION_TOKEN to
-the running instance, which must activate its window with that token for
-the compositor's focus-stealing prevention to honor the launch.
-Window::activate_window only requests a fresh token from the window's own
-last input serial, which KWin refuses for a background window and answers
-with an attention hint instead.
-
-Window::activate_window_with_token and PlatformWindow::activate_with_token
-activate with a handed-over token on Wayland; other platforms, and
-compositors without xdg_activation_v1, activate normally.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Add Window::activate_window_with_token and PlatformWindow::activate_with_token (defaulting to self.activate()). On Wayland, activate using the handed-over xdg_activation_v1 token when available, falling back to self.activate() otherwise.
 ---
- crates/gpui/src/platform.rs                   |  8 ++++++++
- crates/gpui/src/window.rs                     |  8 ++++++++
- crates/gpui_linux/src/linux/wayland/window.rs | 10 ++++++++++
+ crates/gpui/src/platform.rs                            |  8 ++++++++
+ crates/gpui/src/window.rs                              |  8 ++++++++
+ crates/gpui_platform_linux/src/linux/wayland/window.rs | 10 ++++++++++
  3 files changed, 26 insertions(+)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 4fae33fb62..bf8dcdb3c3 100644
+index 9d3e19f3..60f3193e 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -1328,6 +1328,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1408,6 +1408,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
          answers: &[PromptButton],
      ) -> Option<oneshot::Receiver<usize>>;
      fn activate(&self);
@@ -42,10 +31,10 @@ index 4fae33fb62..bf8dcdb3c3 100644
      fn request_attention(&self) {}
      fn is_active(&self) -> bool;
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index e17aa4ef5d..8ab83b82a2 100644
+index e64d4c7c..6772d43f 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -7611,6 +7611,14 @@ impl Window {
+@@ -7494,6 +7494,14 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -60,11 +49,11 @@ index e17aa4ef5d..8ab83b82a2 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 1f7d22d9a8..fa497b932e 100644
---- a/crates/gpui_linux/src/linux/wayland/window.rs
-+++ b/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -1912,6 +1912,16 @@ impl PlatformWindow for WaylandWindow {
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window.rs b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+index b1522e0a..207793c8 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -1882,6 +1882,16 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
@@ -78,9 +67,9 @@ index 1f7d22d9a8..fa497b932e 100644
 +        }
 +    }
 +
-     fn request_attention(&self) {}
- 
-     fn is_active(&self) -> bool {
+     fn request_attention(&self) {
+         let state = self.borrow();
+         if state.active {
 -- 
 2.56.1.windows.1
 

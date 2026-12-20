@@ -1,19 +1,20 @@
-From 54a34a15d3e1028d2e6c74b874093934717059ce Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Sat, 18 Jul 2026 23:28:47 -0700
+From 38edd620abbe3c8cb44d084a12c1f0c0698b070f Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:37:47 -0700
 Subject: [PATCH] gpui: retry transient image URI transport failures
 
+Retry transport and 2xx response-body read errors up to 3 total attempts with exponential backoff and URI jitter in fetch_remote_image, keeping non-2xx statuses, size-limit rejections, and decode errors terminal. Preserves MAX_REMOTE_IMAGE_BYTES (32 MiB), MAX_ERROR_BODY_BYTES (1 KiB), and REMOTE_IMAGE_TIMEOUT.
 ---
- crates/gpui/src/elements/img.rs | 85 ++++++++++++++++++++++++++-------
- 1 file changed, 68 insertions(+), 17 deletions(-)
+ crates/gpui/src/assets/image_loader.rs | 247 +++++++++++++++++++------
+ 1 file changed, 195 insertions(+), 52 deletions(-)
 
-diff --git a/crates/gpui/src/elements/img.rs b/crates/gpui/src/elements/img.rs
-index 6cc5db89ab..40578c9e7f 100644
---- a/crates/gpui/src/elements/img.rs
-+++ b/crates/gpui/src/elements/img.rs
-@@ -27,6 +27,17 @@ use super::{Stateful, StatefulInteractiveElement};
- /// The delay before showing the loading state.
- pub const LOADING_DELAY: Duration = Duration::from_millis(200);
+diff --git a/crates/gpui/src/assets/image_loader.rs b/crates/gpui/src/assets/image_loader.rs
+index 555833dc..4fce0bf3 100644
+--- a/crates/gpui/src/assets/image_loader.rs
++++ b/crates/gpui/src/assets/image_loader.rs
+@@ -22,6 +22,17 @@ const MAX_LOCAL_IMAGE_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB
+ /// The error only keeps the first line of a failure response body.
+ const MAX_ERROR_BODY_BYTES: u64 = 1024; // 1 KiB
  
 +// Keep recovery bounded inside the URI loader so one broken pooled connection
 +// does not permanently poison every image asset that shared it. HTTP statuses
@@ -29,97 +30,325 @@ index 6cc5db89ab..40578c9e7f 100644
  /// A type alias to the resource loader that the `img()` element uses.
  ///
  /// Note: that this is only for Resources, like URLs or file paths.
-@@ -613,6 +624,7 @@ impl Asset for ImageAssetLoader {
+@@ -62,6 +73,7 @@ impl Asset for ImageAssetLoader {
          cx: &mut App,
      ) -> impl Future<Output = Self::Output> + Send + 'static {
          let client = cx.http_client();
 +        let background_executor = cx.background_executor().clone();
-         // TODO: Can we make SVGs always rescale?
-         // let scale_factor = cx.scale_factor();
          let svg_renderer = cx.svg_renderer();
-@@ -621,26 +633,65 @@ impl Asset for ImageAssetLoader {
-             let bytes = match source.clone() {
-                 Resource::Path(uri) => fs::read(uri.as_ref())?,
+         let asset_source = cx.asset_source().clone();
+         let file_system = cx.file_system().clone();
+@@ -78,7 +90,10 @@ impl Asset for ImageAssetLoader {
+                     bytes
+                 }
                  Resource::Uri(uri) => {
--                    use anyhow::Context as _;
-                     use futures::AsyncReadExt as _;
- 
--                    let mut response = client
--                        .get(uri.as_ref(), ().into(), true)
--                        .await
--                        .with_context(|| format!("loading image asset from {uri:?}"))?;
--                    let mut body = Vec::new();
--                    response.body_mut().read_to_end(&mut body).await?;
--                    if !response.status().is_success() {
--                        let mut body = String::from_utf8_lossy(&body).into_owned();
--                        let first_line = body.lines().next().unwrap_or("").trim_end();
--                        body.truncate(first_line.len());
--                        return Err(ImageCacheError::BadStatus {
--                            uri,
--                            status: response.status(),
--                            body,
--                        });
-+                    let mut attempt = 1u8;
-+                    loop {
-+                        let mut response = match client.get(uri.as_ref(), ().into(), true).await {
-+                            Ok(response) => response,
-+                            Err(error) if attempt < IMAGE_URI_MAX_ATTEMPTS => {
-+                                let delay = image_uri_retry_delay(&uri, attempt);
-+                                log::debug!(
-+                                    "Retrying image asset URI {uri} after request transport failure \
-+                                     (attempt {attempt}/{IMAGE_URI_MAX_ATTEMPTS}, delay={}ms): {error}",
-+                                    delay.as_millis()
-+                                );
-+                                background_executor.timer(delay).await;
-+                                attempt += 1;
-+                                continue;
-+                            }
-+                            Err(error) => {
-+                                return Err(error
-+                                    .context(format!("loading image asset from {uri:?}"))
-+                                    .into());
-+                            }
-+                        };
-+
-+                        let status = response.status();
-+                        let mut body = Vec::new();
-+                        match response.body_mut().read_to_end(&mut body).await {
-+                            Ok(_) => {}
-+                            Err(error)
-+                                if status.is_success() && attempt < IMAGE_URI_MAX_ATTEMPTS =>
-+                            {
-+                                let delay = image_uri_retry_delay(&uri, attempt);
-+                                log::debug!(
-+                                    "Retrying image asset URI {uri} after response-body transport \
-+                                     failure (attempt {attempt}/{IMAGE_URI_MAX_ATTEMPTS}, \
-+                                     delay={}ms): {error}",
-+                                    delay.as_millis()
-+                                );
-+                                background_executor.timer(delay).await;
-+                                attempt += 1;
-+                                continue;
-+                            }
-+                            Err(error) => return Err(error.into()),
-+                        }
-+
-+                        if !status.is_success() {
-+                            let mut body = String::from_utf8_lossy(&body).into_owned();
-+                            let first_line = body.lines().next().unwrap_or("").trim_end();
-+                            body.truncate(first_line.len());
-+                            return Err(ImageCacheError::BadStatus { uri, status, body });
-+                        }
-+
-+                        if attempt > 1 {
-+                            log::debug!(
-+                                "Recovered image asset URI {uri} after {attempt} transport attempts"
-+                            );
-+                        }
-+                        break body;
-                     }
--                    body
+-                    fetch_remote_image(client, uri, MAX_REMOTE_IMAGE_BYTES).await?
++                    fetch_remote_image(client, uri, MAX_REMOTE_IMAGE_BYTES, |delay| {
++                        background_executor.timer(delay)
++                    })
++                    .await?
                  }
                  Resource::Embedded(path) => {
-                     let data = asset_source.load(&path).ok().flatten();
+                     let data = asset_source.load(path).ok().flatten();
+@@ -108,11 +123,15 @@ impl Asset for ImageAssetLoader {
+     }
+ }
+ 
+-async fn fetch_remote_image(
++async fn fetch_remote_image<F>(
+     client: Arc<dyn HttpClient>,
+     uri: &SharedUri,
+     max_bytes: u64,
+-) -> Result<Vec<u8>, ImageCacheError> {
++    mut sleep: impl FnMut(Duration) -> F,
++) -> Result<Vec<u8>, ImageCacheError>
++where
++    F: Future<Output = ()>,
++{
+     use anyhow::Context as _;
+ 
+     let too_large = || {
+@@ -121,53 +140,91 @@ async fn fetch_remote_image(
+         ))
+     };
+ 
+-    let request = Request::get(uri.as_ref())
+-        .follow_redirects(RedirectPolicy::FollowAll)
+-        .timeout(REMOTE_IMAGE_TIMEOUT)
+-        .body(AsyncBody::default())
+-        .with_context(|| format!("building image request for {uri:?}"))?;
+-    let mut response = client
+-        .send(request)
+-        .await
+-        .with_context(|| format!("loading image asset from {uri:?}"))?;
+-
+-    if !response.status().is_success() {
++    let mut attempt = 1u8;
++    loop {
++        let request = Request::get(uri.as_ref())
++            .follow_redirects(RedirectPolicy::FollowAll)
++            .timeout(REMOTE_IMAGE_TIMEOUT)
++            .body(AsyncBody::default())
++            .with_context(|| format!("building image request for {uri:?}"))?;
++        let mut response = match client.send(request).await {
++            Ok(response) => response,
++            Err(error) if attempt < IMAGE_URI_MAX_ATTEMPTS => {
++                let delay = image_uri_retry_delay(uri, attempt);
++                log::debug!(
++                    "Retrying image asset URI {uri} after request transport failure \
++                     (attempt {attempt}/{IMAGE_URI_MAX_ATTEMPTS}, delay={}ms): {error}",
++                    delay.as_millis()
++                );
++                sleep(delay).await;
++                attempt += 1;
++                continue;
++            }
++            Err(error) => {
++                return Err(error
++                    .context(format!("loading image asset from {uri:?}"))
++                    .into());
++            }
++        };
++
++        let status = response.status();
++        if !status.is_success() {
++            let mut body = Vec::new();
++            response
++                .body_mut()
++                .take(MAX_ERROR_BODY_BYTES)
++                .read_to_end(&mut body)
++                .await?;
++            let mut body = String::from_utf8_lossy(&body).into_owned();
++            let first_line = body.lines().next().unwrap_or("").trim_end();
++            body.truncate(first_line.len());
++            return Err(ImageCacheError::BadStatus {
++                uri: uri.clone(),
++                status,
++                body,
++            });
++        }
++
++        // The header can be missing or wrong, so the capped read below still enforces the limit.
++        let content_length = response
++            .headers()
++            .get(CONTENT_LENGTH)
++            .and_then(|value| value.to_str().ok())
++            .and_then(|value| value.parse::<u64>().ok());
++        if content_length.is_some_and(|length| length > max_bytes) {
++            return Err(too_large());
++        }
++
+         let mut body = Vec::new();
+-        response
++        match response
+             .body_mut()
+-            .take(MAX_ERROR_BODY_BYTES)
++            .take(max_bytes + 1)
+             .read_to_end(&mut body)
+-            .await?;
+-        let mut body = String::from_utf8_lossy(&body).into_owned();
+-        let first_line = body.lines().next().unwrap_or("").trim_end();
+-        body.truncate(first_line.len());
+-        return Err(ImageCacheError::BadStatus {
+-            uri: uri.clone(),
+-            status: response.status(),
+-            body,
+-        });
+-    }
+-
+-    // The header can be missing or wrong, so the capped read below still enforces the limit.
+-    let content_length = response
+-        .headers()
+-        .get(CONTENT_LENGTH)
+-        .and_then(|value| value.to_str().ok())
+-        .and_then(|value| value.parse::<u64>().ok());
+-    if content_length.is_some_and(|length| length > max_bytes) {
+-        return Err(too_large());
+-    }
+-
+-    let mut body = Vec::new();
+-    response
+-        .body_mut()
+-        .take(max_bytes + 1)
+-        .read_to_end(&mut body)
+-        .await?;
+-    if body.len() as u64 > max_bytes {
+-        return Err(too_large());
++            .await
++        {
++            Ok(_) => {}
++            Err(error) if attempt < IMAGE_URI_MAX_ATTEMPTS => {
++                let delay = image_uri_retry_delay(uri, attempt);
++                log::debug!(
++                    "Retrying image asset URI {uri} after response-body transport \
++                     failure (attempt {attempt}/{IMAGE_URI_MAX_ATTEMPTS}, \
++                     delay={}ms): {error}",
++                    delay.as_millis()
++                );
++                sleep(delay).await;
++                attempt += 1;
++                continue;
++            }
++            Err(error) => return Err(error.into()),
++        }
++        if body.len() as u64 > max_bytes {
++            return Err(too_large());
++        }
++        if attempt > 1 {
++            log::debug!("Recovered image asset URI {uri} after {attempt} transport attempts");
++        }
++        return Ok(body);
+     }
+-    Ok(body)
+ }
+ 
+ /// An error that can occur when interacting with the image cache.
+@@ -410,10 +467,20 @@ mod remote {
+         ))
+     }
+ 
++    fn fetch_no_delay(
++        client: Arc<dyn HttpClient>,
++        uri: &SharedUri,
++        max_bytes: u64,
++    ) -> Result<Vec<u8>, ImageCacheError> {
++        block_on(fetch_remote_image(client, uri, max_bytes, |_| {
++            std::future::ready(())
++        }))
++    }
++
+     #[test]
+     fn reading_stops_one_byte_past_the_limit() {
+         let client = client_with_response(200, None, || prefix_then_unreadable(vec![0; 1025]));
+-        assert_too_large(block_on(fetch_remote_image(client, &test_uri(), 1024)));
++        assert_too_large(fetch_no_delay(client, &test_uri(), 1024));
+     }
+ 
+     #[test]
+@@ -422,7 +489,7 @@ mod remote {
+         let client = client_with_response(200, None, move || {
+             AsyncBody::from_reader(futures::io::Cursor::new(vec![0; limit]))
+         });
+-        let body = block_on(fetch_remote_image(client, &test_uri(), limit as u64))
++        let body = fetch_no_delay(client, &test_uri(), limit as u64)
+             .expect("body at the limit should be accepted");
+         assert_eq!(body.len(), limit);
+     }
+@@ -431,7 +498,7 @@ mod remote {
+     fn oversized_content_length_is_rejected_before_reading() {
+         let client =
+             client_with_response(200, Some(1025), || AsyncBody::from_reader(UnreadableBody));
+-        assert_too_large(block_on(fetch_remote_image(client, &test_uri(), 1024)));
++        assert_too_large(fetch_no_delay(client, &test_uri(), 1024));
+     }
+ 
+     #[test]
+@@ -439,7 +506,7 @@ mod remote {
+         let client = client_with_response(404, None, || {
+             AsyncBody::from(b"not found\nmore details".as_slice())
+         });
+-        match block_on(fetch_remote_image(client, &test_uri(), 1024)) {
++        match fetch_no_delay(client, &test_uri(), 1024) {
+             Err(ImageCacheError::BadStatus { uri, status, body }) => {
+                 assert_eq!(uri, test_uri());
+                 assert_eq!(status.as_u16(), 404);
+@@ -451,7 +518,7 @@ mod remote {
+         let client = client_with_response(500, None, || {
+             prefix_then_unreadable(vec![b'a'; MAX_ERROR_BODY_BYTES as usize])
+         });
+-        match block_on(fetch_remote_image(client, &test_uri(), 1024)) {
++        match fetch_no_delay(client, &test_uri(), 1024) {
+             Err(ImageCacheError::BadStatus { status, body, .. }) => {
+                 assert_eq!(status.as_u16(), 500);
+                 assert_eq!(body.len() as u64, MAX_ERROR_BODY_BYTES);
+@@ -474,10 +541,86 @@ mod remote {
+                 }
+             }
+         });
+-        block_on(fetch_remote_image(client, &test_uri(), 1024)).unwrap();
++        fetch_no_delay(client, &test_uri(), 1024).unwrap();
+         assert_eq!(
+             *timeout.lock().unwrap(),
+             Some(RequestTimeout(REMOTE_IMAGE_TIMEOUT))
+         );
+     }
++
++    struct FailingReadBody;
++
++    impl AsyncRead for FailingReadBody {
++        fn poll_read(
++            self: Pin<&mut Self>,
++            _: &mut std::task::Context<'_>,
++            _: &mut [u8],
++        ) -> Poll<io::Result<usize>> {
++            Poll::Ready(Err(io::Error::new(
++                io::ErrorKind::ConnectionReset,
++                "reset",
++            )))
++        }
++    }
++
++    #[test]
++    fn retries_transport_and_body_failures_with_bounded_backoff() {
++        use std::sync::atomic::{AtomicUsize, Ordering};
++
++        let attempts = Arc::new(AtomicUsize::new(0));
++        let client = FakeHttpClient::create({
++            let attempts = attempts.clone();
++            move |_| {
++                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
++                async move {
++                    match attempt {
++                        0 => Err(anyhow!("transient connect error")),
++                        1 => Ok(Response::builder()
++                            .status(200)
++                            .body(AsyncBody::from_reader(FailingReadBody))?),
++                        _ => Ok(Response::builder()
++                            .status(200)
++                            .body(AsyncBody::from(vec![1, 2, 3]))?),
++                    }
++                }
++            }
++        });
++        let mut delays = Vec::new();
++        let body = block_on(fetch_remote_image(client, &test_uri(), 1024, |delay| {
++            delays.push(delay);
++            std::future::ready(())
++        }))
++        .expect("should recover on third attempt");
++        assert_eq!(body, vec![1, 2, 3]);
++        assert_eq!(attempts.load(Ordering::SeqCst), 3);
++        assert_eq!(delays.len(), 2);
++        assert!(delays[0] >= Duration::from_millis(100) && delays[0] < Duration::from_millis(200));
++        assert!(delays[1] >= Duration::from_millis(200) && delays[1] < Duration::from_millis(300));
++    }
++
++    #[test]
++    fn non_success_status_is_not_retried() {
++        use std::sync::atomic::{AtomicUsize, Ordering};
++
++        let attempts = Arc::new(AtomicUsize::new(0));
++        let client = FakeHttpClient::create({
++            let attempts = attempts.clone();
++            move |_| {
++                attempts.fetch_add(1, Ordering::SeqCst);
++                async {
++                    Ok(Response::builder()
++                        .status(404)
++                        .body(AsyncBody::from("missing"))?)
++                }
++            }
++        });
++        let mut delays = Vec::new();
++        let err = block_on(fetch_remote_image(client, &test_uri(), 1024, |delay| {
++            delays.push(delay);
++            std::future::ready(())
++        }));
++        assert!(matches!(err, Err(ImageCacheError::BadStatus { status, .. }) if status.as_u16() == 404));
++        assert_eq!(attempts.load(Ordering::SeqCst), 1);
++        assert!(delays.is_empty());
++    }
+ }
 -- 
 2.56.1.windows.1
 

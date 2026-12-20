@@ -1,0 +1,80 @@
+From 8440287198cb134f6ee4b00716570f88fb3c6c01 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 17:05:43 -0700
+Subject: [PATCH] fix(gpui): export bidi geometry types and make frame_records
+ pub(crate)
+
+---
+ crates/gpui/src/gpui.rs   |  4 ++--
+ crates/gpui/src/window.rs | 27 +--------------------------
+ 2 files changed, 3 insertions(+), 28 deletions(-)
+
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index 377317a7..4cacf58a 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -336,14 +336,14 @@ pub use svg_renderer::{
+ };
+ pub use taffy::{AvailableSpace, LayoutId};
+ pub use text_system::{
+-    Boundary, ColorBitmapSupport, ColorGlyphSupport, ColrSupport, DecorationRun, FallbackFontClass,
++    Boundary, Caret, CaretAffinity, ColorBitmapSupport, ColorGlyphSupport, ColrSupport, DecorationRun, FallbackFontClass,
+     Font, FontFaceInfo, FontFallbacks, FontFamilyId, FontFeatureTag, FontFeatures, FontId,
+     FontMetrics, FontRun, FontStyle, FontWeight, GlyphId, GlyphRasterData, IndentAdjustment,
+     InvalidFontFeatureTag, LineFragment, LineLayout, LineWrapper, LineWrapperHandle, MissingGlyph,
+     MissingGlyphSink, PlacedLine, RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y,
+     ShapedGlyph, ShapedGlyphs, ShapedLine, ShapedLineCursor, ShapedRun, StrikethroughStyle,
+     StrikethroughStyleRefinement, TextAlign, TextRun, TextSystem, TruncateFrom, UnderlineStyle,
+-    UnderlineStyleRefinement, VisualRow, WindowTextSystem, WrapAffinity, WrapBoundary, WrappedLine,
++    UnderlineStyleRefinement, VisualCell, VisualRow, WindowTextSystem, WrapAffinity, WrapBoundary, WrappedLine,
+     WrappedLineLayout, font, font_name_with_fallbacks, font_name_with_fallbacks_shared,
+     underline_y_offset,
+ };
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 99517f33..b26a03bb 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -85,7 +85,7 @@ use uuid::Uuid;
+ pub(crate) mod a11y;
+ mod dispatch;
+ mod focus;
+-mod frame_records;
++pub(crate) mod frame_records;
+ mod image_atlas;
+ mod native_view;
+ mod prompts;
+@@ -2702,31 +2702,6 @@ pub struct DispatchEventResult {
+     pub default_prevented: bool,
+ }
+ 
+-/// Windows alive in this process. A releasable image keeps its CPU pixels
+-/// while another window could still need them, so a second window does not
+-/// rebuild every frame it shares with the first.
+-static OPEN_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+-
+-pub(super) fn open_window_count() -> usize {
+-    OPEN_WINDOWS.load(std::sync::atomic::Ordering::Relaxed)
+-}
+-
+-/// Counts a constructed window in [`OPEN_WINDOWS`] until it is dropped.
+-struct OpenWindowCount;
+-
+-impl OpenWindowCount {
+-    fn new() -> Self {
+-        OPEN_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+-        Self
+-    }
+-}
+-
+-impl Drop for OpenWindowCount {
+-    fn drop(&mut self) {
+-        OPEN_WINDOWS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+-    }
+-}
+-
+ impl Window {
+     pub(crate) fn was_view_rendered(&self, view_id: EntityId) -> bool {
+         self.rendered_frame
+-- 
+2.56.1.windows.1
+

@@ -1,23 +1,30 @@
 # GPUI fork
 
-Echo builds against a reproducible local fork of Zed's GPUI instead of the
-plain pinned Zed revision.
+Echo builds against a reproducible local fork of standalone
+[`zed-industries/gpui`](https://github.com/zed-industries/gpui) (crate `0.3.0`)
+instead of the plain pinned upstream revision. The crate layout follows
+standalone GPUI (`gpui_platform_windows`, `gpui_platform_linux`,
+`gpui_platform_apple`, `gpui_platform_web`, `gpui_renderer_d3d11`,
+`gpui_renderer_metal`, `gpui_renderer_wgpu`).
 
 - Default fork location: sibling directory `../zed-gpui-fork` (override with
   `-ForkPath` for the PowerShell script or the first argument of the shell
   script)
 - Branch: `echo-paint-fork`
-- Base revision: the `rev` that the root `Cargo.toml` pins for `gpui`,
-  `gpui_platform` and `reqwest_client` in `[workspace.dependencies]`; every
-  workspace member inherits those three dependencies from there.
+- Base revision: `b3503fcd910f715554969a4750b737d0d81e1654`, the `rev` that the
+  root `Cargo.toml` pins for `gpui` and `gpui_platform` in
+  `[workspace.dependencies]`; every workspace member inherits both dependencies
+  from there. Standalone `zed-industries/gpui` does not ship `reqwest_client`,
+  so Echo provides its own `EchoGpuiHttpClient`.
 - Patch series and expected source tree: `scripts/gpui-fork-patches.txt` lists
-  the patch files in `patches/` (30 files, 31 commits) in application order and records the
-  `fork-tree` the series must produce. The patch files are the source of
-  record, so the fork is reconstructible from this repository plus the pinned
+  the patch files in `patches/` (22 files, 23 commits) in application order and
+  records the `fork-tree` the series must produce
+  (`eba9888f4e93d2bf944bf4a4b009d7081611e09d`). The patch files are the source
+  of record, so the fork is reconstructible from this repository plus the pinned
   upstream revision. The sections below describe each patch.
-- Wiring: the `[patch."https://github.com/zed-industries/zed"]` section at the bottom
-  of `Cargo.toml` redirects `gpui`, `gpui_platform`, and `reqwest_client` to relative
-  path dependencies inside that sibling checkout. The setup script verifies the
+- Wiring: the `[patch."https://github.com/zed-industries/gpui"]` section at the
+  bottom of `Cargo.toml` redirects `gpui` and `gpui_platform` to relative path
+  dependencies inside that sibling checkout. The setup script verifies the
   patched source tree rather than silently accepting a stale branch. It does not
   require a particular commit hash because `git am` legitimately assigns a new
   committer timestamp when reconstructing the same patch series. Tracked
@@ -49,9 +56,10 @@ file.
 pwsh -NoProfile -File scripts/setup-gpui-fork.ps1
 ```
 
-The script clones Zed (blob-filtered) into `../zed-gpui-fork`, checks out the pinned
-revision, creates `echo-paint-fork`, applies the ordered patch series declared in
-`scripts/gpui-fork-patches.txt` with `git am`, and verifies the resulting tree.
+The script clones `zed-industries/gpui` (blob-filtered) into `../zed-gpui-fork`,
+checks out the pinned revision, creates `echo-paint-fork`, applies the ordered
+patch series declared in `scripts/gpui-fork-patches.txt` with `git am`, and
+verifies the resulting tree.
 Existing forks are accepted only when their checked-out source tree exactly matches
 the expected patch-series tree.
 
@@ -106,7 +114,7 @@ into the struct; other platforms (and the `PlatformWindow` trait default) return
 `None`. Returns `None` whenever statistics are unavailable, DXGI reports them
 transiently disjoint (`DXGI_ERROR_FRAME_STATISTICS_DISJOINT`), or before the first
 vsync-aligned present, never a fabricated value. Plumbing:
-`DirectXRenderer::present_statistics` (`crates/gpui_windows/src/directx_renderer.rs`)
+`DirectXRenderer::present_statistics` (`crates/gpui_renderer_d3d11/src/directx_renderer.rs`)
 -> `PlatformWindow::present_statistics` (default `None`) -> `Window`.
 
 ### Narrow image codec features (`gpui-image-features.patch`)
@@ -147,33 +155,30 @@ Timestamp collection is diagnostic-only. Echo enables it while the performance
 profiler/dashboard is active; disabling diagnostics releases the query objects.
 Device-loss recovery drops queries tied to the old device and recreates the ring.
 
-### Bounded image URI loading (`gpui-image-transport-retry.patch`, `gpui-image-response-bounds.patch`, `gpui-image-decode-bounds.patch`, `gpui-svg-rendered-bounds.patch`, `gpui-reqwest-runtime-bound-body.patch`, `gpui-image-decode-budget.patch`)
+### Bounded image URI loading (`gpui-image-transport-retry.patch`, `gpui-image-decode-bounds.patch`, `gpui-svg-rendered-bounds.patch`)
 
 GPUI's URI image loader retries request and successful-response body transport
 failures up to three total attempts with exponential backoff and URI-jitter. This
 prevents one broken pooled HTTP/2 connection from permanently failing a cluster of
-emote and badge assets. HTTP status failures and image/SVG decode failures remain
-terminal, so missing or corrupt assets do not generate retry traffic.
+emote and badge assets. HTTP status failures, size-limit rejections, and
+image/SVG decode failures remain terminal, so missing or corrupt assets do not
+generate retry traffic.
 
-Echo configures this finite-media client through
-`ReqwestClient::proxy_user_agent_and_read_timeout` with a four-second idle-read
-deadline. The fork adds independent terminal bounds for generic URI images: a
-32 MiB response-body cap enforced through both `Content-Length` and a max+1
-streaming read, plus a 30-second wall-clock deadline for each whole request/body
-attempt. Raster decodes reject an axis above 8192 px, more than 64 MiB of RGBA for
-one frame or one complete URI resource, or more than 1,024 frames. The limits travel
-as an `ImageDecodeLimits` into the shared `decode_gif_image`/`decode_webp_image`
-helpers; `Image::to_image_data` (files, clipboard) passes no limits. Echo's owned
+Standalone upstream `zed-industries/gpui` already enforces the response-body
+bounds (`MAX_REMOTE_IMAGE_BYTES = 32 MiB`, `MAX_ERROR_BODY_BYTES = 1 KiB`,
+`REMOTE_IMAGE_TIMEOUT = 60 s`) in `crates/gpui/src/assets/image_loader.rs`.
+Echo configures its own `EchoGpuiHttpClient` (replacing Zed's
+`reqwest_client`). On top of upstream's transport limits,
+`gpui-image-decode-bounds.patch` (combining the earlier decode-bounds and
+decode-budget patches) extends `ImageDecodeLimits` with `max_dimension`,
+`max_decoded_bytes`, and `max_frames` and applies `ImageDecodeLimits::remote_uri()`
+(8192 px max axis, 64 MiB per frame and cumulative across all frames, 1,024 max
+frames) only for `Resource::Uri` loads; local files, embedded resources, and
+clipboard images keep `ImageDecodeLimits::default()`. Echo's owned
 animated-media decoder remains stricter and is still preferred for chat/provider
 animation. Remote SVG rasterization receives the same 64 MiB rendered-RGBA budget
 before `Pixmap::new`; filesystem and bundled SVG call paths do not receive this
 remote-input policy. No long-lived streaming provider uses this GPUI image client.
-
-Reqwest owns its connection and idle-read timer on a Tokio runtime, while GPUI
-polls the returned `AsyncBody` on its independent background executor. The fork
-therefore re-enters the client-owned Tokio handle for each response-body poll;
-this preserves the idle timeout without letting zed-reqwest lazily construct a
-Tokio timer outside a reactor.
 
 Echo also replaces GPUI's retain-all per-root URI cache with one app-owned,
 shared cache at every Echo native window root. This is an Echo-layer lifecycle
@@ -189,33 +194,12 @@ does not call `App::remove_asset`: this path bypasses `App::loading_assets`.
 The Twitch stream preview keeps a 180-second cache bucket for live freshness;
 old buckets participate in the same bounded residency policy.
 
-### Single-owner Windows window teardown (`gpui-windows-window-teardown.patch`)
-
-GPUI revokes OLE drag/drop registration while the HWND is still valid during
-`WM_DESTROY`, and records that teardown has started before either Windows or GPUI
-initiates destruction. The asynchronous platform-window drop checks the same flag
-and validates the HWND before issuing Win32 calls. Normal main-window closure
-therefore retains GPUI's non-reentrant drop path without logging invalid-window
-errors from duplicate `RevokeDragDrop` and `DestroyWindow` calls.
-
-### Stable Windows cursor ownership (`gpui-windows-cursor-stability.patch`)
-
-The platform broadcasts cursor-style changes to its native windows. Each window
-caches the received style, but only the real topmost pointer HWND or Win32
-capture owner may call `SetCursor` from that asynchronous update. `WM_SETCURSOR`
-and hide-until-typing restoration then reuse the cached window style.
-
-`pwsh -NoProfile -File scripts/check-gpui-cursor-state.ps1` executes the production
-handler bodies against deterministic Win32 boundaries and checks cursor
-persistence, non-owner isolation, hidden-cursor restoration and native resize
-deferral. Native hover behavior still needs a manual check.
-
 ### Asset error source diagnostics (`gpui-asset-source-diagnostics.patch`)
 
 Includes the asset source in load-failure logs so production diagnostics identify
 the failing resource without changing successful asset loading.
 
-### Platform-backed bidi text geometry (`gpui-bidi-text-geometry.patch`)
+### Platform-backed bidi text geometry (`gpui-bidi-text-geometry.patch`, `gpui-export-bidi-geometry.patch`)
 
 ```rust
 impl ShapedLine {
@@ -299,26 +283,10 @@ range-only, caret-only, range-plus-single-endpoint, and both-source
 recovery/degradation, including multi-cell caret recovery and checked-API failure
 closure. It also asserts that bidi wrapping is refused, has the full unwrapped
 width, and retains physical ink order. `visual_range_spans.rs` remains the
-platform-independent fallback diagnostic.
-
-### Atlas retirement and scoped refresh (`gpui-windows-atlas-retirement-stability.patch`, `gpui-atlas-drop-scoped-refresh.patch`)
-
-Cached views replay primitives from the last rendered scene, so a replayed sprite
-must never point at an atlas tile that was just freed or reallocated.
-`Window::drop_image` therefore rebuilds cached scenes after it retires an image's
-atlas tiles. The Windows DirectX atlas lookup also returns a recoverable absence
-when a stale ID survives the retirement boundary or a device-loss reset; the
-renderer logs that frame error and lets the scheduled refresh rebuild it instead
-of panicking. Explicit GPU retirement is kept; the fork does not return to
-retain-all atlas residency.
-
-A refresh disables cached-view reuse for the next frame, and Echo releases evicted
-animation frames every 250 ms (`src/utils/image_drops.rs`), so the refresh is kept
-narrow. `PlatformAtlas::remove` (`AtlasState` and the DirectX, wgpu, Metal and
-headless atlases) returns the removed tile. `App::drop_image` fans out to every
-window, and `Window::drop_image`/`Window::drop_paint_mask` refresh only when the
-window's own rendered scene (polychrome, monochrome, subpixel or painted-text
-primitives) still uses one of the removed tiles.
+platform-independent fallback diagnostic. `gpui-export-bidi-geometry.patch`
+re-exports `Caret`, `CaretAffinity`, and `VisualCell` from the `gpui` crate root,
+makes `window::frame_records` `pub(crate)`, and removes the unused
+`OPEN_WINDOWS` counter superseded by the rebase.
 
 ### GPU device-lost recovery retry (`gpui-windows-device-lost-retry.patch`)
 
@@ -435,17 +403,13 @@ Animated content that changes only its frame does not need a window redraw.
   frame presented whole counts in `gpui_patch_presents` and not in
   `gpui_frames`.
 
-### Minimize, vsync and recovery fixes (`gpui-windows-minimize-vsync-recovery-fixes.patch`)
+### Minimize recovery fix (`gpui-windows-minimize-vsync-recovery-fixes.patch`)
 
-- A second `SIZE_MINIMIZED` before restore (a DPI change or `SetWindowPos` on a
-  minimized window) keeps the parked frame callback instead of replacing it with
-  `None`, which left the restored window unable to draw.
-- The DWM refresh-rate fallback computes durations in u128 nanoseconds instead of
-  dividing by zero, and rejects periods outside 1-200 ms so the default interval
-  is used.
-- Device-loss recovery copies the window handles out before calling
-  `SendMessageW`, instead of holding the window-list read lock that the UI thread
-  takes for writing when it opens or closes a window.
+A second `SIZE_MINIMIZED` before restore (a DPI change or `SetWindowPos` on a
+minimized window) keeps the parked frame callback instead of replacing it with
+`None`, which left the restored window unable to draw. The earlier DWM
+refresh-rate and device-loss recovery-lock fixes are no longer carried in this
+patch after the rebase to standalone `zed-industries/gpui`.
 
 ### Inline decoration runs (`gpui-shaped-line-inline-decorations.patch`)
 
@@ -498,16 +462,11 @@ end (the start of a reversed selection, otherwise its end) instead of the bounds
 the whole selection, whose origin is its left edge, so the candidate window opens
 on the correct side.
 
-### Exact-width text measure cache (`gpui-text-wrap-measure-cache.patch`)
+### Synchronous window open (`gpui-open-window-sync.patch`)
 
-`TextLayout`'s measure closure (`crates/gpui/src/elements/text.rs`) reuses its
-cached size only for the same wrap width, like the existing guard for truncated
-layouts. Otherwise a `MinContent` or `MaxContent` probe after a constrained measure
-got the wrapped size (one word per line for a wrap width of 0), so the intrinsic
-size of a `white-space: normal` text element depended on measure order. With the
-patch an affected probe reshapes, which is a line-layout-cache lookup when the text was already
-shaped this frame or the previous one. Chat messages are shaped by the canvas
-renderer and do not use this element.
+Changes `App::open_window_sync` from `pub(crate)` to `pub` so Echo's single
+`open_native_window` boundary preserves non-`'static` builders and synchronous
+handle returns.
 
 ### Window activation with a handed-over token (`gpui-linux-activation-token.patch`)
 
@@ -519,19 +478,6 @@ refuses for a background window and answers with a taskbar attention hint.
 the forwarded token to `xdg_activation_v1.activate` on Wayland, so the compositor
 raises the window for the user's launch. X11, Windows, macOS, and compositors
 without `xdg_activation_v1` fall back to `activate`.
-
-### Accessibility nodes of reused cached views (`gpui-a11y-reuse-cached-view-nodes.patch`)
-
-`Window::reuse_prepaint` replays hitboxes, tooltips, element states, line layouts
-and the dispatch subtree of a reused cached view, and `A11y::begin_frame` clears
-the accessibility tree every frame. Without this patch, a reused cached view's
-whole subtree (for Echo: the chat list, its row nodes and the live region) dropped
-out of the tree sent to screen readers on any frame where another view
-re-rendered. The patch keeps the finished nodes of each frame, and
-`PrepaintStateIndex` records a node range that `reuse_prepaint` replays under the
-current parent, together with node bounds, focus registrations and (moved) action
-listeners. Nothing changes while accessibility is inactive. Upstream Zed has the
-same bug, so this patch is a candidate to upstream.
 
 ### Frames on demand on Windows (`gpui-windows-frame-demand.patch`)
 
@@ -549,7 +495,7 @@ Design:
   and, at the end of every effect flush, for each window that still has
   demand (the patch adds running scene animations to that flush condition).
   The Windows backend now implements both: they set a per-window
-  `FrameDemand` (`crates/gpui_windows/src/vsync.rs`), and the vsync thread
+  `FrameDemand` (`crates/gpui_platform_windows/src/vsync_worker.rs`), and the vsync thread
   invalidates a window only when it has demand that is due, consuming it.
 - A frame that GPUI's frame-rate throttle defers (inactive-window cap, low
   power, thermal, a scene animation's interval) is handed to the platform with
@@ -669,18 +615,41 @@ untested are NVIDIA windowed G-SYNC with `GPUI_DISABLE_DIRECT_COMPOSITION`,
 Windows 11 dynamic refresh rate, and fullscreen VRR on Linux. Not measured
 separately.
 
-### Ring as the only TLS provider (`gpui-http-client-tls-ring-only.patch`)
+### Dropped patches (rebased onto standalone `zed-industries/gpui` `b3503fcd`)
 
-`http_client_tls` took rustls with its default features and installed the
-AWS-LC provider when none was installed, which linked AWS-LC next to ring (used
-by zed-reqwest and by Echo). The workspace `rustls` dependency is now
-`default-features = false`, `http_client_tls` enables `ring`, `std`, `tls12`
-and `logging`, and it installs ring under the same rule (only when no provider
-is installed). What is lost is post-quantum key exchange (X25519MLKEM768,
-AWS-LC only), and only where this function's install took effect; Echo
-installs ring at start-up, before any client is built, so its handshakes are
-unchanged. `aws-lc-rs`, `aws-lc-sys`, `cmake` and `fs_extra` left Echo's
-lockfile.
+Nine patches from the Zed-monorepo series were dropped and one was folded:
+
+- `gpui-image-response-bounds.patch` — upstream now enforces
+  `MAX_REMOTE_IMAGE_BYTES` (32 MiB), `MAX_ERROR_BODY_BYTES` (1 KiB), and
+  `REMOTE_IMAGE_TIMEOUT` (60 s) in `crates/gpui/src/assets/image_loader.rs`.
+- `gpui-image-decode-budget.patch` — folded into
+  `gpui-image-decode-bounds.patch` as a single commit covering axis, frame-count,
+  per-frame byte, and cumulative resource byte limits.
+- `gpui-reqwest-runtime-bound-body.patch` — standalone `zed-industries/gpui`
+  does not ship `reqwest_client`; Echo uses `EchoGpuiHttpClient`.
+- `gpui-http-client-tls-ring-only.patch` — same reason (`http_client_tls` and
+  `reqwest_client` are not part of standalone `zed-industries/gpui`).
+- `gpui-windows-window-teardown.patch` — upstream
+  `crates/gpui_platform_windows/src/window/events.rs` now sets `destroyed` and
+  calls `RevokeDragDrop(self.hwnd)` on teardown.
+- `gpui-windows-cursor-stability.patch` — upstream replaced per-window cursor
+  caching with centralized `WindowsPlatform::refresh_cursor`
+  (`crates/gpui_platform_windows/src/platform.rs`) and
+  `WindowsWindowInner::apply_cursor`
+  (`crates/gpui_platform_windows/src/window.rs`, called from
+  `handle_set_cursor` and `restore_cursor_after_hide` in `window/events.rs`).
+  `scripts/check-gpui-cursor-state.ps1` now prints a notice and exits 0.
+- `gpui-windows-atlas-retirement-stability.patch` and
+  `gpui-atlas-drop-scoped-refresh.patch` — upstream's
+  `ImageAtlasCache::request_drop` (`crates/gpui/src/window/image_atlas.rs`)
+  defers atlas tile removal until images are no longer referenced by painted or
+  cached frames.
+- `gpui-text-wrap-measure-cache.patch` — upstream
+  `crates/gpui/src/elements/text.rs` now checks
+  `wrap_width == text_layout.wrap_width` before reusing a cached measure.
+- `gpui-a11y-reuse-cached-view-nodes.patch` — upstream
+  `crates/gpui/src/window/replay.rs` skips cached-view prepaint replay while
+  `window.is_a11y_active()`.
 
 ### Upstream features Echo relies on
 
@@ -691,10 +660,16 @@ cadence, a ~33.3 ms interval with `ECHO_INACTIVE_THROTTLE=1`, and `None` with
 rate, so the bounded default is intentional. Echo also uses the window visibility
 observer (`observe_window_visibility`) and the `on_system_sleep` hook.
 
+Note (Linux follow-up): upstream Wayland now implements
+`Window::request_attention` (`crates/gpui_platform_linux/src/linux/wayland/window.rs`).
+Echo still uses `kwin::demand_main_window_attention` because
+`flash_taskbar_for_attention` runs from Tokio IRC tasks without a `Window`
+handle; migrating it is left for a Linux follow-up.
+
 ## Updating the pinned GPUI rev
 
-1. Update the three `rev = ...` pins in the root `Cargo.toml`'s
-   `[workspace.dependencies]` (`gpui`, `gpui_platform`, `reqwest_client`).
+1. Update the two `rev = ...` pins in the root `Cargo.toml`'s
+   `[workspace.dependencies]` (`gpui`, `gpui_platform`).
 2. In the fork, fetch the new revision and rebase the series onto it:
    `git fetch origin <new-rev>` and
    `git rebase --onto <new-rev> <old-rev> echo-paint-fork`. Resolve conflicts
@@ -702,7 +677,7 @@ observer (`observe_window_visibility`) and the `on_system_sleep` hook.
    the upstream `paint_glyph` when it drifts). Build and test the fork's affected
    crates, including `cargo test -p gpui --lib`: `animated_image_patch_tests`
    fail if animation patching silently stops resolving its slots. Debug builds
-   compile the HLSL at runtime, so also run `cargo check --release -p gpui_windows`,
+   compile the HLSL at runtime, so also run `cargo check --release -p gpui_renderer_d3d11`,
    whose build script compiles the shaders with fxc.
 3. Regenerate each patch file from its rebased commit with
    `git format-patch -1 <commit> --stdout > <echo>/patches/<name>.patch`

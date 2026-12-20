@@ -1758,8 +1758,15 @@ impl FrameLayer {
             let expected = (width as usize)
                 .checked_mul(height as usize)?
                 .checked_mul(4)?;
-            return (data.len() == expected)
-                .then(|| RenderImage::new_releasable(width, height, delay, data, pixel_source));
+            return (data.len() == expected).then(|| {
+                RenderImage::new_releasable(
+                    width,
+                    height,
+                    std::time::Duration::ZERO,
+                    data,
+                    pixel_source,
+                )
+            });
         }
         // Note: data is already in BGRA format from decode
         let rgba = RgbaImage::from_raw(width, height, data)?;

@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
 Reconstruct, or validate, the sibling GPUI fork that Cargo.toml's
-[patch."https://github.com/zed-industries/zed"] section points at.
+[patch."https://github.com/zed-industries/gpui"] section points at.
 
 .DESCRIPTION
-The fork is Zed at the revision Cargo.toml pins, plus the patches listed in
+The fork is zed-industries/gpui at the revision Cargo.toml pins, plus the patches listed in
 scripts/gpui-fork-patches.txt applied in order with `git am`, checked against
 that manifest's fork-tree. An existing echo-paint-fork branch is accepted only
 when its source tree matches. See docs/GPUI_FORK.md for why the fork exists.
@@ -23,8 +23,8 @@ $ErrorActionPreference = "Stop"
 # scripts/release/verify-release.ps1 reads these two literals. They duplicate
 # Cargo.toml's rev and the manifest's fork-tree, and the checks below fail when
 # either copy drifts.
-$PinnedRev = "7279c76ef71d45504d7cfea00ee054f852ca0fbf"
-$ExpectedForkTree = "383751ee775de7ed1f0e25578d0b51aac3b2f742"
+$PinnedRev = "b3503fcd910f715554969a4750b737d0d81e1654"
+$ExpectedForkTree = "eba9888f4e93d2bf944bf4a4b009d7081611e09d"
 $Branch = "echo-paint-fork"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $PatchManifest = Join-Path $RepoRoot "scripts/gpui-fork-patches.txt"
@@ -51,7 +51,7 @@ $CargoRevs = @(
         ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 )
 if ($CargoRevs.Count -eq 0) { Fail "could not read the GPUI revision from Cargo.toml" }
-if ($CargoRevs.Count -gt 1) { Fail "Cargo.toml pins more than one Zed revision: $($CargoRevs -join ' ')" }
+if ($CargoRevs.Count -gt 1) { Fail "Cargo.toml pins more than one GPUI revision: $($CargoRevs -join ' ')" }
 if ($CargoRevs[0] -ne $PinnedRev) {
     Fail "Cargo.toml pins $($CargoRevs[0]) but this script's `$PinnedRev is $PinnedRev. Update both together."
 }
@@ -78,8 +78,8 @@ if (-not $ForkPath) {
 $ForkPath = [System.IO.Path]::GetFullPath($ForkPath)
 
 if (-not (Test-Path (Join-Path $ForkPath ".git"))) {
-    Write-Host "Cloning Zed into $ForkPath (blob-filtered)..."
-    git clone --filter=blob:none https://github.com/zed-industries/zed $ForkPath
+    Write-Host "Cloning GPUI into $ForkPath (blob-filtered)..."
+    git clone --filter=blob:none https://github.com/zed-industries/gpui $ForkPath
     if ($LASTEXITCODE -ne 0) { Fail "git clone failed" }
 }
 

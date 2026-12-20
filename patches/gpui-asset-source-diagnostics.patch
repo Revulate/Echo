@@ -1,25 +1,19 @@
-From afececfc759df20849dc42f4f4595804c102caa4 Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Wed, 10 Jun 2026 22:12:50 -0700
+From 236050731acb060a01d023f43c1978138ff45338 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:35:56 -0700
 Subject: [PATCH] gpui: include source in asset load failure log for Echo
  diagnostics
 
-"Failed to load asset: IO error: ..." without the URI/path made field
-failures (embed thumbnails, tooltip previews) undiagnosable. Log the
-Debug form of the asset source alongside the error. AssetLogger now
-requires Source: Debug, satisfied by all in-tree sources (Resource and
-friends derive Debug).
-
-Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
+Log the Debug form of the asset source alongside the error in AssetLogger::load. AssetLogger now requires T::Source: Debug, satisfied by all in-tree sources (Resource and Arc<Image>).
 ---
  crates/gpui/src/asset_cache.rs | 7 ++++++-
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui/src/asset_cache.rs b/crates/gpui/src/asset_cache.rs
-index 4c7bee1207..9887fdce3b 100644
+index 8973e47f..2bd5af7b 100644
 --- a/crates/gpui/src/asset_cache.rs
 +++ b/crates/gpui/src/asset_cache.rs
-@@ -119,6 +119,7 @@ pub enum AssetLogger<T> {
+@@ -127,6 +127,7 @@ pub enum AssetLogger<T> {
  impl<T, R, E> Asset for AssetLogger<T>
  where
      T: Asset<Output = Result<R, E>>,
@@ -27,7 +21,7 @@ index 4c7bee1207..9887fdce3b 100644
      R: Clone + Send,
      E: Clone + Send + Debug,
  {
-@@ -130,8 +131,12 @@ where
+@@ -138,8 +139,12 @@ where
          source: Self::Source,
          cx: &mut App,
      ) -> impl Future<Output = Self::Output> + Send + 'static {

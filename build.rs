@@ -8,23 +8,42 @@ fn quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(&value[..value.find('"')?])
 }
 
-fn package_version(manifest: &Path) -> String {
+fn section_version(manifest: &Path, section: &str) -> Option<String> {
     let contents = std::fs::read_to_string(manifest)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", manifest.display()));
-    let mut in_package = false;
+    let mut in_section = false;
     for line in contents.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
-            in_package = trimmed == "[package]";
+            in_section = trimmed == section;
             continue;
         }
-        if in_package && trimmed.starts_with("version") {
-            return quoted_value(trimmed, "version")
-                .unwrap_or_else(|| panic!("invalid package version in {}", manifest.display()))
-                .to_owned();
+        if in_section && trimmed.starts_with("version") {
+            if trimmed.starts_with("version.workspace") {
+                return None;
+            }
+            return Some(
+                quoted_value(trimmed, "version")
+                    .unwrap_or_else(|| panic!("invalid package version in {}", manifest.display()))
+                    .to_owned(),
+            );
         }
     }
-    panic!("missing [package] version in {}", manifest.display());
+    None
+}
+
+fn package_version(manifest: &Path, workspace_manifest: &Path) -> String {
+    if let Some(version) = section_version(manifest, "[package]") {
+        return version;
+    }
+    println!("cargo:rerun-if-changed={}", workspace_manifest.display());
+    section_version(workspace_manifest, "[workspace.package]").unwrap_or_else(|| {
+        panic!(
+            "missing [package] version in {} and [workspace.package] version in {}",
+            manifest.display(),
+            workspace_manifest.display()
+        )
+    })
 }
 
 fn gpui_revision(manifest: &Path) -> String {
@@ -142,6 +161,7 @@ fn main() {
     );
     let manifest = manifest_dir.join("Cargo.toml");
     let gpui_manifest = manifest_dir.join("../zed-gpui-fork/crates/gpui/Cargo.toml");
+    let gpui_workspace_manifest = manifest_dir.join("../zed-gpui-fork/Cargo.toml");
     println!("cargo:rerun-if-changed={}", manifest.display());
     println!("cargo:rerun-if-changed={}", gpui_manifest.display());
     println!(
@@ -150,7 +170,7 @@ fn main() {
     );
     println!(
         "cargo:rustc-env=ECHO_GPUI_VERSION={}",
-        package_version(&gpui_manifest)
+        package_version(&gpui_manifest, &gpui_workspace_manifest)
     );
     println!(
         "cargo:rustc-env=ECHO_BUILD_TARGET={}",

@@ -1,61 +1,28 @@
-From 3ba239bb2042deb52e90bfe969a14d344c79e0ca Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Mon, 5 Oct 2026 05:33:55 -0700
+From a7312977e62f98bd3eb89bd355eefd55e995fad5 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:59:39 -0700
 Subject: [PATCH] perf(gpui): patch animated image frames into the presented
  scene
 
-Animated content that changes only its frame no longer needs a window
-redraw. `Window::paint_animated_image` paints an image as a keyed slot;
-cached views carry their slots when replayed, and each slot is resolved
-to its sprite once the scene is sorted. `Window::patch_animated_image`
-then swaps that sprite's atlas tile in the presented scene and in the
-paint operation cached views replay, records the sprite's bounds as
-damage and requests a present-only frame. It refuses (returns false)
-when the key was not painted, was painted twice, or a draw is running.
-
-A patch-only frame is presented without redrawing its views. By default
-it is presented whole; `Window::set_patch_present_damage(true)` makes the
-Direct3D 11 renderer pass the patched regions to
-`IDXGISwapChain1::Present1` as dirty rectangles instead. Every frame
-still redraws the whole back buffer, so the rectangles only let the
-compositor update less, and Echo measured them as dearer than a full
-`Present` (about 1.5 ms per present call against 0.55 ms in a
-three-split replay). The first present after resize, device recovery or
-a failed draw or present is full.
-
-`Window::frame_stage_statistics` reports cumulative CPU time per frame
-stage (layout, prepaint, paint, scene ordering, renderer upload, encode
-and the swap-chain present call), views rendered and reused, presents,
-patch-only presents, partial presents, patches and patch refusals by
-reason.
-
-Rebased onto Zed 7279c76ef7, where scenes no longer write draw orders
-back into their paint operations and primitives inside a layer get
-theirs only when the outermost layer closes, so slots can no longer be
-found by searching the sorted sprites for the painted order. Slots now
-live in the scene, the way upstream tracks sprite animations: the slot
-index rides in the sprite's unused `pad`, `Scene::finish` maps each slot
-to its sorted index after sorting, and `Scene::replay` re-keys the slots
-of reused views. A present stays full while the scene runs scene
-animations, which move sprites outside the patched regions. Tests paint
-slots in nested layers and in a replayed cached view.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- crates/gpui/src/gpui.rs                     |  69 ++
- crates/gpui/src/platform.rs                 |  19 +-
- crates/gpui/src/scene.rs                    |  96 +++
- crates/gpui/src/view.rs                     |   3 +
- crates/gpui/src/window.rs                   | 692 ++++++++++++++++++--
- crates/gpui_windows/src/directx_renderer.rs | 126 +++-
- crates/gpui_windows/src/window.rs           |   8 +
- 7 files changed, 952 insertions(+), 61 deletions(-)
+ crates/gpui/src/gpui.rs                       |  69 ++
+ crates/gpui/src/platform.rs                   |  18 +-
+ crates/gpui/src/scene.rs                      | 132 +++
+ crates/gpui/src/view.rs                       |   1 +
+ crates/gpui/src/window.rs                     | 862 ++++++++++++++++--
+ crates/gpui/src/window/frame_records.rs       |  48 +-
+ crates/gpui/src/window/image_atlas.rs         |   2 +-
+ crates/gpui/src/window/replay.rs              |   5 +-
+ crates/gpui_platform_windows/src/graphics.rs  |  22 +-
+ crates/gpui_platform_windows/src/window.rs    |   8 +
+ .../src/directx_renderer.rs                   | 130 ++-
+ 11 files changed, 1228 insertions(+), 69 deletions(-)
 
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
-index bc3da7930b..1141d8c13e 100644
+index 211f6800..377317a7 100644
 --- a/crates/gpui/src/gpui.rs
 +++ b/crates/gpui/src/gpui.rs
-@@ -384,3 +384,72 @@ pub struct GpuFrameStatistics {
+@@ -590,3 +590,72 @@ pub struct GpuFrameStatistics {
      /// Running count of successfully resolved, non-disjoint timestamp samples.
      pub sample_count: u64,
  }
@@ -129,23 +96,22 @@ index bc3da7930b..1141d8c13e 100644
 +    pub upload_bytes: u64,
 +}
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index f39d287c58..7e5330e59a 100644
+index c81e08cd..decf2128 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -42,8 +42,9 @@ use crate::{
-     FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuFrameStatistics, GpuSpecs, Hsla,
-     ImageSource, Keymap, LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput,
-     Point, PresentStatistics, Priority, RenderGlyphParams, RenderImage, RenderImageParams,
--    RenderSvgParams, Scene, ShapedGlyph, ShapedRun, SharedString, Size, SvgRenderer,
--    SystemWindowTab, Task, Window, WindowControlArea, hash, point, px, size,
-+    RenderSvgParams, RendererCpuStatistics, ScaledPixels, Scene, ShapedGlyph, ShapedRun,
-+    SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window, WindowControlArea, hash, point,
-+    px, size,
+@@ -62,8 +62,8 @@ use crate::{
+     Edges, ExternalDragPayload, Font, FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId,
+     GpuFrameStatistics, GpuSpecs, Hsla, Image, Keymap, LineLayout, MissingGlyphSink, Pixels,
+     PlatformGestures, PlatformInput, Point, PresentStatistics, Priority, RenderGlyphParams,
+-    RenderImageParams, RenderSvgParams, Scene, ShapedGlyph, ShapedRun, SharedString, Size, Task,
+-    TileId, Window, point, px, size,
++    RenderImageParams, RenderSvgParams, RendererCpuStatistics, ScaledPixels, Scene, ShapedGlyph,
++    ShapedRun, SharedString, Size, Task, TileId, Window, point, px, size,
  };
- #[cfg(any(target_os = "linux", target_os = "freebsd"))]
- use anyhow::bail;
-@@ -1467,6 +1468,20 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
-         None
+ #[cfg(test)]
+ use anyhow::Context as _;
+@@ -1514,6 +1514,20 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         false
      }
  
 +    /// Regions of the window that changed since the previous present, for the
@@ -162,59 +128,96 @@ index f39d287c58..7e5330e59a 100644
 +        None
 +    }
 +
-     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
- 
-     // Mobile platform methods.
+     fn show_window_menu(&self, _position: Point<Pixels>) {}
+     fn window_controls(&self) -> WindowControls {
+         WindowControls::default()
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index b2104e5402..36cd97c624 100644
+index 57e0f3f1..1757541e 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
-@@ -61,11 +61,18 @@ pub struct Scene {
-     pub polychrome_sprites: Vec<PolychromeSprite>,
+@@ -98,6 +98,13 @@ pub struct Scene {
      pub surfaces: Vec<PaintSurface>,
+     pub native_views: Vec<PaintNativeView>,
      animations: Vec<SpriteAnimation>,
 +    /// Images that `Window::patch_animated_image` can show another frame of,
 +    /// in paint order. Local Echo extension (`echo-paint-fork`).
 +    animated_image_slots: Vec<AnimatedImageSlot>,
-+    /// Primitives copied from a previous scene by [`Scene::replay`] since the
-+    /// last [`Scene::clear`]. Echo frame-stage diagnostics.
++    /// Primitives copied from a previous frame record by
++    /// [`Scene::replay_operations`] since the last [`Scene::clear`]. Echo
++    /// frame-stage diagnostics.
 +    pub(crate) replayed_primitives: usize,
+     /// Reusable scratch buffer for index-keyed sorting in [`Self::finish`].
+     sort_keys: Vec<(u64, u32)>,
  }
- 
+@@ -105,6 +112,7 @@ pub struct Scene {
  #[expect(missing_docs)]
  impl Scene {
      pub fn clear(&mut self) {
 +        self.replayed_primitives = 0;
-         self.paint_operations.clear();
+         self.layer_primitives.clear();
+         self.native_view_paint_order.clear();
          self.primitive_bounds.clear();
-         self.layer_stack.clear();
-@@ -79,6 +86,7 @@ impl Scene {
-         self.polychrome_sprites.clear();
+@@ -121,6 +129,7 @@ impl Scene {
          self.surfaces.clear();
+         self.native_views.clear();
          self.animations.clear();
 +        self.animated_image_slots.clear();
      }
  
-     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
-@@ -123,6 +131,38 @@ impl Scene {
+     /// How long the window may wait between presents of this scene while only
+@@ -333,13 +342,21 @@ impl Scene {
+         while let [operation, rest @ ..] = operations {
+             match operation {
+                 PaintOperation::Primitive(primitive) => {
++                    self.replayed_primitives += 1;
+                     self.try_insert_primitive(Cow::Borrowed(primitive));
+                     operations = rest;
+                 }
+                 PaintOperation::AnimatedSprite(sprite, animation) => {
++                    self.replayed_primitives += 1;
+                     self.insert_animated_sprite(*sprite, *animation);
+                     operations = rest;
+                 }
++                PaintOperation::AnimatedImage(boxed) => {
++                    self.replayed_primitives += 1;
++                    let (primitive, slot) = boxed.as_ref();
++                    self.insert_animated_image(primitive.clone(), *slot);
++                    operations = rest;
++                }
+                 PaintOperation::FlatLayer(header) => {
+                     let body_len = header.len as usize;
+                     if self.layer_stack.is_empty() {
+@@ -390,6 +407,45 @@ impl Scene {
          }
      }
  
-+    /// Inserts `sprite` as an animated image slot (local Echo extension).
-+    /// Returns whether it was kept, rather than clipped away.
++    /// Inserts a polychrome sprite or painted text as an animated image slot
++    /// (local Echo extension). Returns whether it was kept, rather than
++    /// clipped away.
 +    ///
-+    /// The slot's index is stored in the sprite's `pad`, which renderers ignore,
-+    /// so [`Self::finish`] can find the sprite after sorting and
-+    /// [`Self::replay`] can carry the slot into the next scene.
++    /// The slot's index is stored in the sprite's `pad` or the text's `slot`,
++    /// which renderers ignore, so [`Self::finish`] can find the primitive after
++    /// sorting.
 +    pub(crate) fn insert_animated_image(
 +        &mut self,
-+        mut sprite: PolychromeSprite,
++        primitive: impl Into<Primitive>,
 +        mut slot: AnimatedImageSlot,
 +    ) -> bool {
-+        sprite.pad = animated_image_slot_id(self.animated_image_slots.len());
-+        slot.op_index = self.paint_operations.len();
++        let id = animated_image_slot_id(self.animated_image_slots.len());
++        let mut primitive = primitive.into();
++        slot.kind = match &mut primitive {
++            Primitive::PolychromeSprite(sprite) => {
++                sprite.pad = id;
++                AnimatedSlotKind::Sprite
++            }
++            Primitive::PaintedText(text) => {
++                text.slot = id;
++                AnimatedSlotKind::PaintedText
++            }
++            _ => return self.try_insert_primitive(Cow::Owned(primitive)),
++        };
 +        slot.primitive_index = None;
-+        if self.try_insert_primitive(sprite.into()) {
++        if self.try_insert_primitive(Cow::Owned(primitive)) {
 +            self.animated_image_slots.push(slot);
 +            true
 +        } else {
@@ -227,35 +230,10 @@ index b2104e5402..36cd97c624 100644
 +        &self.animated_image_slots
 +    }
 +
-+    fn animated_image_slot(&self, id: u32) -> Option<AnimatedImageSlot> {
-+        let index = id.checked_sub(1)?;
-+        self.animated_image_slots.get(index as usize).copied()
-+    }
-+
-     pub fn len(&self) -> usize {
-         self.paint_operations.len()
-     }
-@@ -228,12 +268,19 @@ impl Scene {
-         for operation in &prev_scene.paint_operations[range] {
-             match operation {
-                 PaintOperation::Primitive(primitive) => {
-+                    self.replayed_primitives += 1;
-                     // Animation ids index the scene they were inserted into.
-                     if let Primitive::MonochromeSprite(sprite) = primitive
-                         && let Some(animation) =
-                             prev_scene.animations.get(sprite.animation.0 as usize)
-                     {
-                         self.insert_animated_sprite(*sprite, *animation);
-+                    } else if let Primitive::PolychromeSprite(sprite) = primitive
-+                        && let Some(slot) = prev_scene.animated_image_slot(sprite.pad)
-+                    {
-+                        // Slot ids, like animation ids, index the scene they were
-+                        // inserted into.
-+                        self.insert_animated_image(*sprite, slot);
-                     } else {
-                         self.insert_primitive(primitive.clone());
-                     }
-@@ -270,6 +317,17 @@ impl Scene {
+     pub fn finish(&mut self) {
+         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
+         let keys = &mut self.sort_keys;
+@@ -420,6 +476,26 @@ impl Scene {
                  }
              }
          }
@@ -269,28 +247,59 @@ index b2104e5402..36cd97c624 100644
 +                    slot.primitive_index = Some(index);
 +                }
 +            }
++            for (index, text) in self.painted_texts.iter().enumerate() {
++                if let Some(slot) = text
++                    .slot
++                    .checked_sub(1)
++                    .and_then(|slot| self.animated_image_slots.get_mut(slot as usize))
++                {
++                    slot.primitive_index = Some(index);
++                }
++            }
 +        }
      }
  
-     #[cfg_attr(
-@@ -341,6 +399,44 @@ fn sort_in_place<T: Copy>(
-     }
+     /// Drops every occurrence of a native view but the one painted first,
+@@ -588,12 +664,68 @@ pub(crate) struct FlatLayerHeader {
+ pub(crate) enum PaintOperation<C = ()> {
+     Primitive(Primitive),
+     AnimatedSprite(MonochromeSprite, SpriteAnimation),
++    AnimatedImage(Box<(Primitive, AnimatedImageSlot)>),
+     StartLayer,
+     FlatLayer(FlatLayerHeader),
+     EndLayer,
+     Child(C),
  }
  
-+/// An image painted with `Window::paint_animated_image`, which
-+/// `Window::patch_animated_image` can show another frame of without redrawing
-+/// the window. Local Echo extension (`echo-paint-fork`).
++/// An image or painted text painted with `Window::paint_animated_image` or
++/// `Window::paint_painted_text`, which `Window::patch_animated_image` can show
++/// another frame of without redrawing the window. Local Echo extension
++/// (`echo-paint-fork`).
 +#[derive(Clone, Copy, Debug)]
 +pub(crate) struct AnimatedImageSlot {
 +    pub(crate) key: u64,
-+    /// Index of the slot's primitive in the scene's paint operations, which
-+    /// cached views replay.
++    /// Owning cached frame record, when recorded inside a cached view or
++    /// deferred draw rather than directly at the window root.
++    pub(crate) record: Option<crate::window::frame_records::FrameRecordId>,
++    /// Index of the slot's operation inside `record`'s `paint_operations`.
 +    pub(crate) op_index: usize,
 +    pub(crate) visible_bounds: Bounds<Pixels>,
 +    pub(crate) image_bounds: Bounds<Pixels>,
++    pub(crate) kind: AnimatedSlotKind,
 +    /// Index of the slot's primitive in the sorted primitive array, once
 +    /// [`Scene::finish`] has run.
 +    pub(crate) primitive_index: Option<usize>,
++}
++
++/// The primitive an [`AnimatedImageSlot`] patches.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum AnimatedSlotKind {
++    /// A polychrome sprite showing the image frame, in
++    /// [`Scene::polychrome_sprites`].
++    Sprite,
++    /// A [`PaintedText`] whose fill texture is the image frame, in
++    /// [`Scene::painted_texts`].
++    PaintedText,
 +}
 +
 +impl AnimatedImageSlot {
@@ -301,28 +310,30 @@ index b2104e5402..36cd97c624 100644
 +    ) -> Self {
 +        Self {
 +            key,
++            record: None,
 +            op_index: 0,
 +            visible_bounds,
 +            image_bounds,
++            kind: AnimatedSlotKind::Sprite,
 +            primitive_index: None,
 +        }
 +    }
 +}
 +
 +/// The value stored in a primitive's slot field for slot `index`; 0 means no
-+/// slot, so primitives built with a zeroed `pad` have none.
++/// slot, so primitives built with a zeroed `pad` / `slot` have none.
 +fn animated_image_slot_id(index: usize) -> u32 {
 +    u32::try_from(index + 1).unwrap_or(0)
 +}
 +
- /// The depth step between consecutive quads in a frame with `quad_count` quads.
- pub fn quad_depth_scale(quad_count: usize) -> f32 {
-     let denominator = (quad_count.min((1 << 24) - 1) + 1).next_power_of_two();
+ /// Tracks an open `StartLayer` while recording paint operations so non-nested
+ /// layers collapse to [`PaintOperation::FlatLayer`] in O(1) on `pop_layer`
+ /// without re-scanning recorded primitives.
 diff --git a/crates/gpui/src/view.rs b/crates/gpui/src/view.rs
-index 733373aac1..08df735f6c 100644
+index 26f53cc7..1c13eac6 100644
 --- a/crates/gpui/src/view.rs
 +++ b/crates/gpui/src/view.rs
-@@ -493,6 +493,7 @@ fn request_layout_view(
+@@ -466,6 +466,7 @@ fn request_layout_view(
                  (layout_id, None)
              }
              _ => {
@@ -330,52 +341,40 @@ index 733373aac1..08df735f6c 100644
                  let mut element = render(window, cx);
                  let layout_id = element.request_layout(window, cx);
                  (layout_id, Some(element))
-@@ -549,6 +550,7 @@ fn prepaint_view(
-                     && !window.dirty_views.contains(&entity_id)
-                     && !window.refreshing
-                 {
-+                    window.frame_stage_statistics.views_reused += 1;
-                     let prepaint_start = window.prepaint_index();
-                     window.reuse_prepaint(element_state.prepaint_range.clone());
-                     cx.entities
-@@ -559,6 +561,7 @@ fn prepaint_view(
-                     return (None, element_state);
-                 }
- 
-+                window.frame_stage_statistics.views_rendered += 1;
-                 let refreshing = mem::replace(&mut window.refreshing, true);
-                 let prepaint_start = window.prepaint_index();
-                 let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index ca913340ca..91f49b3e0c 100644
+index 0fe5b694..99517f33 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -11,8 +11,8 @@ use crate::{
-     AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
-     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
-     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
--    EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId,
--    GpuFrameStatistics, GpuSpecs, Hsla, InputHandler, InputPreference, IsZero, KeyBinding,
-+    EntityId, EventEmitter, FileDropEvent, FontId, FrameStageStatistics, Global, GlobalElementId,
-+    GlyphId, GpuFrameStatistics, GpuSpecs, Hsla, InputHandler, InputPreference, IsZero, KeyBinding,
-     KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
+@@ -13,8 +13,8 @@ use crate::{
+     AsyncWindowContext, AtlasKey, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds,
+     BoxShadow, Capslock, ContentMask, Context, Corners, CursorHideMode, CursorStyle, Decorations,
+     DevicePixels, DisplayId, Edges, Entity, EntityId, EventEmitter, FileDropEvent, FocusHandle,
+-    FocusId, FontId, Global, GlobalElementId, GlyphId, GpuFrameStatistics, GpuSpecs, HitboxId,
+-    Hsla, InputHandler,
++    FocusId, FontId, FrameStageStatistics, Global, GlobalElementId, GlyphId, GpuFrameStatistics,
++    GpuSpecs, HitboxId, Hsla, InputHandler,
+     InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, LayoutId,
      Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-     MouseUpEvent, PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
-@@ -30,6 +30,7 @@ use crate::{
- 
- use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
- use crate::interactive::TouchEvent;
-+use crate::scene::{AnimatedImageSlot, PaintOperation, Primitive};
- use anyhow::{Context as _, Result, anyhow};
- use collections::{FxHashMap, FxHashSet};
- use derive_more::{Deref, DerefMut};
-@@ -1071,6 +1072,28 @@ pub(crate) struct Frame {
+     MouseUpEvent, NativeViewId, PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay,
+@@ -34,7 +34,10 @@ use crate::{
+     point,
+     prelude::*,
+     px, rems,
+-    scene::{PaintedText, SpriteAnimation},
++    scene::{
++        AnimatedImageSlot, AnimatedSlotKind, PaintOperation, PaintedText, Primitive,
++        SpriteAnimation,
++    },
+     size,
+     svg_renderer::SvgContent,
+     text_system::LineLayoutIndex,
+@@ -884,6 +887,28 @@ pub(crate) struct Frame {
      #[cfg(any(feature = "inspector", debug_assertions))]
-     pub(crate) inspector_hitboxes: FxHashMap<HitboxId, crate::InspectorElementId>,
-     pub(crate) tab_stops: TabStopMap,
+     inspector_hitboxes: FxHashMap<HitboxId, crate::InspectorElementId>,
+     tab_stops: TabStopMap,
 +    /// The scene's animated image slot for each key painted with
-+    /// [`Window::paint_animated_image`], once the scene is sorted. Local Echo
-+    /// extension (`echo-paint-fork`).
++    /// [`Window::paint_animated_image`] or [`Window::paint_painted_text`], once
++    /// the scene is sorted. Local Echo extension (`echo-paint-fork`).
 +    animated_image_sprites: FxHashMap<u64, AnimatedImageSlotResolution>,
 +}
 +
@@ -397,44 +396,28 @@ index ca913340ca..91f49b3e0c 100644
 +    Regions(SmallVec<[Bounds<ScaledPixels>; 8]>),
  }
  
- #[derive(Clone, Default)]
-@@ -1130,10 +1153,12 @@ impl Frame {
-             #[cfg(any(feature = "inspector", debug_assertions))]
-             inspector_hitboxes: FxHashMap::default(),
-             tab_stops: TabStopMap::default(),
-+            animated_image_sprites: FxHashMap::default(),
+ #[cfg(test)]
+@@ -1019,6 +1044,35 @@ impl Frame {
          }
      }
  
-     pub(crate) fn clear(&mut self) {
-+        self.animated_image_sprites.clear();
-         self.element_states.clear();
-         self.accessed_element_states.clear();
-         self.mouse_listeners.clear();
-@@ -1206,7 +1231,8 @@ impl Frame {
-             .unwrap_or_default()
-     }
- 
--    pub(crate) fn finish(&mut self, prev_frame: &mut Self) {
-+    /// Returns the time spent ordering the scene's primitives.
-+    pub(crate) fn finish(&mut self, prev_frame: &mut Self) -> std::time::Duration {
-         for element_state_key in &self.accessed_element_states {
-             if let Some((element_state_key, element_state)) =
-                 prev_frame.element_states.remove_entry(element_state_key)
-@@ -1215,7 +1241,26 @@ impl Frame {
-             }
-         }
- 
-+        let scene_finish_started = std::time::Instant::now();
-         self.scene.finish();
-+        let scene_finish = scene_finish_started.elapsed();
-+        self.resolve_animated_image_slots();
-+        scene_finish
++    #[inline]
++    pub(crate) fn insert_animated_image(
++        &mut self,
++        primitive: impl Into<Primitive>,
++        slot: AnimatedImageSlot,
++    ) -> bool {
++        if self.records.is_at_root() {
++            self.scene.insert_animated_image(primitive, slot)
++        } else {
++            self.records.insert_animated_image(primitive, slot)
++        }
 +    }
 +
 +    /// Map each painted key to its slot. `Scene::finish` has already found
 +    /// where each slot's primitive landed after sorting.
 +    fn resolve_animated_image_slots(&mut self) {
++        self.animated_image_sprites.clear();
 +        for slot in self.scene.animated_image_slots() {
 +            let resolution = match slot.primitive_index {
 +                Some(_) => AnimatedImageSlotResolution::Resolved(*slot),
@@ -445,13 +428,23 @@ index ca913340ca..91f49b3e0c 100644
 +                .and_modify(|existing| *existing = AnimatedImageSlotResolution::Ambiguous)
 +                .or_insert(resolution);
 +        }
++    }
++
+     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+     pub(crate) fn record_debug_bounds(&mut self, selector: String, bounds: Bounds<Pixels>) {
+         self.records.push_debug_bounds(selector, bounds);
+@@ -1047,6 +1101,7 @@ impl Frame {
+             #[cfg(any(feature = "inspector", debug_assertions))]
+             inspector_hitboxes: FxHashMap::default(),
+             tab_stops: TabStopMap::default(),
++            animated_image_sprites: FxHashMap::default(),
+         }
      }
- }
  
-@@ -1296,6 +1341,10 @@ pub struct Window {
-     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
+@@ -1339,6 +1394,10 @@ pub struct Window {
+     input_rate_tracker: Rc<RefCell<InputRateTracker>>,
      #[cfg(feature = "profiler")]
-     pub(crate) window_profiler: profiler::WindowProfiler,
+     window_profiler: profiler::WindowProfiler,
 +    pub(crate) frame_stage_statistics: FrameStageStatistics,
 +    present_damage: PresentDamage,
 +    /// See [`Window::set_patch_present_damage`].
@@ -459,17 +452,17 @@ index ca913340ca..91f49b3e0c 100644
      last_input_modality: InputModality,
      touch_gestures: TouchGestureRecognizer,
      touch_prediction_enabled: bool,
-@@ -2446,6 +2495,9 @@ impl Window {
+@@ -2568,6 +2627,9 @@ impl Window {
              input_rate_tracker,
              #[cfg(feature = "profiler")]
-             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
+             window_profiler: profiler::WindowProfiler::with_clock(handle.window_id(), clock)?,
 +            frame_stage_statistics: FrameStageStatistics::default(),
 +            present_damage: PresentDamage::Full,
 +            patch_present_damage: false,
              last_input_modality: InputModality::Mouse,
              touch_gestures: TouchGestureRecognizer::new(
                  cx.platform
-@@ -3798,6 +3850,7 @@ impl Window {
+@@ -3984,6 +4046,7 @@ impl Window {
          let frame_dirty = self.invalidator.take_frame_dirty();
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_draw();
@@ -477,31 +470,41 @@ index ca913340ca..91f49b3e0c 100644
  
          // Set up the per-App arena for element allocation during this draw.
          // This ensures that multiple test Apps have isolated arenas.
-@@ -3830,7 +3883,10 @@ impl Window {
-             }
-         }
+@@ -4027,6 +4090,7 @@ impl Window {
+         self.freed_records.clear();
+         self.rendered_frame.dispatch_tree.deactivate();
+ 
++        self.rendered_frame.animated_image_sprites.clear();
          if !cx.mode.skip_drawing() {
+             self.layout_engine
+                 .as_mut()
+@@ -4046,7 +4110,10 @@ impl Window {
+             } else if self.sprite_atlas.take_glyphs_invalidated() {
+                 self.glyph_cache.clear();
+             }
 +            let layout_paint_started = std::time::Instant::now();
              self.draw_roots(cx);
 +            self.frame_stage_statistics.layout_paint_nanos +=
 +                duration_nanos(layout_paint_started.elapsed());
-             #[cfg(feature = "profiler")]
-             {
-                 let viewport_size = self.viewport_size;
-@@ -3876,7 +3932,11 @@ impl Window {
+         }
  
-         self.layout_engine.as_mut().unwrap().clear();
-         self.text_system().finish_frame();
--        self.next_frame.finish(&mut self.rendered_frame);
-+        let scene_finish = self.next_frame.finish(&mut self.rendered_frame);
-+        let scene = &self.next_frame.scene;
-+        self.frame_stage_statistics.scene_finish_nanos += duration_nanos(scene_finish);
-+        self.frame_stage_statistics.primitives += scene.len() as u64;
-+        self.frame_stage_statistics.replayed_primitives += scene.replayed_primitives as u64;
- 
-         self.invalidator.set_phase(DrawPhase::Focus);
-         let previous_focus_path = self.rendered_frame.focus_path();
-@@ -3935,6 +3995,9 @@ impl Window {
+         self.sweep_freed_records(prev_root);
+@@ -4095,7 +4162,14 @@ impl Window {
+                     scale_factor,
+                 );
+             }
++            let scene_finish_started = std::time::Instant::now();
+             self.rendered_frame.scene.finish();
++            self.frame_stage_statistics.scene_finish_nanos +=
++                duration_nanos(scene_finish_started.elapsed());
++            self.rendered_frame.resolve_animated_image_slots();
++            let scene = &self.rendered_frame.scene;
++            self.frame_stage_statistics.primitives += scene.len() as u64;
++            self.frame_stage_statistics.replayed_primitives += scene.replayed_primitives as u64;
+         } else {
+             self.rendered_frame.scene.clear();
+             self.rendered_frame.tab_stops.clear();
+@@ -4151,6 +4225,9 @@ impl Window {
              self.refresh();
          }
          self.needs_present.set(true);
@@ -511,45 +514,65 @@ index ca913340ca..91f49b3e0c 100644
  
          #[cfg(feature = "profiler")]
          {
-@@ -3977,7 +4040,29 @@ impl Window {
+@@ -4214,9 +4291,41 @@ impl Window {
          let _foreground_turn = profiler::journal::foreground_turn();
          #[cfg(feature = "profiler")]
-         let present_start = Instant::now();
+         let present_start = self.window_profiler.now();
 +        let platform_draw_started = std::time::Instant::now();
-+        match mem::replace(
++        let attempted_damage = mem::replace(
 +            &mut self.present_damage,
 +            PresentDamage::Regions(SmallVec::new()),
-+        ) {
++        );
++        let (is_patch_present, is_partial_present) = match &attempted_damage {
 +            PresentDamage::Regions(regions) if !regions.is_empty() => {
-+                self.frame_stage_statistics.patch_presents += 1;
 +                // Scene animations move their sprites anywhere in the window
 +                // between presents, so only a present of patches alone can be
 +                // partial, and only when dirty rectangles are turned on.
 +                if self.patch_present_damage && self.scene_animation_interval.get().is_none() {
-+                    self.frame_stage_statistics.partial_presents += 1;
-+                    self.platform_window.set_present_damage(Some(&regions));
++                    self.platform_window.set_present_damage(Some(regions));
++                    (true, true)
 +                } else {
 +                    self.platform_window.set_present_damage(None);
++                    (true, false)
 +                }
 +            }
-+            _ => self.platform_window.set_present_damage(None),
-+        }
-         self.platform_window.draw(&self.rendered_frame.scene);
-+        self.frame_stage_statistics.frames_presented += 1;
-+        self.frame_stage_statistics.present_nanos +=
-+            duration_nanos(platform_draw_started.elapsed());
-         #[cfg(feature = "profiler")]
-         self.window_profiler.record_present(
-             present_start,
-@@ -4070,6 +4155,7 @@ impl Window {
++            _ => {
++                self.platform_window.set_present_damage(None);
++                (false, false)
++            }
++        };
+         let outcome = self.platform_window.draw(&self.rendered_frame.scene);
+         match outcome {
+             crate::DrawOutcome::Presented => {
++                self.frame_stage_statistics.frames_presented += 1;
++                self.frame_stage_statistics.present_nanos +=
++                    duration_nanos(platform_draw_started.elapsed());
++                if is_patch_present {
++                    self.frame_stage_statistics.patch_presents += 1;
++                }
++                if is_partial_present {
++                    self.frame_stage_statistics.partial_presents += 1;
++                }
+                 #[cfg(feature = "profiler")]
+                 self.window_profiler.record_present(
+                     present_start,
+@@ -4230,6 +4339,7 @@ impl Window {
+                 profiling::finish_frame!();
+             }
+             crate::DrawOutcome::Deferred => {
++                self.present_damage = attempted_damage;
+                 #[cfg(feature = "profiler")]
+                 profiler::journal::record_presentation_deferred(
+                     self.handle.id,
+@@ -4328,6 +4438,7 @@ impl Window {
          let scale_factor = self.scale_factor();
          #[cfg(feature = "profiler")]
-         let request_layout_start = Instant::now();
+         let request_layout_start = self.window_profiler.now();
 +        let request_layout_started = std::time::Instant::now();
          let mut root_element = self.root.as_ref().unwrap().clone().into_any_element();
          let root_layout_id = root_element.request_layout(self, cx);
          #[cfg(feature = "profiler")]
-@@ -4078,6 +4164,9 @@ impl Window {
+@@ -4336,6 +4447,9 @@ impl Window {
              .as_mut()
              .unwrap()
              .stretch_auto_size_to_fill(root_layout_id, root_size, scale_factor);
@@ -559,25 +582,25 @@ index ca913340ca..91f49b3e0c 100644
          root_element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
  
          #[cfg(any(feature = "inspector", debug_assertions))]
-@@ -4113,6 +4202,9 @@ impl Window {
+@@ -4370,6 +4484,9 @@ impl Window {
          // Now actually paint the elements.
          #[cfg(feature = "profiler")]
-         let paint_start = Instant::now();
+         let paint_start = self.window_profiler.now();
 +        let paint_started = std::time::Instant::now();
 +        self.frame_stage_statistics.prepaint_nanos +=
 +            duration_nanos(paint_started - prepaint_started);
          self.invalidator.set_phase(DrawPhase::Paint);
+         self.rendered_frame.scene.clear();
          root_element.paint(self, cx);
- 
-@@ -4131,6 +4223,7 @@ impl Window {
+@@ -4393,6 +4510,7 @@ impl Window {
  
          #[cfg(any(feature = "inspector", debug_assertions))]
          self.paint_inspector_hitbox(cx);
 +        self.frame_stage_statistics.paint_nanos += duration_nanos(paint_started.elapsed());
  
-         #[cfg(feature = "profiler")]
-         self.window_profiler
-@@ -5676,14 +5769,38 @@ impl Window {
+         self.rendered_frame
+             .records
+@@ -6036,14 +6154,38 @@ impl Window {
          frame_index: usize,
          grayscale: bool,
      ) -> Result<()> {
@@ -617,15 +640,33 @@ index ca913340ca..91f49b3e0c 100644
 +            return Ok(false);
          }
  
-         let params = RenderImageParams {
-@@ -5705,46 +5822,7 @@ impl Window {
-             .expect("Callback above only returns Some");
+         let svg_bounds = data.svg.is_some().then(|| self.snap_bounds(image_bounds));
+@@ -6056,17 +6198,16 @@ impl Window {
+             .intersect(&content_mask.bounds)
+             .is_empty()
+         {
+-            return Ok(());
++            return Ok(false);
+         }
  
-         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
--
+         let svg_size = svg_bounds.map(|bounds| bounds.size.map(DevicePixels::from));
+         let Some(tile) = self.image_tile_for_paint(&data, frame_index, svg_size)? else {
+-            return Ok(());
++            return Ok(false);
+         };
+ 
 -        let sub_tile = if visible_bounds == image_bounds {
 -            tile
--        } else {
+-        } else if let Some(svg_bounds) = svg_bounds
++        let sub_tile = if let Some(svg_bounds) = svg_bounds
++            && visible_bounds != image_bounds
+             && tile.bounds.size == svg_bounds.size.map(DevicePixels::from)
+         {
+             // Crop at the device-pixel edges the sprite is drawn at, so the raster stays
+@@ -6081,41 +6222,7 @@ impl Window {
+                 ..tile
+             }
+         } else {
 -            let x_offset_ratio =
 -                (visible_bounds.origin.x - image_bounds.origin.x) / image_bounds.size.width;
 -            let y_offset_ratio =
@@ -646,10 +687,10 @@ index ca913340ca..91f49b3e0c 100644
 -            let max_x = tile_origin_x + tile_width;
 -            let max_y = tile_origin_y + tile_height;
 -
--            let clamped_origin_x = sub_origin_x.clamp(tile_origin_x, max_x);
--            let clamped_origin_y = sub_origin_y.clamp(tile_origin_y, max_y);
--            let clamped_width = sub_width.min(max_x - clamped_origin_x).max(0);
--            let clamped_height = sub_height.min(max_y - clamped_origin_y).max(0);
+-            let clamped_origin_x = sub_origin_x.clamp(tile_origin_x, max_x - 1);
+-            let clamped_origin_y = sub_origin_y.clamp(tile_origin_y, max_y - 1);
+-            let clamped_width = sub_width.clamp(1, max_x - clamped_origin_x);
+-            let clamped_height = sub_height.clamp(1, max_y - clamped_origin_y);
 -
 -            AtlasTile {
 -                bounds: Bounds {
@@ -661,37 +702,34 @@ index ca913340ca..91f49b3e0c 100644
 -                },
 -                ..tile
 -            }
--        };
-+        let sub_tile = visible_image_tile(tile, visible_bounds, image_bounds);
++            visible_image_tile(tile, visible_bounds, image_bounds)
+         };
  
-         let content_mask = self.snapped_content_mask();
          let corner_radii = corner_radii
-@@ -5752,7 +5830,7 @@ impl Window {
-             .scale(self.scale_factor());
+@@ -6123,7 +6230,7 @@ impl Window {
+             .clamp_radii_for_quad_size(visible_bounds_snapped.size);
          let opacity = self.element_opacity();
  
--        self.next_frame.scene.insert_primitive(PolychromeSprite {
+-        self.rendered_frame.insert_primitive(PolychromeSprite {
 +        let sprite = PolychromeSprite {
              order: 0,
              pad: 0,
              grayscale: grayscale.into(),
-@@ -5761,8 +5839,131 @@ impl Window {
+@@ -6132,8 +6239,167 @@ impl Window {
              corner_radii,
              tile: sub_tile,
              opacity,
 -        });
 -        Ok(())
 +        };
-+        let scene = &mut self.next_frame.scene;
 +        Ok(match slot_key {
-+            Some(key) => scene.insert_animated_image(
++            Some(key) => self.rendered_frame.insert_animated_image(
 +                sprite,
 +                AnimatedImageSlot::new(key, visible_bounds, image_bounds),
 +            ),
 +            None => {
-+                let op_count = scene.len();
-+                scene.insert_primitive(sprite);
-+                scene.len() > op_count
++                self.rendered_frame.insert_primitive(sprite);
++                true
 +            }
 +        })
 +    }
@@ -726,13 +764,14 @@ index ca913340ca..91f49b3e0c 100644
 +    }
 +
 +    /// Show another frame of an image painted with [`Self::paint_animated_image`]
-+    /// in the presented frame, without drawing a new frame.
++    /// or a [`PaintedText`] painted with [`Self::paint_painted_text`] in the
++    /// presented frame, without drawing a new frame.
 +    ///
-+    /// Local Echo extension (`echo-paint-fork`). The sprite's atlas tile is
-+    /// replaced in the presented scene and in the operation cached views replay,
-+    /// and the window presents again with only that sprite's region damaged.
-+    /// Returns `false`, changing nothing, when the presented frame has no
-+    /// unambiguous sprite for `key` or a draw is in progress; the caller must
++    /// Local Echo extension (`echo-paint-fork`). The primitive's atlas tile is
++    /// replaced in the presented scene and in the cached frame record operation
++    /// that replays it, and the window presents again with only that region
++    /// damaged. Returns `false`, changing nothing, when the presented frame has
++    /// no unambiguous slot for `key` or a draw is in progress; the caller must
 +    /// then redraw instead.
 +    pub fn patch_animated_image(
 +        &mut self,
@@ -761,42 +800,79 @@ index ca913340ca..91f49b3e0c 100644
 +                return false;
 +            }
 +        };
-+        let Some(frame_bytes) = data.as_bytes(frame_index) else {
++        let Ok(Some(tile)) =
++            image_atlas::image_atlas_tile(self.sprite_atlas.as_ref(), data, frame_index)
++        else {
 +            self.frame_stage_statistics.animated_image_patch_rejections[3] += 1;
 +            return false;
 +        };
-+        let params = RenderImageParams {
++        let params = crate::RenderImageParams {
 +            image_id: data.id,
 +            frame_index,
 +        };
-+        let Ok(Some(tile)) = self
-+            .sprite_atlas
-+            .get_or_insert_with(params.into(), &mut || {
-+                Ok(Some((data.size(frame_index), Cow::Borrowed(frame_bytes))))
-+            })
-+        else {
-+            self.frame_stage_statistics.animated_image_patch_rejections[3] += 1;
-+            return false;
-+        };
-+        let tile = visible_image_tile(tile, resolved.visible_bounds, resolved.image_bounds);
++        let tile_key = ImageTileKey::Frame(params);
++        if let Some(record_id) = resolved.record {
++            self.rendered_frame
++                .records
++                .push_painted_image_in(record_id, tile_key);
++        }
++        self.image_atlas_cache
++            .record_tile(data, tile_key, params, self.sprite_atlas.as_ref(), tile);
 +
 +        let scene = &mut self.rendered_frame.scene;
-+        let Some(sprite) = resolved
-+            .primitive_index
-+            .and_then(|index| scene.polychrome_sprites.get_mut(index))
-+        else {
-+            return false;
++        let damage = match resolved.kind {
++            AnimatedSlotKind::Sprite => {
++                let tile = visible_image_tile(tile, resolved.visible_bounds, resolved.image_bounds);
++                let Some(sprite) = resolved
++                    .primitive_index
++                    .and_then(|index| scene.polychrome_sprites.get_mut(index))
++                else {
++                    self.frame_stage_statistics.animated_image_patch_rejections[2] += 1;
++                    return false;
++                };
++                if sprite.tile == tile {
++                    return true;
++                }
++                sprite.tile = tile;
++                let damage = sprite.bounds.intersect(&sprite.content_mask.bounds);
++                if let Some(record_id) = resolved.record
++                    && let Some(PaintOperation::AnimatedImage(boxed)) = self
++                        .rendered_frame
++                        .records
++                        .paint_operation_mut(record_id, resolved.op_index)
++                    && let Primitive::PolychromeSprite(painted) = &mut boxed.0
++                {
++                    painted.tile = tile;
++                }
++                damage
++            }
++            AnimatedSlotKind::PaintedText => {
++                let Some(text) = resolved
++                    .primitive_index
++                    .and_then(|index| scene.painted_texts.get_mut(index))
++                else {
++                    self.frame_stage_statistics.animated_image_patch_rejections[2] += 1;
++                    return false;
++                };
++                if text.has_fill_texture != 0 && text.fill_tile == tile {
++                    return true;
++                }
++                text.fill_tile = tile;
++                text.has_fill_texture = 1;
++                let damage = text.bounds.intersect(&text.content_mask.bounds);
++                if let Some(record_id) = resolved.record
++                    && let Some(PaintOperation::AnimatedImage(boxed)) = self
++                        .rendered_frame
++                        .records
++                        .paint_operation_mut(record_id, resolved.op_index)
++                    && let Primitive::PaintedText(painted) = &mut boxed.0
++                {
++                    painted.fill_tile = tile;
++                    painted.has_fill_texture = 1;
++                }
++                damage
++            }
 +        };
-+        if sprite.tile == tile {
-+            return true;
-+        }
-+        sprite.tile = tile;
-+        let damage = sprite.bounds.intersect(&sprite.content_mask.bounds);
-+        if let Some(PaintOperation::Primitive(Primitive::PolychromeSprite(painted))) =
-+            scene.paint_operations.get_mut(resolved.op_index)
-+        {
-+            painted.tile = tile;
-+        }
 +
 +        if let PresentDamage::Regions(regions) = &mut self.present_damage {
 +            regions.push(damage);
@@ -808,8 +884,35 @@ index ca913340ca..91f49b3e0c 100644
 +        true
      }
  
-     /// Paint a surface into the scene for the next frame at the current z-index.
-@@ -7623,6 +7824,31 @@ impl Window {
+     /// Whether this window's renderer draws [`Self::paint_painted_text`]
+@@ -6156,7 +6422,7 @@ impl Window {
+         mask: &PaintMask,
+         fill: Option<(&Arc<RenderImage>, usize)>,
+         mut text: PaintedText,
+-        _slot_key: Option<u64>,
++        slot_key: Option<u64>,
+     ) -> Result<bool> {
+         self.invalidator.debug_assert_paint();
+         if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+@@ -6190,8 +6456,15 @@ impl Window {
+         text.opacity *= self.element_opacity();
+         text.slot = 0;
+ 
+-        self.rendered_frame.insert_primitive(text);
+-        Ok(true)
++        Ok(match slot_key {
++            Some(key) => self
++                .rendered_frame
++                .insert_animated_image(text, AnimatedImageSlot::new(key, bounds, bounds)),
++            None => {
++                self.rendered_frame.insert_primitive(text);
++                true
++            }
++        })
+     }
+ 
+     /// Removes a [`PaintMask`] from the sprite atlas (local Echo extension).
+@@ -8183,6 +8456,31 @@ impl Window {
          self.platform_window.gpu_frame_statistics()
      }
  
@@ -838,10 +941,10 @@ index ca913340ca..91f49b3e0c 100644
 +        }
 +    }
 +
-     /// Perform titlebar double-click action.
-     /// This is macOS specific.
+     /// Performs the platform's titlebar double-click action where supported.
      pub fn titlebar_double_click(&self) {
-@@ -11342,3 +11568,371 @@ mod inspector_tests {
+         self.platform_window
+@@ -13956,3 +14254,465 @@ mod inspector_tests {
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }
@@ -879,10 +982,10 @@ index ca913340ca..91f49b3e0c 100644
 +    let max_x = tile_origin_x + tile_width;
 +    let max_y = tile_origin_y + tile_height;
 +
-+    let clamped_origin_x = sub_origin_x.clamp(tile_origin_x, max_x);
-+    let clamped_origin_y = sub_origin_y.clamp(tile_origin_y, max_y);
-+    let clamped_width = sub_width.min(max_x - clamped_origin_x).max(0);
-+    let clamped_height = sub_height.min(max_y - clamped_origin_y).max(0);
++    let clamped_origin_x = sub_origin_x.clamp(tile_origin_x, max_x - 1);
++    let clamped_origin_y = sub_origin_y.clamp(tile_origin_y, max_y - 1);
++    let clamped_width = sub_width.clamp(1, max_x - clamped_origin_x);
++    let clamped_height = sub_height.clamp(1, max_y - clamped_origin_y);
 +
 +    AtlasTile {
 +        bounds: Bounds {
@@ -898,26 +1001,29 @@ index ca913340ca..91f49b3e0c 100644
 +
 +#[cfg(test)]
 +mod animated_image_patch_tests {
-+    use std::{sync::Arc, time::Duration};
-+
-+    use image::{Frame, Rgba, RgbaImage};
-+    use smallvec::SmallVec;
++    use std::{rc::Rc, sync::Arc, time::Duration};
 +
 +    use super::{AnimatedImageSlotResolution, PresentDamage};
++    use crate::scene::AnimatedSlotKind;
 +    use crate::{
-+        AnyView, AppContext as _, AtlasTile, Bounds, Context, Corners, Entity, IntoElement,
-+        ParentElement as _, Pixels, Render, RenderImage, RenderImageParams, StyleRefinement,
-+        Styled as _, TestAppContext, TimedTransformation, Transformation, Window, WindowHandle,
-+        canvas, div, fill, point, prelude::FluentBuilder as _, px, red, size, svg,
++        AnyView, AppContext as _, AtlasTile, Bounds, Context, Corners, Entity, ImageFrame,
++        IntoElement, PaintMask, PaintedText, ParentElement as _, Pixels, Render, RenderImage,
++        RenderImageParams, StyleRefinement, Styled as _, TestAppContext, TimedTransformation,
++        Transformation, Window, WindowHandle, canvas, div, fill, point,
++        prelude::FluentBuilder as _, px, red, size, svg,
 +    };
 +
 +    const SQUARE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="8" height="16"/></svg>"#;
 +
 +    fn two_frame_image() -> Arc<RenderImage> {
-+        let frames: SmallVec<[Frame; 1]> = (0..2u8)
-+            .map(|shade| Frame::new(RgbaImage::from_pixel(4, 4, Rgba([shade, 0, 0, 255]))))
-+            .collect();
-+        Arc::new(RenderImage::new(frames))
++        let frames = (0..2u8).map(|shade| {
++            let mut pixels = Vec::with_capacity(4 * 4 * 4);
++            for _ in 0..(4 * 4) {
++                pixels.extend_from_slice(&[0, 0, shade, 255]);
++            }
++            ImageFrame::from_bgra(4, 4, pixels, Duration::from_millis(16)).unwrap()
++        });
++        Arc::new(RenderImage::from_frames(frames))
 +    }
 +
 +    fn square(x: f32) -> Bounds<Pixels> {
@@ -1212,21 +1318,315 @@ index ca913340ca..91f49b3e0c 100644
 +        })
 +        .unwrap();
 +    }
++
++    /// Paints painted text `9`, filled with an animated image, inside nested
++    /// layers after an ordinary painted text.
++    struct PaintedTextView {
++        image: Arc<RenderImage>,
++        mask: Rc<PaintMask>,
++    }
++
++    impl Render for PaintedTextView {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            let image = self.image.clone();
++            let mask = self.mask.clone();
++            canvas(
++                |_, _, _| {},
++                move |_, _, window, _| {
++                    assert!(
++                        window
++                            .paint_painted_text(
++                                square(60.),
++                                &mask,
++                                None,
++                                PaintedText::default(),
++                                None
++                            )
++                            .unwrap()
++                    );
++                    window.paint_layer(|window| {
++                        window.paint_quad(fill(square(0.), red()));
++                        window.paint_layer(|window| {
++                            assert!(
++                                window
++                                    .paint_painted_text(
++                                        square(5.),
++                                        &mask,
++                                        Some((&image, 0)),
++                                        PaintedText::default(),
++                                        Some(9),
++                                    )
++                                    .unwrap()
++                            );
++                        });
++                    });
++                },
++            )
++            .size_full()
++        }
++    }
++
++    /// The fill tile of key `9`'s painted text in the presented scene.
++    fn painted_text_fill(window: &Window) -> AtlasTile {
++        let Some(AnimatedImageSlotResolution::Resolved(slot)) = window
++            .rendered_frame
++            .animated_image_sprites
++            .get(&9)
++            .copied()
++        else {
++            panic!("the painted text slot did not resolve");
++        };
++        assert_eq!(slot.kind, AnimatedSlotKind::PaintedText);
++        let index = slot.primitive_index.expect("a resolved slot has a text");
++        let text = &window.rendered_frame.scene.painted_texts[index];
++        assert_eq!(text.bounds, square(5.).scale(window.scale_factor()));
++        assert_eq!(text.has_fill_texture, 1);
++        text.fill_tile
++    }
++
++    #[crate::test]
++    fn painted_text_slots_patch_in_layers_and_replayed_views(cx: &mut TestAppContext) {
++        let image = two_frame_image();
++        let mask = Rc::new(PaintMask::new(10, 10, 1, vec![255; 100]).expect("mask size"));
++        let child = cx.new(|_| PaintedTextView {
++            image: image.clone(),
++            mask,
++        });
++        let window = open_view(child.into(), false, cx);
++
++        cx.update_window(window.into(), |_, window, _| {
++            assert_eq!(painted_text_fill(window), frame_tile(window, &image, 0));
++            assert!(window.patch_animated_image(9, &image, 1));
++            assert_eq!(painted_text_fill(window), frame_tile(window, &image, 1));
++        })
++        .unwrap();
++
++        draw_replaying_child(window, cx);
++        cx.update_window(window.into(), |_, window, _| {
++            assert_eq!(painted_text_fill(window), frame_tile(window, &image, 1));
++            assert!(window.patch_animated_image(9, &image, 0));
++            assert_eq!(painted_text_fill(window), frame_tile(window, &image, 0));
++        })
++        .unwrap();
++    }
 +}
-diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index aad29d1dad..6c49c49df3 100644
---- a/crates/gpui_windows/src/directx_renderer.rs
-+++ b/crates/gpui_windows/src/directx_renderer.rs
-@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
+diff --git a/crates/gpui/src/window/frame_records.rs b/crates/gpui/src/window/frame_records.rs
+index ffaafaee..7c3147f1 100644
+--- a/crates/gpui/src/window/frame_records.rs
++++ b/crates/gpui/src/window/frame_records.rs
+@@ -19,7 +19,7 @@ use crate::{
+     MonochromeSprite, NativeViewId, Scene, SharedString, WindowControlArea,
+     element::PathHash,
+     key_dispatch::DispatchNodeId,
+-    scene::{OpenLayer, PaintOperation, Primitive, SpriteAnimation},
++    scene::{AnimatedImageSlot, AnimatedSlotKind, OpenLayer, PaintOperation, Primitive, SpriteAnimation},
+ };
+ use gpui_util::collections::{FxBuildHasher, FxHashSet};
+ use slotmap::{SlotMap, SparseSecondaryMap, new_key_type};
+@@ -742,6 +742,20 @@ impl FrameRecords {
+         Self::sparse_entry(&mut self.painted_images, self.current).push(key);
+     }
+ 
++    pub(super) fn push_painted_image_in(&mut self, record: FrameRecordId, key: ImageTileKey) {
++        if self.records.contains_key(record) {
++            Self::sparse_entry(&mut self.painted_images, record).push(key);
++        }
++    }
++
++    pub(crate) fn paint_operation_mut(
++        &mut self,
++        record: FrameRecordId,
++        op_index: usize,
++    ) -> Option<&mut PaintOperation<FrameRecordId>> {
++        self.records.get_mut(record)?.paint_operations.get_mut(op_index)
++    }
++
+     pub(crate) fn push_window_control_hitbox(&mut self, area: WindowControlArea, hitbox: HitboxId) {
+         let after = self.records[self.current].paint_children.len() as u32;
+         Self::sparse_entry(&mut self.window_control_hitboxes, self.current)
+@@ -827,6 +841,38 @@ impl FrameRecords {
+             .push(PaintOperation::AnimatedSprite(sprite, animation));
+     }
+ 
++    pub(crate) fn insert_animated_image(
++        &mut self,
++        primitive: impl Into<Primitive>,
++        mut slot: AnimatedImageSlot,
++    ) -> bool {
++        let primitive = primitive.into();
++        if primitive.clipped_bounds().is_empty() {
++            return false;
++        }
++        slot.kind = match &primitive {
++            Primitive::PolychromeSprite(_) => AnimatedSlotKind::Sprite,
++            Primitive::PaintedText(_) => AnimatedSlotKind::PaintedText,
++            _ => {
++                self.insert_primitive(primitive);
++                return true;
++            }
++        };
++        let current = self.current;
++        if let Some((record_id, layer)) = self.open_layers.last_mut()
++            && *record_id == current
++        {
++            layer.invalidate();
++        }
++        slot.record = Some(current);
++        slot.op_index = self.records[current].paint_operations.len();
++        slot.primitive_index = None;
++        self.records[current]
++            .paint_operations
++            .push(PaintOperation::AnimatedImage(Box::new((primitive, slot))));
++        true
++    }
++
+     // --- Transaction checkpoint & rollback ---
+ 
+     pub(crate) fn checkpoint(&mut self) -> FrameRecordsCheckpoint {
+diff --git a/crates/gpui/src/window/image_atlas.rs b/crates/gpui/src/window/image_atlas.rs
+index 202a7690..1bb5fa4f 100644
+--- a/crates/gpui/src/window/image_atlas.rs
++++ b/crates/gpui/src/window/image_atlas.rs
+@@ -75,7 +75,7 @@ impl WindowImageAtlasCache {
+         }
+     }
+ 
+-    fn record_tile(
++    pub(super) fn record_tile(
+         &mut self,
+         data: &Arc<RenderImage>,
+         key: ImageTileKey,
+diff --git a/crates/gpui/src/window/replay.rs b/crates/gpui/src/window/replay.rs
+index b4c1b226..b38cb879 100644
+--- a/crates/gpui/src/window/replay.rs
++++ b/crates/gpui/src/window/replay.rs
+@@ -61,11 +61,13 @@ impl Window {
+                     && !window.refreshing
+                     && !window.is_a11y_active()
+                 {
++                    window.frame_stage_statistics.views_reused += 1;
+                     window.reuse_prepaint_record(recording.record);
+                     cx.replay_accessed_entities(&recording.accessed_entities);
+                     return None;
+                 }
+ 
++                window.frame_stage_statistics.views_rendered += 1;
+                 let layout_start = window.text_system.layout_index();
+                 let (record, (element, accessed_entities)) = window.record_prepaint(|window| {
+                     cx.detect_accessed_entities(|cx| {
+@@ -121,7 +123,8 @@ impl Window {
+                     // known until prepaint finishes. Keep the opacity that actually produced the
+                     // output and schedule a correction if replay used a different opacity.
+                     if let Some(element) = element {
+-                        let layout_start = window.text_system.layout_index();
++                        window.frame_stage_statistics.views_rendered += 1;
++                let layout_start = window.text_system.layout_index();
+                         let accessed_entities = window.record_paint(recording.record, |window| {
+                             let ((), accessed_entities) =
+                                 cx.detect_accessed_entities(|cx| element.paint(window, cx));
+diff --git a/crates/gpui_platform_windows/src/graphics.rs b/crates/gpui_platform_windows/src/graphics.rs
+index 5a78f1c4..efb93a4e 100644
+--- a/crates/gpui_platform_windows/src/graphics.rs
++++ b/crates/gpui_platform_windows/src/graphics.rs
+@@ -2,8 +2,8 @@ use std::rc::Rc;
+ 
+ use anyhow::Result;
+ use gpui::{
+-    DevicePixels, GpuFrameStatistics, GpuSpecs, PlatformAtlas, PresentStatistics, Scene, Size,
+-    WindowBackgroundAppearance,
++    Bounds, DevicePixels, GpuFrameStatistics, GpuSpecs, PlatformAtlas, PresentStatistics,
++    RendererCpuStatistics, ScaledPixels, Scene, Size, WindowBackgroundAppearance,
+ };
+ use windows::Win32::Foundation::HWND;
+ 
+@@ -185,4 +185,22 @@ impl GraphicsRenderer {
+             Self::Unrendered => false,
+         }
+     }
++
++    pub(crate) fn set_present_damage(&mut self, _regions: Option<&[Bounds<ScaledPixels>]>) {
++        match *self {
++            #[cfg(feature = "d3d11")]
++            Self::D3D11(ref mut renderer) => renderer.set_present_damage(_regions),
++            #[cfg(test)]
++            Self::Unrendered => {}
++        }
++    }
++
++    pub(crate) fn renderer_cpu_statistics(&self) -> Option<RendererCpuStatistics> {
++        match *self {
++            #[cfg(feature = "d3d11")]
++            Self::D3D11(ref renderer) => Some(renderer.renderer_cpu_statistics()),
++            #[cfg(test)]
++            Self::Unrendered => None,
++        }
++    }
+ }
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 3e16696c..bbff2e3b 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1597,6 +1597,14 @@ impl PlatformWindow for WindowsWindow {
+         self.state.renderer.borrow().supports_painted_text()
+     }
+ 
++    fn set_present_damage(&self, regions: Option<&[Bounds<ScaledPixels>]>) {
++        self.state.renderer.borrow_mut().set_present_damage(regions);
++    }
++
++    fn renderer_cpu_statistics(&self) -> Option<RendererCpuStatistics> {
++        self.state.renderer.borrow().renderer_cpu_statistics()
++    }
++
+     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+         let scale_factor = self.state.scale_factor.get();
+         let caret_position = POINT {
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index e98a1b9b..4ebcfee9 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -10,10 +10,11 @@ use std::{
+ 
+ use anyhow::{Context, Result};
+ use gpui::{
+-    AtlasTextureId, DevicePixels, GpuFrameStatistics, GpuSpecs, MonochromeSprite, PaintSurface,
+-    PaintedPath, PaintedText, PathCurve, PathPaint, PathTile, PlatformAtlas, PolychromeSprite,
+-    PresentStatistics, PrimitiveBatch, Quad, Scene, Shadow, Size, SubpixelSprite, Underline,
+-    WindowBackgroundAppearance, quad_depth, quad_depth_scale,
++    AtlasTextureId, Bounds, DevicePixels, GpuFrameStatistics, GpuSpecs, MonochromeSprite,
++    PaintSurface, PaintedPath, PaintedText, PathCurve, PathPaint, PathTile, PlatformAtlas,
++    PolychromeSprite, PresentStatistics, PrimitiveBatch, Quad, RendererCpuStatistics, ScaledPixels,
++    Scene, Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth,
++    quad_depth_scale,
+ };
  use gpui_util::ResultExt;
+ #[cfg(any(test, feature = "headless-renderer"))]
+@@ -24,7 +25,7 @@ use windows::Win32::Graphics::Direct3D11::{
+ use windows::Win32::Graphics::Direct3D11::{D3D11_RLDO_DETAIL, ID3D11Debug};
  use windows::{
      Win32::{
 -        Foundation::HWND,
 +        Foundation::{HWND, RECT},
          Graphics::{
-             Direct3D::*,
-             Direct3D11::*,
-@@ -53,6 +53,16 @@ pub(crate) struct DirectXRenderer {
+             Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP},
+             Direct3D11::{
+@@ -57,10 +58,11 @@ use windows::{
+                     DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT,
+                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_SAMPLE_DESC,
+                 },
+-                DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_FRAME_STATISTICS, DXGI_PRESENT, DXGI_SCALING_NONE,
+-                DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+-                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1,
+-                IDXGIDevice, IDXGIFactory6, IDXGISwapChain1,
++                DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_FRAME_STATISTICS, DXGI_PRESENT,
++                DXGI_PRESENT_PARAMETERS, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH,
++                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
++                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
++                IDXGISwapChain1,
+             },
+         },
+     },
+@@ -119,6 +121,16 @@ pub struct D3D11Renderer {
      gpu_timing_enabled: bool,
      gpu_timing_unavailable: bool,
      gpu_frame_timer: Option<GpuFrameTimer>,
@@ -1243,7 +1643,7 @@ index aad29d1dad..6c49c49df3 100644
  
      width: u32,
      height: u32,
-@@ -378,6 +388,10 @@ impl DirectXRenderer {
+@@ -487,6 +499,10 @@ impl D3D11Renderer {
              gpu_timing_enabled: false,
              gpu_timing_unavailable: false,
              gpu_frame_timer: None,
@@ -1254,7 +1654,7 @@ index aad29d1dad..6c49c49df3 100644
              width: 1,
              height: 1,
              skip_draws: false,
-@@ -447,16 +461,44 @@ impl DirectXRenderer {
+@@ -594,8 +610,23 @@ impl D3D11Renderer {
          Some(())
      }
  
@@ -1263,7 +1663,7 @@ index aad29d1dad..6c49c49df3 100644
 +    /// Every frame still redraws the whole back buffer, so the regions are only a
 +    /// hint that lets the compositor update less of the screen. They must cover
 +    /// every pixel that differs from the previously presented frame.
-+    pub(crate) fn set_present_damage(&mut self, regions: Option<&[Bounds<ScaledPixels>]>) {
++    pub fn set_present_damage(&mut self, regions: Option<&[Bounds<ScaledPixels>]>) {
 +        self.present_dirty_rects = regions.map(|regions| {
 +            regions
 +                .iter()
@@ -1274,18 +1674,15 @@ index aad29d1dad..6c49c49df3 100644
 +
      #[inline]
      fn present(&mut self) -> Result<()> {
--        let result = unsafe {
--            self.resources
--                .as_ref()
--                .context("resources missing")?
--                .swap_chain
--                .Present(0, DXGI_PRESENT(0))
 +        let dirty_rects = self.present_dirty_rects.take();
-+        let swap_chain = &self
-+            .resources
-+            .as_ref()
-+            .context("resources missing")?
-+            .swap_chain;
+         let swap_chain = self
+             .resources
+             .as_ref()
+@@ -603,8 +634,22 @@ impl D3D11Renderer {
+             .swap_chain
+             .as_ref()
+             .context("offscreen renderers have no swap chain to present")?;
+-        let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
 +        let result = match dirty_rects {
 +            Some(mut rects) if !rects.is_empty() && !self.force_full_present => {
 +                let parameters = DXGI_PRESENT_PARAMETERS {
@@ -1299,13 +1696,13 @@ index aad29d1dad..6c49c49df3 100644
 +                unsafe { swap_chain.Present1(0, DXGI_PRESENT(0), &parameters) }
 +            }
 +            _ => unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) },
-         };
++        };
          result.ok().context("Presenting swap chain failed")?;
 +        self.force_full_present = false;
-         SUCCESSFUL_PRESENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         SUCCESSFUL_PRESENTS.fetch_add(1, Ordering::Relaxed);
          Ok(())
      }
-@@ -543,6 +585,7 @@ impl DirectXRenderer {
+@@ -676,6 +721,7 @@ impl D3D11Renderer {
          }
          self.devices = Some(devices);
          self.resources = Some(resources);
@@ -1313,20 +1710,14 @@ index aad29d1dad..6c49c49df3 100644
          self.globals = globals;
          self.pipelines = pipelines;
          self.direct_composition = direct_composition;
-@@ -560,15 +603,37 @@ impl DirectXRenderer {
-             // and likely lack the textures it needs, or recovery is still pending
-             return Ok(());
-         }
--        if let (Some(timer), Some(devices)) = (self.gpu_frame_timer.as_mut(), self.devices.as_ref()) {
-+        if let (Some(timer), Some(devices)) = (self.gpu_frame_timer.as_mut(), self.devices.as_ref())
-+        {
+@@ -698,13 +744,33 @@ impl D3D11Renderer {
+         {
              timer.begin_frame(&devices.device_context);
          }
 +        let render_started = std::time::Instant::now();
-         let draw_result = self.render(scene, background_appearance);
--        if let (Some(timer), Some(devices)) = (self.gpu_frame_timer.as_mut(), self.devices.as_ref()) {
-+        if let (Some(timer), Some(devices)) = (self.gpu_frame_timer.as_mut(), self.devices.as_ref())
-+        {
+         let draw_result = self.render(scene, clear_color(background_appearance));
+         if let (Some(timer), Some(devices)) = (self.gpu_frame_timer.as_mut(), self.devices.as_ref())
+         {
              timer.end_frame(&devices.device_context);
          }
 +        // A frame that is not presented leaves the screen behind the scene, so
@@ -1349,23 +1740,18 @@ index aad29d1dad..6c49c49df3 100644
 +    }
 +
 +    /// Cumulative CPU time per frame stage (local Echo extension).
-+    pub(crate) fn renderer_cpu_statistics(&self) -> RendererCpuStatistics {
++    pub fn renderer_cpu_statistics(&self) -> RendererCpuStatistics {
 +        self.cpu_statistics
      }
  
-     /// Clear the render target for `background_appearance` and encode every
-@@ -581,6 +646,7 @@ impl DirectXRenderer {
-         scene: &Scene,
-         background_appearance: WindowBackgroundAppearance,
-     ) -> Result<()> {
+     /// Clear the render target to `clear_color` and encode every
+@@ -713,9 +779,14 @@ impl D3D11Renderer {
+     /// [`render_to_image`](Self::render_to_image) (which reads the target back
+     /// instead), so the two cannot drift.
+     pub(crate) fn render(&mut self, scene: &Scene, clear_color: [f32; 4]) -> Result<()> {
 +        self.frame_upload_nanos = 0;
          let depth_scale = quad_depth_scale(scene.quads.len());
-         self.pre_draw(
-             &match background_appearance {
-@@ -589,7 +655,11 @@ impl DirectXRenderer {
-             },
-             depth_scale,
-         )?;
+         self.pre_draw(&clear_color, depth_scale)?;
 +        let upload_started = std::time::Instant::now();
          self.upload_scene_buffers(scene)?;
 +        self.frame_upload_nanos = duration_nanos(upload_started.elapsed());
@@ -1374,7 +1760,7 @@ index aad29d1dad..6c49c49df3 100644
  
          let annotation = self
              .devices
-@@ -784,6 +854,7 @@ impl DirectXRenderer {
+@@ -939,6 +1010,7 @@ impl D3D11Renderer {
          }
          self.width = width;
          self.height = height;
@@ -1382,7 +1768,7 @@ index aad29d1dad..6c49c49df3 100644
  
          // Clear the render target before resizing
          let devices = self.devices.as_ref().context("devices missing")?;
-@@ -859,6 +930,10 @@ impl DirectXRenderer {
+@@ -1015,6 +1087,10 @@ impl D3D11Renderer {
              self.pipelines
                  .path_paints
                  .write(&devices.device, &devices.device_context, &paints)?;
@@ -1393,8 +1779,8 @@ index aad29d1dad..6c49c49df3 100644
              let buffers = [
                  self.pipelines.path_curves.view.clone(),
                  self.pipelines.path_paints.view.clone(),
-@@ -2377,3 +2452,34 @@ mod dxgi {
-         ))
+@@ -2389,3 +2465,35 @@ pub(crate) mod shader_resources {
+         Ok(bytes)
      }
  }
 +
@@ -1411,7 +1797,8 @@ index aad29d1dad..6c49c49df3 100644
 +        + size_of_val(scene.underlines.as_slice())
 +        + size_of_val(scene.monochrome_sprites.as_slice())
 +        + size_of_val(scene.subpixel_sprites.as_slice())
-+        + size_of_val(scene.polychrome_sprites.as_slice())) as u64
++        + size_of_val(scene.polychrome_sprites.as_slice())
++        + size_of_val(scene.painted_texts.as_slice())) as u64
 +}
 +
 +/// `region` as a back-buffer rectangle, grown to whole pixels and clipped to
@@ -1428,25 +1815,6 @@ index aad29d1dad..6c49c49df3 100644
 +        bottom,
 +    })
 +}
-diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index 07f3d1e96c..d5b6ebc6ff 100644
---- a/crates/gpui_windows/src/window.rs
-+++ b/crates/gpui_windows/src/window.rs
-@@ -1086,6 +1086,14 @@ impl PlatformWindow for WindowsWindow {
-         self.state.renderer.borrow().gpu_frame_statistics()
-     }
- 
-+    fn set_present_damage(&self, regions: Option<&[Bounds<ScaledPixels>]>) {
-+        self.state.renderer.borrow_mut().set_present_damage(regions);
-+    }
-+
-+    fn renderer_cpu_statistics(&self) -> Option<RendererCpuStatistics> {
-+        Some(self.state.renderer.borrow().renderer_cpu_statistics())
-+    }
-+
-     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
-         let scale_factor = self.state.scale_factor.get();
-         let caret_position = POINT {
 -- 
 2.56.1.windows.1
 

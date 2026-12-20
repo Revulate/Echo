@@ -38,6 +38,7 @@ pub mod fakemsg_core;
 pub mod filters;
 pub mod filters_replace;
 pub mod followed_live;
+pub mod gpui_http;
 pub mod highlight_decision;
 pub mod highlight_priority;
 pub mod history;

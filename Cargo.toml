@@ -20,9 +20,8 @@ repository = "https://github.com/Revulate/Echo"
 # GPUI framework from Zed, pinned to one commit; `[patch]` at the end of this
 # file builds it from the local fork (docs/GPUI_FORK.md). build.rs and
 # scripts/setup-gpui-fork.* read the revision from these one-line entries.
-gpui = { git = "https://github.com/zed-industries/zed", rev = "7279c76ef71d45504d7cfea00ee054f852ca0fbf" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "7279c76ef71d45504d7cfea00ee054f852ca0fbf", features = ["wayland", "x11"] }
-reqwest_client = { git = "https://github.com/zed-industries/zed", rev = "7279c76ef71d45504d7cfea00ee054f852ca0fbf" }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "b3503fcd910f715554969a4750b737d0d81e1654" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "b3503fcd910f715554969a4750b737d0d81e1654", features = ["wayland", "x11"] }
 
 ahash = "0.8"
 base64 = "0.23"
@@ -81,7 +80,6 @@ repository.workspace = true
 
 [dependencies]
 gpui.workspace = true
-reqwest_client.workspace = true
 gpui_platform.workspace = true
 raw-window-handle = "0.6"
 
@@ -391,7 +389,6 @@ harness = false
 # revision plus the patches documented in `docs/GPUI_FORK.md`, including the
 # diagnostic GPU timestamp extension. Keeping this path relative makes local and CI
 # resolution identical and avoids machine-specific Cargo metadata.
-[patch."https://github.com/zed-industries/zed"]
+[patch."https://github.com/zed-industries/gpui"]
 gpui = { path = "../zed-gpui-fork/crates/gpui" }
 gpui_platform = { path = "../zed-gpui-fork/crates/gpui_platform" }
-reqwest_client = { path = "../zed-gpui-fork/crates/reqwest_client" }

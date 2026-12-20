@@ -1,93 +1,32 @@
-From 3c0f046c4a34bfe743b177c8e515b3a8cbd7c60a Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Wed, 23 Sep 2026 03:10:45 -0700
+From 2f13ae8f542c9d4add91b0da15c520b215e7b10a Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:50:12 -0700
 Subject: [PATCH] feat(gpui): platform-backed bidi text geometry and visual
  range spans
 
-Add `ShapedLine::visual_spans_for_range`, which turns a logical UTF-8 byte
-range into sorted, disjoint visual spans, plus checked caret APIs
-(`x_for_index_with_affinity_checked`, `caret_for_x` with affinity) and
-`bidi_geometry_complete`.
-
-On Windows, `LineLayout` now carries interaction geometry separately from
-glyph ink: `VisualCell`s and leading/trailing `Caret`s at every editable
-DirectWrite cluster boundary. Boundaries come from DirectWrite's cluster
-map intersected with Unicode extended-grapheme boundaries, so fallback
-font splits never expose the inside of a combining sequence, ZWJ emoji or
-variation selector, while ligatures stay grouped. Cells come from
-`IDWriteTextLayout::HitTestTextRange` and carets from
-`HitTestTextPosition`, so selection, hit testing and caret lookup no
-longer infer rectangles from glyph origins. These per-cluster queries run
-only for lines with an odd-bidi-level run; plain LTR text keeps the old
-glyph path. The shaper honors `baselineOriginX`, `bidiLevel`, advances and
-offsets when placing RTL glyphs, maps cluster-map entries to glyphs by
-their first UTF-16 offset instead of `ClusterAnalyzer`, and uses
-`widthIncludingTrailingWhitespace` as the line width.
-
-Range and caret queries recover independently per cluster: two endpoint
-carets synthesize a missing range, the direction-aware union of range
-cells synthesizes a missing caret pair. Anything less degrades the line:
-`bidi_geometry_complete` is false, one bounded warning is logged, and the
-geometry APIs fail closed instead of returning logical-glyph positions.
-A debug-only `GPUI_DIRECTWRITE_TEXT_GEOMETRY_FAULT` seam exercises these
-paths; release builds construct only `GeometryFaultInjection::None`.
-
-Every shaped glyph also carries a monotonic source-order advance
-(`logical_x`, `logical_advance`) independent of its physical ink origin.
-Line splits, including `ShapedLineCursor`, keep the physical bidi glyph
-order and carry these fields, and wrapping is refused for lines with a
-DirectWrite bidi run (reporting the full unwrapped width). macOS and wgpu
-keep the glyph-based fallback.
-
-DirectWrite draws tabs as zero-glyph runs whose cluster map points at a
-glyph the run does not have, so those runs skip the cluster-map path.
-As upstream does, each tab keeps an invisible space glyph; here it sits
-at the tab's native hit-test box and carries the native tab width as its
-logical advance, and each tab is its own editable cluster, so tabs keep
-their advance and caret mapping in LTR and bidi lines alike. Upstream's
-`tabs_preserve_native_advances_and_cursor` test checks LTR lines against
-logical advances as before and checks bidi lines against DirectWrite's
-own leading caret and tab cell width, since this geometry reports
-physical carets.
-
-`examples/platform_text_geometry.rs` (Windows, real platform text system,
-now including tab lines) and `examples/visual_range_spans.rs`
-(platform-independent fallback) exercise the contract. The obsolete
-`ClusterAnalyzer` unit test is removed with the type it tested, and the
-upstream `ShapedLine` tests in `text_system/line.rs` that build
-`LineLayout` and `ShapedGlyph` literals fill the new geometry fields, so
-gpui's lib tests compile again.
-
-Squashes 0b00bb9239, 8ff7e2b809, df47e512fb, 712e91f7fc, ce3576ed6d
-(without its Cargo.lock hunk), fcd3de273d and 5fd7b007a2.
-
-Rebased onto Zed 7279c76ef7: `LineLayout::split_at` normalizes the
-halves' physical origins only for lines with bidi runs or glyphs out of
-byte order. Other lines split as upstream does, shifting the suffix by
-the boundary glyph's x, so they agree with the `ShapedLineCursor` fast
-path, which takes exactly those lines.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  crates/gpui/Cargo.toml                        |   4 +
- .../gpui/examples/platform_text_geometry.rs   | 608 ++++++++++++
- crates/gpui/examples/visual_range_spans.rs    |  97 ++
- crates/gpui/src/platform.rs                   |   6 +
- crates/gpui/src/text_system/line.rs           | 138 ++-
- crates/gpui/src/text_system/line_layout.rs    | 537 ++++++++++-
- crates/gpui_apple/src/text_system.rs          |   8 +
- crates/gpui_wgpu/src/cosmic_text_system.rs    |  12 +
- crates/gpui_windows/Cargo.toml                |   1 +
- crates/gpui_windows/src/direct_write.rs       | 907 +++++++++++++-----
- 10 files changed, 2056 insertions(+), 262 deletions(-)
+ .../gpui/examples/platform_text_geometry.rs   | 608 ++++++++++++++++++
+ crates/gpui/examples/visual_range_spans.rs    |  97 +++
+ crates/gpui/src/elements/text.rs              |   2 +
+ crates/gpui/src/platform.rs                   |  17 +-
+ crates/gpui/src/text_system/line.rs           | 136 +++-
+ crates/gpui/src/text_system/line_layout.rs    | 540 +++++++++++++++-
+ crates/gpui_platform_apple/src/text_system.rs |   8 +
+ .../gpui_platform_web/src/run_replacements.rs |   8 +
+ crates/gpui_platform_web/src/text_system.rs   |   2 +
+ crates/gpui_platform_windows/Cargo.toml       |   1 +
+ .../gpui_platform_windows/src/direct_write.rs | 548 +++++++++++++++-
+ .../src/cosmic_text_system.rs                 |  12 +
+ 13 files changed, 1935 insertions(+), 48 deletions(-)
  create mode 100644 crates/gpui/examples/platform_text_geometry.rs
  create mode 100644 crates/gpui/examples/visual_range_spans.rs
 
 diff --git a/crates/gpui/Cargo.toml b/crates/gpui/Cargo.toml
-index 3300a44505..dcbab71c39 100644
+index 14b84af8..836ba6c8 100644
 --- a/crates/gpui/Cargo.toml
 +++ b/crates/gpui/Cargo.toml
-@@ -304,3 +304,7 @@ path = "examples/view_example/view_example_main.rs"
+@@ -314,3 +314,7 @@ path = "examples/view_example/view_example_main.rs"
  [[example]]
  name = "toggle_headless"
  path = "examples/toggle_headless.rs"
@@ -97,7 +36,7 @@ index 3300a44505..dcbab71c39 100644
 +path = "examples/platform_text_geometry.rs"
 diff --git a/crates/gpui/examples/platform_text_geometry.rs b/crates/gpui/examples/platform_text_geometry.rs
 new file mode 100644
-index 0000000000..acb2a6a4f9
+index 00000000..50c2e0e5
 --- /dev/null
 +++ b/crates/gpui/examples/platform_text_geometry.rs
 @@ -0,0 +1,608 @@
@@ -390,8 +329,8 @@ index 0000000000..acb2a6a4f9
 +            .map(|glyph| glyph.position.x)
 +            .collect::<Vec<_>>();
 +        assert!(
-+            rtl_origins.windows(2).all(|pair| pair[0] > pair[1]),
-+            "RTL glyph origins must descend in DirectWrite logical order: {rtl_origins:?}"
++            rtl_origins.windows(2).all(|pair| pair[0] < pair[1]),
++            "RTL glyph origins must ascend in visual left-to-right order: {rtl_origins:?}"
 +        );
 +
 +        let pure_rtl = "אבגדה";
@@ -638,8 +577,8 @@ index 0000000000..acb2a6a4f9
 +        .map(|glyph| glyph.position.x)
 +        .collect::<Vec<_>>();
 +    assert!(
-+        rtl_origins.windows(2).all(|pair| pair[0] > pair[1]),
-+        "{label}: physical RTL glyph origins remain descending, not logical-repainted: {rtl_origins:?}"
++        rtl_origins.windows(2).all(|pair| pair[0] < pair[1]),
++        "{label}: physical RTL glyph origins remain ascending in visual order: {rtl_origins:?}"
 +    );
 +}
 +
@@ -711,7 +650,7 @@ index 0000000000..acb2a6a4f9
 +}
 diff --git a/crates/gpui/examples/visual_range_spans.rs b/crates/gpui/examples/visual_range_spans.rs
 new file mode 100644
-index 0000000000..6468cff91a
+index 00000000..53c91ffa
 --- /dev/null
 +++ b/crates/gpui/examples/visual_range_spans.rs
 @@ -0,0 +1,97 @@
@@ -721,7 +660,7 @@ index 0000000000..6468cff91a
 +//! constructs visual glyph positions so the range algorithm can be checked
 +//! without opening a window or relying on a platform text system.
 +
-+use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point, px};
++use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedGlyphs, ShapedRun, point, px};
 +
 +fn glyph(x: f32, index: usize) -> ShapedGlyph {
 +    ShapedGlyph {
@@ -742,7 +681,7 @@ index 0000000000..6468cff91a
 +        descent: px(4.),
 +        runs: vec![ShapedRun {
 +            font_id: FontId(0),
-+            glyphs,
++            glyphs: ShapedGlyphs::from_vec(glyphs),
 +        }],
 +        visual_cells: Vec::new(),
 +        carets: Vec::new(),
@@ -812,20 +751,50 @@ index 0000000000..6468cff91a
 +
 +    println!("visual range span diagnostic passed");
 +}
+diff --git a/crates/gpui/src/elements/text.rs b/crates/gpui/src/elements/text.rs
+index b73e223c..2ba8f7d8 100644
+--- a/crates/gpui/src/elements/text.rs
++++ b/crates/gpui/src/elements/text.rs
+@@ -1618,6 +1618,8 @@ mod tests {
+             .map(|(column, (index, _))| ShapedGlyph {
+                 id: GlyphId(1),
+                 position: point(px(column as f32 * 10.), Pixels::ZERO),
++                logical_x: px(column as f32 * 10.),
++                logical_advance: px(10.),
+                 index,
+                 is_emoji: false,
+             })
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 0daca7bc1f..57a55065f4 100644
+index decf2128..5003c41e 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -1737,6 +1737,8 @@ impl PlatformTextSystem for NoopTextSystem {
+@@ -2052,17 +2052,20 @@ impl PlatformTextSystem for NoopTextSystem {
+         let mut glyphs = crate::ShapedGlyphs::default();
+         for (ix, c) in text.char_indices() {
+             if let Some(glyph) = self.glyph_for_char(FontId(0), c) {
++                let advance = if glyph.0 == 2 {
++                    em_width * 2.0
++                } else {
++                    em_width
++                };
                  glyphs.push(ShapedGlyph {
                      id: glyph,
                      position: point(position, px(0.)),
 +                    logical_x: position,
-+                    logical_advance: em_width,
++                    logical_advance: advance,
                      index: ix,
                      is_emoji: glyph.0 == 2,
                  });
-@@ -1765,6 +1767,10 @@ impl PlatformTextSystem for NoopTextSystem {
+-                if glyph.0 == 2 {
+-                    position += em_width * 2.0;
+-                } else {
+-                    position += em_width;
+-                }
++                position += advance;
+             } else {
+                 position += em_width
+             }
+@@ -2083,6 +2086,10 @@ impl PlatformTextSystem for NoopTextSystem {
              ascent: font_size * (metrics.ascent / metrics.units_per_em as f32),
              descent: font_size * (metrics.descent / metrics.units_per_em as f32),
              runs,
@@ -837,11 +806,11 @@ index 0daca7bc1f..57a55065f4 100644
          }
      }
 diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
-index 1b0c8e6df4..9241585aa9 100644
+index 8fb0ebe2..d056ce56 100644
 --- a/crates/gpui/src/text_system/line.rs
 +++ b/crates/gpui/src/text_system/line.rs
-@@ -65,13 +65,17 @@ impl ShapedLine {
-             .is_sorted();
+@@ -67,13 +67,17 @@ impl ShapedLine {
+         let byte_ordered = self.layout.is_byte_ordered();
          ShapedLineCursor {
              line: self,
 -            unordered_remainder: (!byte_ordered).then(|| self.clone()),
@@ -859,7 +828,7 @@ index 1b0c8e6df4..9241585aa9 100644
          }
      }
  
-@@ -88,16 +92,38 @@ impl ShapedLine {
+@@ -90,16 +94,38 @@ impl ShapedLine {
          self.layout.width
      }
  
@@ -898,7 +867,7 @@ index 1b0c8e6df4..9241585aa9 100644
              len,
          });
          self
-@@ -185,13 +211,16 @@ impl ShapedLine {
+@@ -175,13 +201,16 @@ impl ShapedLine {
  
      /// Split this shaped line at a byte index, returning `(prefix, suffix)`.
      ///
@@ -917,7 +886,7 @@ index 1b0c8e6df4..9241585aa9 100644
      pub fn split_at(&self, byte_index: usize) -> (ShapedLine, ShapedLine) {
          let (left_layout, right_layout) = self.layout.split_at(byte_index);
  
-@@ -274,6 +303,7 @@ pub struct ShapedLineCursor<'a> {
+@@ -264,6 +293,7 @@ pub struct ShapedLineCursor<'a> {
      decoration_index: usize,
      decoration_offset: u32,
      x_offset: Pixels,
@@ -925,7 +894,7 @@ index 1b0c8e6df4..9241585aa9 100644
  }
  
  impl<'a> ShapedLineCursor<'a> {
-@@ -296,6 +326,7 @@ impl<'a> ShapedLineCursor<'a> {
+@@ -286,15 +316,18 @@ impl<'a> ShapedLineCursor<'a> {
          );
          let previous_index = self.byte_index;
          let previous_x = self.x_offset;
@@ -933,7 +902,10 @@ index 1b0c8e6df4..9241585aa9 100644
          if let Some(remainder) = &mut self.unordered_remainder {
              let (piece, rest) = remainder.split_at(byte_index - previous_index);
              *remainder = rest;
-@@ -305,6 +336,7 @@ impl<'a> ShapedLineCursor<'a> {
+             self.byte_index = byte_index;
+             self.x_offset = self.line.layout.x_for_index(byte_index);
++            self.logical_x_offset = self.line.layout.logical_x_for_index(byte_index);
+             return piece;
          }
          let mut runs = Vec::new();
          let mut next_x = self.line.layout.width;
@@ -941,7 +913,7 @@ index 1b0c8e6df4..9241585aa9 100644
          while let Some(run) = self.line.layout.runs.get(self.run_index) {
              let start = self.glyph_index;
              while let Some(glyph) = run.glyphs.get(self.glyph_index) {
-@@ -322,6 +354,8 @@ impl<'a> ShapedLineCursor<'a> {
+@@ -312,6 +345,8 @@ impl<'a> ShapedLineCursor<'a> {
                          .map(|glyph| crate::ShapedGlyph {
                              id: glyph.id,
                              position: point(glyph.position.x - previous_x, glyph.position.y),
@@ -950,7 +922,7 @@ index 1b0c8e6df4..9241585aa9 100644
                              index: glyph.index - previous_index,
                              is_emoji: glyph.is_emoji,
                          })
-@@ -330,6 +364,7 @@ impl<'a> ShapedLineCursor<'a> {
+@@ -320,6 +355,7 @@ impl<'a> ShapedLineCursor<'a> {
              }
              if let Some(glyph) = run.glyphs.get(self.glyph_index) {
                  next_x = glyph.position.x;
@@ -958,7 +930,7 @@ index 1b0c8e6df4..9241585aa9 100644
                  break;
              }
              self.run_index += 1;
-@@ -361,6 +396,7 @@ impl<'a> ShapedLineCursor<'a> {
+@@ -351,6 +387,7 @@ impl<'a> ShapedLineCursor<'a> {
          }
          self.byte_index = byte_index;
          self.x_offset = next_x;
@@ -966,7 +938,7 @@ index 1b0c8e6df4..9241585aa9 100644
          ShapedLine {
              layout: Arc::new(LineLayout {
                  font_size: self.line.layout.font_size,
-@@ -368,6 +404,10 @@ impl<'a> ShapedLineCursor<'a> {
+@@ -358,6 +395,10 @@ impl<'a> ShapedLineCursor<'a> {
                  ascent: self.line.layout.ascent,
                  descent: self.line.layout.descent,
                  runs,
@@ -977,163 +949,46 @@ index 1b0c8e6df4..9241585aa9 100644
                  len: byte_index - previous_index,
              }),
              text: SharedString::new(&self.line.text[previous_index..byte_index]),
-@@ -565,14 +605,15 @@ fn paint_line(
-             ),
-             origin.y,
-         );
--        let mut prev_glyph_position = Point::default();
-+        let mut prev_glyph_x = px(0.);
-         let mut max_glyph_size = size(px(0.), px(0.));
-         let mut first_glyph_x = origin.x;
-         for (run_ix, run) in layout.runs.iter().enumerate() {
-             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
- 
-             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
--                glyph_origin.x += glyph.position.x - prev_glyph_position.x;
-+                let glyph_x = glyph.position.x;
-+                glyph_origin.x += glyph_x - prev_glyph_x;
-                 if glyph_ix == 0 && run_ix == 0 {
-                     first_glyph_x = glyph_origin.x;
-                 }
-@@ -588,7 +629,7 @@ fn paint_line(
-                         paint_underline(
-                             underline_range.clone(),
-                             *underline_origin,
--                            glyph_origin.x - underline_origin.x,
-+                            nonnegative_row_width(glyph_origin.x - underline_origin.x),
-                             underline_style,
-                             window,
-                         );
-@@ -607,7 +648,7 @@ fn paint_line(
-                         };
-                         window.paint_strikethrough(
-                             *strikethrough_origin,
--                            glyph_origin.x - strikethrough_origin.x,
-+                            nonnegative_row_width(glyph_origin.x - strikethrough_origin.x),
-                             strikethrough_style,
-                         );
-                         if glyph.index < run_end {
-@@ -621,14 +662,14 @@ fn paint_line(
-                     glyph_origin.x = aligned_origin_x(
-                         origin,
-                         align_width.unwrap_or(layout.width),
--                        glyph.position.x,
-+                        glyph_x,
-                         &align,
-                         layout,
-                         wraps.peek(),
-                     );
-                     glyph_origin.y += line_height;
-                 }
--                prev_glyph_position = glyph.position;
-+                prev_glyph_x = glyph_x;
- 
-                 let mut finished_underline: Option<(Point<Pixels>, UnderlineStyle, Range<usize>)> =
-                     None;
-@@ -703,7 +744,7 @@ fn paint_line(
-                     paint_underline(
-                         underline_range,
-                         underline_origin,
--                        glyph_origin.x - underline_origin.x,
-+                        nonnegative_row_width(glyph_origin.x - underline_origin.x),
-                         &underline_style,
-                         window,
-                     );
-@@ -717,7 +758,7 @@ fn paint_line(
-                     };
-                     window.paint_strikethrough(
-                         strikethrough_origin,
--                        glyph_origin.x - strikethrough_origin.x,
-+                        nonnegative_row_width(glyph_origin.x - strikethrough_origin.x),
-                         &strikethrough_style,
-                     );
-                 }
-@@ -766,7 +807,7 @@ fn paint_line(
-             paint_underline(
-                 underline_range,
-                 underline_start,
--                last_line_end_x - underline_start.x,
-+                nonnegative_row_width(last_line_end_x - underline_start.x),
-                 &underline_style,
-                 window,
-             );
-@@ -778,7 +819,7 @@ fn paint_line(
-             };
-             window.paint_strikethrough(
-                 strikethrough_start,
--                last_line_end_x - strikethrough_start.x,
-+                nonnegative_row_width(last_line_end_x - strikethrough_start.x),
-                 &strikethrough_style,
-             );
+@@ -631,7 +672,7 @@ fn paint_line(
+                             paint_underline(
+                                 underline_range,
+                                 point(start, underline_y),
+-                                glyph_x - start,
++                                nonnegative_row_width(glyph_x - start),
+                                 &underline_style,
+                                 window,
+                             );
+@@ -641,7 +682,7 @@ fn paint_line(
+                             let start = decoration_start(start, glyph_x, layout.font_size);
+                             window.paint_strikethrough(
+                                 point(start, strikethrough_y),
+-                                glyph_x - start,
++                                nonnegative_row_width(glyph_x - start),
+                                 &strikethrough_style,
+                             );
+                         }
+@@ -689,14 +730,18 @@ fn paint_line(
+                 paint_underline(
+                     range,
+                     point(start, underline_y),
+-                    end - start,
++                    nonnegative_row_width(end - start),
+                     &style,
+                     window,
+                 );
+             }
+             if let Some((start, style)) = current_strikethrough {
+                 let start = decoration_start(start, end, layout.font_size);
+-                window.paint_strikethrough(point(start, strikethrough_y), end - start, &style);
++                window.paint_strikethrough(
++                    point(start, strikethrough_y),
++                    nonnegative_row_width(end - start),
++                    &style,
++                );
+             }
          }
-@@ -823,13 +864,14 @@ fn paint_line_background(
-             ),
-             origin.y,
-         );
--        let mut prev_glyph_position = Point::default();
-+        let mut prev_glyph_x = px(0.);
-         let mut max_glyph_size = size(px(0.), px(0.));
-         for (run_ix, run) in layout.runs.iter().enumerate() {
-             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
  
-             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
--                glyph_origin.x += glyph.position.x - prev_glyph_position.x;
-+                let glyph_x = glyph.position.x;
-+                glyph_origin.x += glyph_x - prev_glyph_x;
- 
-                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
-                     wraps.next();
-@@ -841,7 +883,10 @@ fn paint_line_background(
-                         window.paint_quad(fill(
-                             Bounds {
-                                 origin: *background_origin,
--                                size: size(glyph_origin.x - background_origin.x, line_height),
-+                                size: size(
-+                                    nonnegative_row_width(glyph_origin.x - background_origin.x),
-+                                    line_height,
-+                                ),
-                             },
-                             *background_color,
-                         ));
-@@ -856,14 +901,14 @@ fn paint_line_background(
-                     glyph_origin.x = aligned_origin_x(
-                         origin,
-                         align_width.unwrap_or(layout.width),
--                        glyph.position.x,
-+                        glyph_x,
-                         &align,
-                         layout,
-                         wraps.peek(),
-                     );
-                     glyph_origin.y += line_height;
-                 }
--                prev_glyph_position = glyph.position;
-+                prev_glyph_x = glyph_x;
- 
-                 let mut finished_background: Option<(Point<Pixels>, Hsla)> = None;
-                 if glyph.index >= run_end {
-@@ -898,7 +943,7 @@ fn paint_line_background(
-                 }
- 
-                 if let Some((mut background_origin, background_color)) = finished_background {
--                    let width = glyph_origin.x - background_origin.x;
-+                    let width = nonnegative_row_width(glyph_origin.x - background_origin.x);
-                     if background_origin.x == glyph_origin.x {
-                         background_origin.x -= max_glyph_size.width.half();
-                     };
-@@ -927,7 +972,10 @@ fn paint_line_background(
-             window.paint_quad(fill(
-                 Bounds {
-                     origin: background_origin,
--                    size: size(last_line_end_x - background_origin.x, line_height),
-+                    size: size(
-+                        nonnegative_row_width(last_line_end_x - background_origin.x),
-+                        line_height,
-+                    ),
-                 },
-                 background_color,
-             ));
-@@ -960,6 +1008,14 @@ fn aligned_origin_x(
+@@ -723,6 +768,14 @@ fn decoration_start(start: Pixels, end: Pixels, font_size: Pixels) -> Pixels {
      }
  }
  
@@ -1145,10 +1000,28 @@ index 1b0c8e6df4..9241585aa9 100644
 +    width.max(Pixels::ZERO)
 +}
 +
- #[cfg(test)]
- mod tests {
-     use super::*;
-@@ -982,6 +1038,8 @@ mod tests {
+ fn paint_line_background(
+     line: PlacedLine<'_>,
+     decoration_runs: &[DecorationRun],
+@@ -763,7 +816,7 @@ fn paint_line_background(
+                         window.paint_quad(fill(
+                             Bounds {
+                                 origin: point(start, row_y),
+-                                size: size(glyph_x - start, line_height),
++                                size: size(nonnegative_row_width(glyph_x - start), line_height),
+                             },
+                             background_color,
+                         ));
+@@ -777,7 +830,7 @@ fn paint_line_background(
+                 window.paint_quad(fill(
+                     Bounds {
+                         origin: point(start, row_y),
+-                        size: size(end - start, line_height),
++                        size: size(nonnegative_row_width(end - start), line_height),
+                     },
+                     background_color,
+                 ));
+@@ -812,6 +865,8 @@ mod tests {
              .map(|&(index, x)| ShapedGlyph {
                  id: GlyphId(0),
                  position: point(px(x), px(0.0)),
@@ -1157,7 +1030,7 @@ index 1b0c8e6df4..9241585aa9 100644
                  index,
                  is_emoji: false,
              })
-@@ -997,6 +1055,10 @@ mod tests {
+@@ -827,6 +882,10 @@ mod tests {
                      font_id: FontId(0),
                      glyphs: shaped_glyphs,
                  }],
@@ -1168,7 +1041,7 @@ index 1b0c8e6df4..9241585aa9 100644
                  len: text.len(),
              }),
              text: SharedString::new(text),
-@@ -1384,18 +1446,24 @@ mod tests {
+@@ -1388,18 +1447,24 @@ mod tests {
                              ShapedGlyph {
                                  id: GlyphId(0),
                                  position: point(px(0.0), px(0.0)),
@@ -1193,7 +1066,7 @@ index 1b0c8e6df4..9241585aa9 100644
                                  index: 2,
                                  is_emoji: false,
                              },
-@@ -1407,24 +1475,34 @@ mod tests {
+@@ -1411,24 +1476,34 @@ mod tests {
                              ShapedGlyph {
                                  id: GlyphId(0),
                                  position: point(px(30.0), px(0.0)),
@@ -1218,7 +1091,7 @@ index 1b0c8e6df4..9241585aa9 100644
                                  index: 5,
                                  is_emoji: false,
                              },
-                         ],
+                         ]),
                      },
                  ],
 +                visual_cells: Vec::new(),
@@ -1228,16 +1101,27 @@ index 1b0c8e6df4..9241585aa9 100644
                  len: 6,
              }),
              text: "abcdef".into(),
-@@ -1589,6 +1667,8 @@ mod tests {
-         let mut width = px(0.);
-         for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-             glyph.position.x = width;
-+            glyph.logical_x = width;
-+            glyph.logical_advance = advance;
-             width += advance;
+@@ -1595,9 +1670,16 @@ mod tests {
+         let mut runs = layout.runs.clone();
+         // Multiplied, not summed, like the shaper positions glyphs exactly.
+         let mut glyph_count = 0;
+-        for position in runs.iter_mut().flat_map(|run| run.glyphs.positions_mut()) {
+-            position.x = advance * glyph_count as f32;
+-            glyph_count += 1;
++        for run in &mut runs {
++            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
++            for glyph in &mut glyphs {
++                let x = advance * glyph_count as f32;
++                glyph.position.x = x;
++                glyph.logical_x = x;
++                glyph.logical_advance = advance;
++                glyph_count += 1;
++            }
++            run.glyphs = ShapedGlyphs::from_vec(glyphs);
          }
+         let width = advance * glyph_count as f32;
          line.layout = Arc::new(LineLayout {
-@@ -1597,6 +1677,10 @@ mod tests {
+@@ -1606,6 +1688,10 @@ mod tests {
              ascent: layout.ascent,
              descent: layout.descent,
              runs,
@@ -1248,7 +1132,47 @@ index 1b0c8e6df4..9241585aa9 100644
              len: layout.len,
          });
          line
-@@ -1630,18 +1714,24 @@ mod tests {
+@@ -1756,6 +1842,10 @@ mod tests {
+             width: px(8.) * cells.len(),
+             len: cells.len() * 2,
+             runs: Vec::new(),
++            visual_cells: Vec::new(),
++            carets: Vec::new(),
++            has_bidi_runs: false,
++            bidi_geometry_complete: true,
+         };
+         let mut wraps = SmallVec::new();
+         for (i, &source) in order.iter().enumerate() {
+@@ -1775,6 +1865,8 @@ mod tests {
+                 id: GlyphId(source as u32 + 1),
+                 index: 2 * source,
+                 position: point(px(8.) * i, px(0.)),
++                logical_x: px(8.) * i,
++                logical_advance: px(8.),
+                 is_emoji: false,
+             });
+         }
+@@ -1897,6 +1989,10 @@ mod tests {
+                 width: px(8.) * len,
+                 len,
+                 runs: Vec::new(),
++                visual_cells: Vec::new(),
++                carets: Vec::new(),
++                has_bidi_runs: false,
++                bidi_geometry_complete: true,
+             };
+             let split = len / 2;
+             for (range, font_id) in [(0..split, FontId(500)), (split..len, FontId(1))] {
+@@ -1908,6 +2004,8 @@ mod tests {
+                             index,
+                             is_emoji: false,
+                             position: point(px(8.) * index, offset),
++                            logical_x: px(8.) * index,
++                            logical_advance: px(8.),
+                         })
+                         .collect(),
+                 });
+@@ -2010,18 +2108,24 @@ mod tests {
                              ShapedGlyph {
                                  id: GlyphId(11),
                                  position: point(px(0.0), px(1.0)),
@@ -1273,7 +1197,7 @@ index 1b0c8e6df4..9241585aa9 100644
                                  index: 1,
                                  is_emoji: false,
                              },
-@@ -1653,18 +1743,26 @@ mod tests {
+@@ -2033,18 +2137,26 @@ mod tests {
                              ShapedGlyph {
                                  id: GlyphId(21),
                                  position: point(px(25.0), px(1.0)),
@@ -1290,7 +1214,7 @@ index 1b0c8e6df4..9241585aa9 100644
                                  index: 7,
                                  is_emoji: false,
                              },
-                         ],
+                         ]),
                      },
                  ],
 +                visual_cells: Vec::new(),
@@ -1301,10 +1225,19 @@ index 1b0c8e6df4..9241585aa9 100644
              }),
              text: "a😀bcdef".into(),
 diff --git a/crates/gpui/src/text_system/line_layout.rs b/crates/gpui/src/text_system/line_layout.rs
-index 21fadbe58d..3043d93f93 100644
+index 7d9fef46..9e1b05a5 100644
 --- a/crates/gpui/src/text_system/line_layout.rs
 +++ b/crates/gpui/src/text_system/line_layout.rs
-@@ -28,10 +28,56 @@ pub struct LineLayout {
+@@ -20,7 +20,7 @@ use unicode_segmentation::UnicodeSegmentation;
+ use super::LineWrapper;
+ 
+ /// A laid out and styled line of text
+-#[derive(Default, Debug)]
++#[derive(Debug)]
+ pub struct LineLayout {
+     /// The font size for this line
+     pub font_size: Pixels,
+@@ -32,10 +32,73 @@ pub struct LineLayout {
      pub descent: Pixels,
      /// The shaped runs that make up this line
      pub runs: Vec<ShapedRun>,
@@ -1324,6 +1257,23 @@ index 21fadbe58d..3043d93f93 100644
      pub len: usize,
  }
  
++impl Default for LineLayout {
++    fn default() -> Self {
++        Self {
++            font_size: Pixels::default(),
++            width: Pixels::default(),
++            ascent: Pixels::default(),
++            descent: Pixels::default(),
++            runs: Vec::new(),
++            visual_cells: Vec::new(),
++            carets: Vec::new(),
++            has_bidi_runs: false,
++            bidi_geometry_complete: true,
++            len: 0,
++        }
++    }
++}
++
 +/// One contiguous visual cell reported by the platform text shaper.
 +///
 +/// `source` is a logical UTF-8 byte interval. `visual` is normalized so `start <= end`, even for
@@ -1361,7 +1311,34 @@ index 21fadbe58d..3043d93f93 100644
  /// A run of text that has been shaped .
  #[derive(Debug, Clone)]
  pub struct ShapedRun {
-@@ -50,6 +96,15 @@ pub struct ShapedGlyph {
+@@ -144,13 +207,25 @@ impl ShapedGlyphs {
+         for glyph in &mut self.glyphs {
+             glyph.index += text_offset;
+             glyph.position.x += x_offset;
++            glyph.logical_x += x_offset;
+         }
+     }
+ 
+-    fn split_at_index(&self, byte_index: usize, x_offset: Pixels) -> (Self, Self) {
++    /// Sets a glyph's monotonic logical x coordinate without changing source byte indices.
++    pub fn set_logical_x(&mut self, glyph_ix: usize, logical_x: Pixels) {
++        self.glyphs[glyph_ix].logical_x = logical_x;
++    }
++
++    fn split_at_index(
++        &self,
++        byte_index: usize,
++        x_offset: Pixels,
++        logical_x_offset: Pixels,
++    ) -> (Self, Self) {
+         let rebase = |glyph: &ShapedGlyph| ShapedGlyph {
+             index: glyph.index - byte_index,
+             position: point(glyph.position.x - x_offset, glyph.position.y),
++            logical_x: glyph.logical_x - logical_x_offset,
+             ..*glyph
+         };
+         let (left, right) = match self.order {
+@@ -241,6 +316,15 @@ pub struct ShapedGlyph {
      /// The position of this glyph in its containing line.
      pub position: Point<Pixels>,
  
@@ -1377,10 +1354,10 @@ index 21fadbe58d..3043d93f93 100644
      /// The index of this glyph in the original text.
      pub index: usize,
  
-@@ -58,14 +113,141 @@ pub struct ShapedGlyph {
- }
+@@ -321,21 +405,301 @@ impl LineLayout {
+         padding_top + self.ascent
+     }
  
- impl LineLayout {
 +    /// Returns the visual advance spans occupied by a logical UTF-8 byte range.
 +    ///
 +    /// The spans are ordered from left to right and adjacent spans are coalesced. This differs
@@ -1510,29 +1487,23 @@ index 21fadbe58d..3043d93f93 100644
 +            return (x < self.width).then(|| self.closest_geometry_caret(x).index);
 +        }
 +
-         if x >= self.width {
-             None
-         } else {
-             for run in self.runs.iter().rev() {
-                 for glyph in run.glyphs.iter().rev() {
--                    if glyph.position.x <= x {
-+                    if glyph.logical_x <= x {
-                         return Some(glyph.index);
-                     }
-                 }
-@@ -77,20 +259,39 @@ impl LineLayout {
+         (x < self.width).then(|| PlacedRow::unwrapped(self, Point::default()).index_for_x(x))
+     }
+ 
      /// closest_index_for_x returns the character boundary closest to the given x coordinate
      /// (e.g. to handle aligning up/down arrow keys)
      pub fn closest_index_for_x(&self, x: Pixels) -> usize {
+-        PlacedRow::unwrapped(self, Point::default()).closest_index_for_x(x)
 +        if self.has_bidi_runs && !self.bidi_geometry_complete {
 +            // The legacy integer API cannot express an unavailable platform hit. Return its
 +            // conventional end-of-line sentinel rather than silently consulting logical glyph
 +            // coordinates; exact callers must use `caret_for_x` and this status field.
 +            return self.len;
 +        }
-+        return self
-+            .caret_for_x(x)
-+            .map_or_else(|| self.closest_legacy_index_for_x(x), |caret| caret.index);
++        self.caret_for_x(x).map_or_else(
++            || PlacedRow::unwrapped(self, Point::default()).closest_index_for_x(x),
++            |caret| caret.index,
++        )
 +    }
 +
 +    /// Resolves a physical coordinate to the complete logical caret identity, including its bidi
@@ -1540,33 +1511,12 @@ index 21fadbe58d..3043d93f93 100644
 +    pub fn caret_for_x(&self, x: Pixels) -> Option<Caret> {
 +        (self.bidi_geometry_complete && !self.carets.is_empty())
 +            .then(|| self.closest_geometry_caret(x).clone())
-+    }
-+
-+    fn closest_legacy_index_for_x(&self, x: Pixels) -> usize {
-         let mut prev_index = 0;
-         let mut prev_x = px(0.);
- 
-         for run in self.runs.iter() {
-             for glyph in run.glyphs.iter() {
--                if glyph.position.x >= x {
--                    if glyph.position.x - x < x - prev_x {
-+                if glyph.logical_x >= x {
-+                    if glyph.logical_x - x < x - prev_x {
-                         return glyph.index;
-                     } else {
-                         return prev_index;
-                     }
-                 }
-                 prev_index = glyph.index;
--                prev_x = glyph.position.x;
-+                prev_x = glyph.logical_x;
-             }
-         }
- 
-@@ -107,16 +308,142 @@ impl LineLayout {
+     }
  
      /// The x position of the character at the given index
      pub fn x_for_index(&self, index: usize) -> Pixels {
+-        self.glyph_for_index(index)
+-            .map_or(self.width, |at| self.glyph(at).position.x)
 +        let affinity = if index.min(self.len) == self.len {
 +            CaretAffinity::Trailing
 +        } else {
@@ -1619,7 +1569,14 @@ index 21fadbe58d..3043d93f93 100644
 +            }
 +        }
 +
-+        Some(self.logical_x_for_index(index))
++        if self.has_bidi_runs {
++            Some(self.logical_x_for_index(index))
++        } else {
++            Some(
++                self.glyph_for_index(index)
++                    .map_or(self.width, |at| self.glyph(at).position.x),
++            )
++        }
 +    }
 +
 +    /// Returns the monotonic source-order advance coordinate for an index.
@@ -1629,17 +1586,16 @@ index 21fadbe58d..3043d93f93 100644
 +    /// potentially discontiguous bidi caret position.
 +    pub fn logical_x_for_index(&self, index: usize) -> Pixels {
 +        let index = index.min(self.len);
-         for run in &self.runs {
-             for glyph in &run.glyphs {
-                 if glyph.index >= index {
--                    return glyph.position.x;
++        for run in &self.runs {
++            for glyph in &run.glyphs {
++                if glyph.index >= index {
 +                    return glyph.logical_x;
-                 }
-             }
-         }
-         self.width
-     }
- 
++                }
++            }
++        }
++        self.width
++    }
++
 +    /// The geometry hit-test policy is nearest physical caret. Exact ties first follow the
 +    /// containing cell's directional half, then choose the leading side and lower logical index.
 +    /// This keeps repeated pointer input deterministic while retaining both bidi-boundary sides.
@@ -1668,11 +1624,9 @@ index 21fadbe58d..3043d93f93 100644
 +                    .then_with(|| {
 +                        directional_target
 +                            .map(|target| usize::from((left.index, left.affinity) != target))
-+                            .cmp(
-+                                &directional_target.map(|target| {
-+                                    usize::from((right.index, right.affinity) != target)
-+                                }),
-+                            )
++                            .cmp(&directional_target.map(|target| {
++                                usize::from((right.index, right.affinity) != target)
++                            }))
 +                    })
 +                    .then_with(|| left.affinity.cmp(&right.affinity))
 +                    .then_with(|| left.index.cmp(&right.index))
@@ -1702,168 +1656,106 @@ index 21fadbe58d..3043d93f93 100644
 +                    .then_with(|| left.bidi_level.cmp(&right.bidi_level))
 +                    .then_with(|| left.source.start.cmp(&right.source.start))
 +            })
-+    }
-+
+     }
+ 
      /// The corresponding Font at the given index
-     pub fn font_id_for_index(&self, index: usize) -> Option<FontId> {
-         for run in &self.runs {
-@@ -136,10 +463,20 @@ impl LineLayout {
+@@ -351,9 +715,12 @@ impl LineLayout {
      /// - `suffix` contains glyphs for bytes `[byte_index, len)` with positions
      ///   shifted left so the first glyph starts at x=0, and byte indices rebased to 0.
      /// - `font_size`, `ascent`, and `descent` are copied to both halves.
-+    /// - A line with bidi runs or glyphs out of byte order is split in logical order instead,
-+    ///   and each half's physical glyph origins are normalized to start at x=0.
++    /// - A line with bidi runs is split in logical order instead, and each half's physical
++    ///   glyph origins are normalized to start at x=0 without retaining platform hit-test geometry.
      pub fn split_at(&self, byte_index: usize) -> (LineLayout, LineLayout) {
--        let x_offset = self.x_for_index(byte_index);
-+        let byte_ordered = self
-+            .runs
-+            .iter()
-+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
-+            .is_sorted();
-+        if byte_ordered && !self.has_bidi_runs {
-+            return self.split_byte_ordered_at(byte_index);
-+        }
-+
+         let ordered = self.is_byte_ordered();
+-        let x_offset = if ordered {
 +        let logical_x_offset = self.logical_x_for_index(byte_index);
- 
--        // Partition glyph runs. A single run may contribute glyphs to both halves.
-         let mut left_runs = Vec::new();
++        let x_offset = if ordered && !self.has_bidi_runs {
+             self.x_for_index(byte_index)
+         } else {
+             Pixels::ZERO
+@@ -364,7 +731,9 @@ impl LineLayout {
          let mut right_runs = Vec::new();
  
-@@ -158,7 +495,9 @@ impl LineLayout {
-                     .iter()
-                     .map(|g| ShapedGlyph {
-                         id: g.id,
--                        position: point(g.position.x - x_offset, g.position.y),
-+                        position: g.position,
-+                        logical_x: g.logical_x - logical_x_offset,
-+                        logical_advance: g.logical_advance,
-                         index: g.index - byte_index,
-                         is_emoji: g.is_emoji,
-                     })
-@@ -170,27 +509,96 @@ impl LineLayout {
+         for run in &self.runs {
+-            let (left_glyphs, right_glyphs) = run.glyphs.split_at_index(byte_index, x_offset);
++            let (left_glyphs, right_glyphs) =
++                run.glyphs
++                    .split_at_index(byte_index, x_offset, logical_x_offset);
+ 
+             if !left_glyphs.is_empty() {
+                 left_runs.push(ShapedRun {
+@@ -381,12 +750,49 @@ impl LineLayout {
              }
          }
  
-+        let left_width = normalize_fragment_physical_origins(&mut left_runs, logical_x_offset);
-+        let right_width = normalize_fragment_physical_origins(
-+            &mut right_runs,
-+            (self.width - logical_x_offset).max(Pixels::ZERO),
-+        );
++        if self.has_bidi_runs {
++            let left_width = normalize_fragment_physical_origins(&mut left_runs, logical_x_offset);
++            let right_width = normalize_fragment_physical_origins(
++                &mut right_runs,
++                (self.width - logical_x_offset).max(Pixels::ZERO),
++            );
++            let left = LineLayout {
++                font_size: self.font_size,
++                width: left_width,
++                ascent: self.ascent,
++                descent: self.descent,
++                runs: left_runs,
++                visual_cells: Vec::new(),
++                carets: Vec::new(),
++                has_bidi_runs: true,
++                bidi_geometry_complete: false,
++                len: byte_index,
++            };
++            let right = LineLayout {
++                font_size: self.font_size,
++                width: right_width,
++                ascent: self.ascent,
++                descent: self.descent,
++                runs: right_runs,
++                visual_cells: Vec::new(),
++                carets: Vec::new(),
++                has_bidi_runs: true,
++                bidi_geometry_complete: false,
++                len: self.len - byte_index,
++            };
++            return (left, right);
++        }
 +
-         let left = LineLayout {
+         let mut left = LineLayout {
              font_size: self.font_size,
--            width: x_offset,
-+            width: left_width,
+             width: x_offset,
              ascent: self.ascent,
              descent: self.descent,
              runs: left_runs,
 +            visual_cells: Vec::new(),
 +            carets: Vec::new(),
-+            has_bidi_runs: self.has_bidi_runs,
-+            bidi_geometry_complete: !self.has_bidi_runs,
++            has_bidi_runs: false,
++            bidi_geometry_complete: true,
              len: byte_index,
          };
  
-         let right = LineLayout {
-             font_size: self.font_size,
--            width: self.width - x_offset,
-+            width: right_width,
+@@ -396,6 +802,10 @@ impl LineLayout {
              ascent: self.ascent,
              descent: self.descent,
              runs: right_runs,
 +            visual_cells: Vec::new(),
 +            carets: Vec::new(),
-+            has_bidi_runs: self.has_bidi_runs,
-+            bidi_geometry_complete: !self.has_bidi_runs,
++            has_bidi_runs: false,
++            bidi_geometry_complete: true,
              len: self.len - byte_index,
          };
  
-         (left, right)
-     }
- 
-+    /// Upstream's split for byte-ordered lines without bidi runs: the suffix is shifted by
-+    /// the boundary glyph's physical and logical x, as [`crate::ShapedLineCursor`] does.
-+    fn split_byte_ordered_at(&self, byte_index: usize) -> (LineLayout, LineLayout) {
-+        let boundary_glyph = self
-+            .runs
-+            .iter()
-+            .flat_map(|run| run.glyphs.iter())
-+            .find(|glyph| glyph.index >= byte_index);
-+        let x_offset = boundary_glyph.map_or(self.width, |glyph| glyph.position.x);
-+        let logical_x_offset = boundary_glyph.map_or(self.width, |glyph| glyph.logical_x);
-+
-+        let mut left_runs = Vec::new();
-+        let mut right_runs = Vec::new();
-+        for run in &self.runs {
-+            let split_pos = run.glyphs.partition_point(|g| g.index < byte_index);
-+            if split_pos > 0 {
-+                left_runs.push(ShapedRun {
-+                    font_id: run.font_id,
-+                    glyphs: run.glyphs[..split_pos].to_vec(),
-+                });
-+            }
-+            if split_pos < run.glyphs.len() {
-+                right_runs.push(ShapedRun {
-+                    font_id: run.font_id,
-+                    glyphs: run.glyphs[split_pos..]
-+                        .iter()
-+                        .map(|g| ShapedGlyph {
-+                            position: point(g.position.x - x_offset, g.position.y),
-+                            logical_x: g.logical_x - logical_x_offset,
-+                            index: g.index - byte_index,
-+                            ..*g
-+                        })
-+                        .collect(),
-+                });
-+            }
-+        }
-+
-+        let half = |width, runs, len| LineLayout {
-+            font_size: self.font_size,
-+            width,
-+            ascent: self.ascent,
-+            descent: self.descent,
-+            runs,
-+            visual_cells: Vec::new(),
-+            carets: Vec::new(),
-+            has_bidi_runs: false,
-+            bidi_geometry_complete: true,
-+            len,
-+        };
-+        (
-+            half(x_offset, left_runs, byte_index),
-+            half(self.width - x_offset, right_runs, self.len - byte_index),
-+        )
-+    }
-+
-     fn compute_wrap_boundaries(
-         &self,
-         text: &str,
-@@ -198,6 +606,13 @@ impl LineLayout {
+@@ -441,6 +851,9 @@ impl LineLayout {
          max_lines: Option<usize>,
          scratch: &mut WrapScratch,
      ) -> SmallVec<[WrapBoundary; 1]> {
-+        // GPUI wraps pre-shaped glyphs rather than reshaping each visual row. Explicit platform
-+        // cells mean the source contains bidi runs, whose physical ink positions are not a
-+        // monotonic row coordinate. Refuse to create a misleading wrapped row until a
-+        // row-aware bidi reshaping contract exists; the unwrapped physical layout remains exact.
 +        if self.has_bidi_runs {
 +            return SmallVec::new();
 +        }
-         let mut boundaries = SmallVec::new();
-         let mut current_segment: Option<Range<usize>> = None;
-         let mut last_candidate_ix = None;
-@@ -231,7 +646,7 @@ impl LineLayout {
-                     (
-                         WrapBoundary { run_ix, glyph_ix },
-                         glyph.index,
--                        glyph.position.x,
-+                        glyph.logical_x,
-                     )
-                 })
-             })
-@@ -292,6 +707,56 @@ impl LineLayout {
+         let plan = self.wrap_plan(text, scratch);
+         self.wrap(&plan, wrap_width, max_lines)
+     }
+@@ -554,6 +967,56 @@ impl LineLayout {
      }
  }
  
@@ -1877,7 +1769,7 @@ index 21fadbe58d..3043d93f93 100644
 +            || !glyph.logical_advance.as_f32().is_finite()
 +    }) {
 +        let mut extent = logical_width.max(Pixels::ZERO);
-+        for glyph in runs.iter_mut().flat_map(|run| run.glyphs.iter_mut()) {
++        for glyph in runs.iter_mut().flat_map(|run| run.glyphs.glyphs.iter_mut()) {
 +            glyph.logical_x = glyph.logical_x.max(Pixels::ZERO);
 +            glyph.logical_advance = glyph.logical_advance.max(Pixels::ZERO);
 +            glyph.position.x = glyph.logical_x.max(Pixels::ZERO);
@@ -1894,7 +1786,7 @@ index 21fadbe58d..3043d93f93 100644
 +    else {
 +        return logical_width;
 +    };
-+    for glyph in runs.iter_mut().flat_map(|run| run.glyphs.iter_mut()) {
++    for glyph in runs.iter_mut().flat_map(|run| run.glyphs.glyphs.iter_mut()) {
 +        glyph.position.x -= min_x;
 +    }
 +
@@ -1906,7 +1798,7 @@ index 21fadbe58d..3043d93f93 100644
 +        .unwrap_or(Pixels::ZERO);
 +    if !physical_extent.as_f32().is_finite() {
 +        let mut extent = logical_width.max(Pixels::ZERO);
-+        for glyph in runs.iter_mut().flat_map(|run| run.glyphs.iter_mut()) {
++        for glyph in runs.iter_mut().flat_map(|run| run.glyphs.glyphs.iter_mut()) {
 +            glyph.logical_x = glyph.logical_x.max(Pixels::ZERO);
 +            glyph.logical_advance = glyph.logical_advance.max(Pixels::ZERO);
 +            glyph.position.x = glyph.logical_x.max(Pixels::ZERO);
@@ -1920,9 +1812,9 @@ index 21fadbe58d..3043d93f93 100644
  /// A line of text that has been wrapped to fit a given width
  #[derive(Default, Debug)]
  pub struct WrappedLineLayout {
-@@ -322,6 +787,11 @@ impl WrappedLineLayout {
+@@ -772,6 +1235,11 @@ impl WrappedLineLayout {
  
-     /// The width of this line, in pixels, whether or not it was wrapped.
+     /// Returns the constrained layout width. See [`Self::content_width`] for actual advances.
      pub fn width(&self) -> Pixels {
 +        if self.unwrapped_layout.has_bidi_runs {
 +            // Bidi wrapping is refused until each row is reshaped. Reporting the requested wrap
@@ -1932,72 +1824,53 @@ index 21fadbe58d..3043d93f93 100644
          self.wrap_width
              .unwrap_or(Pixels::MAX)
              .min(self.unwrapped_layout.width)
-@@ -402,7 +872,7 @@ impl WrappedLineLayout {
-             let run = &self.unwrapped_layout.runs[line_start_boundary.run_ix];
-             let glyph = &run.glyphs[line_start_boundary.glyph_ix];
-             wrapped_line_start_index = glyph.index;
--            wrapped_line_start_x = glyph.position.x;
-+            wrapped_line_start_x = glyph.logical_x;
-         } else {
-             wrapped_line_start_index = 0;
-             wrapped_line_start_x = Pixels::ZERO;
-@@ -416,7 +886,7 @@ impl WrappedLineLayout {
-             let run = &self.unwrapped_layout.runs[next_wrap_boundary.run_ix];
-             let glyph = &run.glyphs[next_wrap_boundary.glyph_ix];
-             wrapped_line_end_index = glyph.index;
--            wrapped_line_end_x = glyph.position.x;
-+            wrapped_line_end_x = glyph.logical_x;
-         } else {
-             wrapped_line_end_index = self.unwrapped_layout.len;
-             wrapped_line_end_x = self.unwrapped_layout.width;
-@@ -464,8 +934,8 @@ impl WrappedLineLayout {
-                 line_start_ix = line_end_ix;
-                 continue;
-             } else {
--                let line_start_x = self.unwrapped_layout.x_for_index(line_start_ix);
--                let x = self.unwrapped_layout.x_for_index(index) - line_start_x;
-+                let line_start_x = self.unwrapped_layout.logical_x_for_index(line_start_ix);
-+                let x = self.unwrapped_layout.logical_x_for_index(index) - line_start_x;
-                 return Some(point(x, line_y));
-             }
-         }
-@@ -632,7 +1102,8 @@ impl LineLayoutCache {
-         } else {
-             drop(state);
-             let text = SharedString::from(text);
--            let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
-+            let mut unwrapped_layout =
-+                self.layout_line::<&SharedString>(&text, font_size, runs, None);
-             let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-                 unwrapped_layout.compute_wrap_boundaries(
-                     text.as_ref(),
-@@ -643,6 +1114,25 @@ impl LineLayoutCache {
-             } else {
-                 SmallVec::new()
-             };
-+            if !wrap_boundaries.is_empty() && !unwrapped_layout.visual_cells.is_empty() {
-+                // DirectWrite geometry is line-global. Existing wrapping derives rows by glyph
-+                // boundaries and rebases their x positions, so retaining original cells/carets
-+                // would make row hit testing stale. Preserve the pre-existing glyph fallback for
-+                // wrapped fragments until range-aware fragment geometry is introduced.
-+                let line = unwrapped_layout.as_ref();
-+                unwrapped_layout = Arc::new(LineLayout {
-+                    font_size: line.font_size,
-+                    width: line.width,
-+                    ascent: line.ascent,
-+                    descent: line.descent,
-+                    runs: line.runs.clone(),
-+                    visual_cells: Vec::new(),
-+                    carets: Vec::new(),
-+                    has_bidi_runs: line.has_bidi_runs,
-+                    bidi_geometry_complete: line.bidi_geometry_complete,
-+                    len: line.len,
-+                });
-+            }
-             let layout = Arc::new(WrappedLineLayout {
-                 unwrapped_layout,
-                 wrap_boundaries,
-@@ -750,6 +1240,11 @@ impl LineLayoutCache {
+@@ -1070,7 +1538,11 @@ impl CachedLine {
+         scratch: &RefCell<WrapScratch>,
+     ) -> SmallVec<[WrapBoundary; 1]> {
+         let line = &self.layout;
+-        if max_lines == Some(1)
++        // GPUI wraps pre-shaped glyphs rather than reshaping each visual row. Explicit platform
++        // cells mean the source contains bidi runs, whose physical ink positions are not a
++        // monotonic row coordinate. Refuse to create a misleading wrapped row until a
++        // row-aware bidi reshaping contract exists; the unwrapped physical layout remains exact.
++        if line.has_bidi_runs || max_lines == Some(1)
+             || (line.width <= width
+                 && line
+                     .runs
+@@ -1260,8 +1732,31 @@ impl LineLayoutCache {
+                     let wrap_boundaries = wrap_width.map_or_else(SmallVec::new, |width| {
+                         line.wrap_boundaries(&text, width, max_lines, &self.wrap_scratch)
+                     });
++                    let unwrapped_layout =
++                        if !wrap_boundaries.is_empty() && !line.layout.visual_cells.is_empty() {
++                            // DirectWrite geometry is line-global. Existing wrapping derives rows
++                            // by glyph boundaries and rebases their x positions, so retaining
++                            // original cells/carets would make row hit testing stale. Preserve
++                            // the pre-existing glyph fallback for wrapped fragments until
++                            // range-aware fragment geometry is introduced.
++                            let layout = line.layout.as_ref();
++                            Arc::new(LineLayout {
++                                font_size: layout.font_size,
++                                width: layout.width,
++                                ascent: layout.ascent,
++                                descent: layout.descent,
++                                runs: layout.runs.clone(),
++                                visual_cells: Vec::new(),
++                                carets: Vec::new(),
++                                has_bidi_runs: layout.has_bidi_runs,
++                                bidi_geometry_complete: layout.bidi_geometry_complete,
++                                len: layout.len,
++                            })
++                        } else {
++                            line.layout.clone()
++                        };
+                     Arc::new(WrappedLineLayout {
+-                        unwrapped_layout: line.layout.clone(),
++                        unwrapped_layout,
+                         wrap_boundaries,
+                         wrap_width,
+                     })
+@@ -1394,26 +1889,35 @@ impl LineLayoutCache {
  // otherwise they get displaced into the next cell. We detect them by checking
  // whether shaped x has advanced by at least half a cell beyond the last base.
  fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
@@ -2009,18 +1882,36 @@ index 21fadbe58d..3043d93f93 100644
      let mut glyph_pos: usize = 0;
      // NEG_INFINITY ensures the first glyph is always classified as a base.
      let mut last_base_shaped_x = px(f32::NEG_INFINITY);
-@@ -770,6 +1265,10 @@ fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
+     let mut last_base_actual_x = px(0.);
+ 
+     for run in layout.runs.iter_mut() {
+-        for position in run.glyphs.positions_mut() {
+-            let shaped_x = position.x;
++        for glyph in run.glyphs.glyphs.iter_mut() {
++            let shaped_x = glyph.position.x;
+ 
+             if shaped_x > last_base_shaped_x + force_width * 0.5 {
+                 let forced_x = glyph_pos * force_width;
+                 if (shaped_x - forced_x).abs() > px(1.) {
+-                    position.x = forced_x;
++                    glyph.position.x = forced_x;
+                 }
+                 last_base_shaped_x = shaped_x;
+-                last_base_actual_x = position.x;
++                last_base_actual_x = glyph.position.x;
+                 glyph_pos += 1;
              } else {
-                 glyph.position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
+-                position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
++                glyph.position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
              }
-+            // The glyph fallback, wrapping, and split paths now read this monotonic coordinate
++            // The glyph fallback, wrapping, and split paths read this monotonic coordinate
 +            // rather than physical platform carets. Forced width is itself a derived layout, so
 +            // keep that compatibility coordinate synchronized with the mutated glyph position.
 +            glyph.logical_x = glyph.position.x;
          }
      }
  }
-@@ -881,6 +1380,8 @@ mod tests {
+@@ -1735,6 +2239,8 @@ mod tests {
          ShapedGlyph {
              id: GlyphId(0),
              position: point(px(x), px(0.)),
@@ -2029,9 +1920,18 @@ index 21fadbe58d..3043d93f93 100644
              index,
              is_emoji: false,
          }
-@@ -896,6 +1397,10 @@ mod tests {
+@@ -1761,7 +2267,7 @@ mod tests {
+                 assert_eq!(glyphs.order, ShapedGlyphs::from_vec(source.clone()).order);
+                 assert_eq!(suffix.order, GlyphIndexOrder::Constant);
+                 for split in 0..=4 {
+-                    let (left, right) = glyphs.split_at_index(split, px(10.));
++                    let (left, right) = glyphs.split_at_index(split, px(10.), px(10.));
+                     for (half, is_right) in [(left, false), (right, true)] {
+                         assert_eq!(half.order, ShapedGlyphs::from_vec(half.to_vec()).order);
+                         let actual = half.iter().map(|g| (g.index, g.position.x));
+@@ -1795,6 +2301,10 @@ mod tests {
                  font_id: FontId(0),
-                 glyphs,
+                 glyphs: ShapedGlyphs::from_vec(glyphs),
              }],
 +            visual_cells: Vec::new(),
 +            carets: Vec::new(),
@@ -2040,136 +1940,205 @@ index 21fadbe58d..3043d93f93 100644
              len: 0,
          }
      }
-diff --git a/crates/gpui_apple/src/text_system.rs b/crates/gpui_apple/src/text_system.rs
-index 74cd7cc7ce..00af442937 100644
---- a/crates/gpui_apple/src/text_system.rs
-+++ b/crates/gpui_apple/src/text_system.rs
-@@ -626,6 +626,8 @@ impl AppleTextSystemState {
+diff --git a/crates/gpui_platform_apple/src/text_system.rs b/crates/gpui_platform_apple/src/text_system.rs
+index 74d706fe..00eae108 100644
+--- a/crates/gpui_platform_apple/src/text_system.rs
++++ b/crates/gpui_platform_apple/src/text_system.rs
+@@ -939,6 +939,8 @@ impl AppleTextSystemState {
                  glyphs.push(ShapedGlyph {
                      id: GlyphId(glyph_id as u32),
                      position: point(position.x as f32, position.y as f32).map(px),
 +                    logical_x: px(position.x as f32),
 +                    logical_advance: Pixels::ZERO,
                      index: ix_converter.utf8_ix,
-                     is_emoji: self.is_emoji(font_id),
+                     is_emoji: self.is_color_glyph(font_id, GlyphId(glyph_id.into())),
                  });
-@@ -639,6 +641,12 @@ impl AppleTextSystemState {
+@@ -963,6 +965,12 @@ impl AppleTextSystemState {
+             width: typographic_bounds.width.into(),
              ascent: max_ascent.into(),
              descent: max_descent.into(),
-             len: text.len(),
 +            // CoreText's glyph positions remain the legacy fallback until its run-index and
 +            // caret geometry are promoted to the same contract as DirectWrite.
 +            visual_cells: Vec::new(),
 +            carets: Vec::new(),
 +            has_bidi_runs: false,
 +            bidi_geometry_complete: true,
+             len: text.len(),
          }
      }
- }
-diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
-index eafe97442b..b8b1bf385b 100644
---- a/crates/gpui_wgpu/src/cosmic_text_system.rs
-+++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
-@@ -771,6 +771,10 @@ impl CosmicTextSystemState {
-                 ascent: Pixels::ZERO,
-                 descent: Pixels::ZERO,
-                 runs: Vec::new(),
-+                visual_cells: Vec::new(),
-+                carets: Vec::new(),
-+                has_bidi_runs: false,
-+                bidi_geometry_complete: true,
-                 len: text.len(),
-             };
-         };
-@@ -819,6 +823,8 @@ impl CosmicTextSystemState {
-                     (glyph.x + glyph.x_offset * f32::from(font_size)).into(),
-                     (glyph.y - glyph.y_offset * f32::from(font_size)).into(),
-                 ),
-+                logical_x: glyph.x.into(),
-+                logical_advance: glyph.w.into(),
-                 index: glyph.start,
-                 is_emoji,
-             };
-@@ -846,6 +852,12 @@ impl CosmicTextSystemState {
-             ascent: layout.max_ascent.into(),
-             descent: layout.max_descent.into(),
-             runs,
-+            // The cross-platform glyph cache does not yet expose a stable hit-test geometry
-+            // contract. Preserve the established glyph fallback outside DirectWrite.
+diff --git a/crates/gpui_platform_web/src/run_replacements.rs b/crates/gpui_platform_web/src/run_replacements.rs
+index 3f4ba60f..84149f13 100644
+--- a/crates/gpui_platform_web/src/run_replacements.rs
++++ b/crates/gpui_platform_web/src/run_replacements.rs
+@@ -232,6 +232,8 @@ mod tests {
+         ShapedGlyph {
+             id: GlyphId(id),
+             position: point(px(x), px(2.0)),
++            logical_x: px(x),
++            logical_advance: Pixels::ZERO,
+             index,
+             is_emoji: color,
+         }
+@@ -382,6 +384,8 @@ mod tests {
+         ShapedGlyph {
+             id: GlyphId(index as u32),
+             position: point(px(index as f32 * 10.0), px(2.0)),
++            logical_x: px(index as f32 * 10.0),
++            logical_advance: px(10.0),
+             index: index * 2,
+             is_emoji: false,
+         }
+@@ -407,6 +411,10 @@ mod tests {
+             font_size: px(14.0),
+             ascent: px(11.0),
+             descent: px(3.0),
 +            visual_cells: Vec::new(),
 +            carets: Vec::new(),
 +            has_bidi_runs: false,
 +            bidi_geometry_complete: true,
-             len: text.len(),
+             len: index * 2,
          }
      }
-diff --git a/crates/gpui_windows/Cargo.toml b/crates/gpui_windows/Cargo.toml
-index 83e2d2d02d..4a0ed84889 100644
---- a/crates/gpui_windows/Cargo.toml
-+++ b/crates/gpui_windows/Cargo.toml
-@@ -36,6 +36,7 @@ rand.workspace = true
- raw-window-handle.workspace = true
- scheduler.workspace = true
+diff --git a/crates/gpui_platform_web/src/text_system.rs b/crates/gpui_platform_web/src/text_system.rs
+index 50a51fb8..b213aa12 100644
+--- a/crates/gpui_platform_web/src/text_system.rs
++++ b/crates/gpui_platform_web/src/text_system.rs
+@@ -227,6 +227,8 @@ impl WebTextSystem {
+                     glyph: ShapedGlyph {
+                         id: glyph_id,
+                         position: glyphs.position,
++                        logical_x: glyphs.position.x,
++                        logical_advance: px(metrics.advance),
+                         index: candidate.source.start,
+                         is_emoji: candidate.color,
+                     },
+diff --git a/crates/gpui_platform_windows/Cargo.toml b/crates/gpui_platform_windows/Cargo.toml
+index 93fc032a..81069fe9 100644
+--- a/crates/gpui_platform_windows/Cargo.toml
++++ b/crates/gpui_platform_windows/Cargo.toml
+@@ -48,6 +48,7 @@ gpui_scheduler.workspace = true
+ serde_json.workspace = true
  smallvec.workspace = true
+ unicode-bidi.workspace = true
 +unicode-segmentation.workspace = true
  uuid = { workspace = true, features = ["v5"] }
  windows = { workspace = true, features = [
      "Data_Xml_Dom",
-diff --git a/crates/gpui_windows/src/direct_write.rs b/crates/gpui_windows/src/direct_write.rs
-index 82ff963c1d..ae8fb76523 100644
---- a/crates/gpui_windows/src/direct_write.rs
-+++ b/crates/gpui_windows/src/direct_write.rs
-@@ -1,7 +1,9 @@
+diff --git a/crates/gpui_platform_windows/src/direct_write.rs b/crates/gpui_platform_windows/src/direct_write.rs
+index f1282938..a9bc1a0c 100644
+--- a/crates/gpui_platform_windows/src/direct_write.rs
++++ b/crates/gpui_platform_windows/src/direct_write.rs
+@@ -1,16 +1,21 @@
  use std::{
      borrow::Cow,
-+    collections::{BTreeMap, BTreeSet},
++    collections::BTreeSet,
      ffi::{c_uint, c_void},
+     hash::{Hash, Hasher},
      mem::ManuallyDrop,
-+    sync::atomic::{AtomicBool, Ordering},
+     ptr, slice,
+-    sync::{Arc, OnceLock},
++    sync::{
++        Arc, OnceLock,
++        atomic::{AtomicBool, Ordering},
++    },
  };
  
  use anyhow::{Context, Result};
-@@ -9,6 +11,7 @@ use collections::HashMap;
- use gpui_util::{ResultExt, maybe};
+ use gpui_util::{ResultExt, collections::FxHashMap, defer, font_data_cache::FontDataCache, maybe};
  use parking_lot::{RwLock, RwLockUpgradableReadGuard};
  use smallvec::SmallVec;
 +use unicode_segmentation::UnicodeSegmentation;
  use windows::{
      Win32::{
          Foundation::*,
-@@ -573,13 +576,15 @@ impl DirectWriteState {
+@@ -712,6 +717,7 @@ impl DirectWriteState {
+         let mut run_offset = 0;
+         let mut text_offset = 0;
+         let mut segment_runs = SmallVec::<[FontRun; 4]>::new();
++        let mut any_non_empty_without_bidi_geometry = false;
+         for segment in text.split_inclusive(is_line_separator) {
+             segment_runs.clear();
+             let mut remaining_bytes = segment.len();
+@@ -741,6 +747,11 @@ impl DirectWriteState {
+                 &segment_runs,
+                 tab_interval,
+             )?;
++            let segment_has_complete_bidi_geometry =
++                segment_layout.has_bidi_runs && segment_layout.bidi_geometry_complete;
++            if !segment.is_empty() && !segment_has_complete_bidi_geometry {
++                any_non_empty_without_bidi_geometry = true;
++            }
+             for mut run in segment_layout.runs {
+                 run.glyphs.translate(text_offset, layout.width);
+                 if let Some(last) = layout.runs.last_mut()
+@@ -751,11 +762,38 @@ impl DirectWriteState {
+                     layout.runs.push(run);
+                 }
              }
++            layout.has_bidi_runs |= segment_layout.has_bidi_runs;
++            layout.bidi_geometry_complete &= segment_layout.bidi_geometry_complete;
++            if layout.bidi_geometry_complete && segment_has_complete_bidi_geometry {
++                layout
++                    .visual_cells
++                    .extend(segment_layout.visual_cells.into_iter().map(|mut cell| {
++                        cell.source.start += text_offset;
++                        cell.source.end += text_offset;
++                        cell.visual.start += layout.width;
++                        cell.visual.end += layout.width;
++                        cell
++                    }));
++                layout
++                    .carets
++                    .extend(segment_layout.carets.into_iter().map(|mut caret| {
++                        caret.index += text_offset;
++                        caret.x += layout.width;
++                        caret
++                    }));
++            }
+             layout.width += segment_layout.width;
+             layout.ascent = layout.ascent.max(segment_layout.ascent);
+             layout.descent = layout.descent.max(segment_layout.descent);
+             text_offset += segment.len();
+         }
++        if layout.has_bidi_runs
++            && (!layout.bidi_geometry_complete || any_non_empty_without_bidi_geometry)
++        {
++            layout.bidi_geometry_complete = false;
++            layout.visual_cells.clear();
++            layout.carets.clear();
++        }
+         Ok(layout)
+     }
  
-             let mut runs = Vec::new();
-+            let utf16_index_map = Utf16IndexMap::new(text);
-             let mut renderer_context = RendererContext {
-                 text_system: self,
-                 components,
--                index_converter: StringIndexConverter::new(text),
-+                utf16_index_map: &utf16_index_map,
-                 runs: &mut runs,
+@@ -891,7 +929,8 @@ impl DirectWriteState {
+                 runs: Vec::new(),
+                 runs_in_visual_order: true,
                  layout: &text_layout,
 -                width: 0.0,
 +                has_bidi_runs: false,
-+                editable_utf16_boundaries: BTreeSet::from([0, utf16_index_map.utf16_len()]),
++                editable_utf16_boundaries: BTreeSet::new(),
              };
              text_layout.Draw(
                  Some((&raw mut renderer_context).cast::<c_void>().cast_const()),
-@@ -587,14 +592,41 @@ impl DirectWriteState {
+@@ -899,15 +938,44 @@ impl DirectWriteState {
                  0.0,
                  0.0,
              )?;
 -            let width = px(renderer_context.width);
+-            let runs = renderer_context.finish_runs();
 +            let has_bidi_runs = renderer_context.has_bidi_runs;
-+            let editable_utf16_boundaries =
++            let mut editable_utf16_boundaries =
 +                std::mem::take(&mut renderer_context.editable_utf16_boundaries);
-+            drop(renderer_context);
++            let mut runs = renderer_context.finish_runs();
 +            normalize_logical_advances(&mut runs);
 +            // DirectWrite has already told us whether a shaped run is bidi. Keep ordinary LTR
 +            // chat on GPUI's established glyph fallback instead of adding O(scalars) COM
 +            // hit-test calls to every line; only mixed/RTL layouts need explicit visual cells
 +            // and dual-sided carets.
 +            let geometry = if has_bidi_runs {
++                let utf16_index_map = Utf16IndexMap::new(text);
++                editable_utf16_boundaries.insert(0);
++                editable_utf16_boundaries.insert(utf16_index_map.utf16_len());
 +                text_geometry_from_layout(
 +                    &text_layout,
 +                    text,
@@ -2199,17 +2168,10 @@ index 82ff963c1d..ae8fb76523 100644
                  len: text.len(),
              })
          }
-@@ -1165,91 +1197,390 @@ fn apply_alpha_correction(alpha: f32, brightness: f32, gamma_ratios: [f32; 4]) -
-     alpha + alpha * (1.0 - alpha) * correction
+@@ -1512,13 +1580,367 @@ impl TextRenderer {
+     }
  }
  
--struct TextRendererWrapper(IDWriteTextRenderer);
--
--impl TextRendererWrapper {
--    fn new(locale_str: HSTRING) -> Self {
--        let inner = TextRenderer::new(locale_str);
--        TextRendererWrapper(inner.into())
--    }
 +/// DirectWrite's hit-test APIs retain the visual text geometry that is not recoverable from
 +/// logical glyph runs alone. `HitTestTextRange` returns discontiguous bidi cells for selection;
 +/// `HitTestTextPosition` records both logical sides of each editable cluster boundary for caret
@@ -2220,11 +2182,8 @@ index 82ff963c1d..ae8fb76523 100644
 +    cells: Vec<VisualCell>,
 +    carets: Vec<Caret>,
 +    complete: bool,
- }
- 
--#[implement(IDWriteTextRenderer)]
--struct TextRenderer {
--    locale: HSTRING,
++}
++
 +const E_NOT_SUFFICIENT_BUFFER_HRESULT: HRESULT = HRESULT(0x8007_007Au32 as i32);
 +
 +#[cfg_attr(not(debug_assertions), allow(dead_code))]
@@ -2235,11 +2194,8 @@ index 82ff963c1d..ae8fb76523 100644
 +    CaretOnly,
 +    RangeAndLeadingCaret,
 +    Both,
- }
- 
--impl TextRenderer {
--    fn new(locale: HSTRING) -> Self {
--        TextRenderer { locale }
++}
++
 +impl GeometryFaultInjection {
 +    /// This seam is intentionally debug-only and is used by the non-test
 +    /// `platform_text_geometry` example. Release builds cannot have geometry queries changed by
@@ -2270,41 +2226,21 @@ index 82ff963c1d..ae8fb76523 100644
 +    fn fails_caret(self, trailing: bool) -> bool {
 +        matches!(self, Self::CaretOnly | Self::Both)
 +            || matches!(self, Self::RangeAndLeadingCaret) && !trailing
-     }
- }
- 
--struct RendererContext<'t, 'a, 'b> {
--    text_system: &'t mut DirectWriteState,
--    components: &'a DirectWriteComponents,
--    index_converter: StringIndexConverter<'a>,
--    runs: &'b mut Vec<ShapedRun>,
--    layout: &'b IDWriteTextLayout,
--    width: f32,
++    }
++}
++
 +#[derive(Clone, Debug)]
 +struct EditableCluster {
 +    source: std::ops::Range<usize>,
 +    utf16: std::ops::Range<u32>,
- }
- 
--#[derive(Debug)]
--struct ClusterAnalyzer<'t> {
--    utf16_idx: usize,
--    glyph_idx: usize,
--    glyph_count: usize,
--    cluster_map: &'t [u16],
++}
++
 +#[derive(Clone, Debug)]
 +struct CaretHit {
 +    caret: Caret,
 +    bidi_level: u32,
- }
- 
--impl<'t> ClusterAnalyzer<'t> {
--    fn new(cluster_map: &'t [u16], glyph_count: usize) -> Self {
--        ClusterAnalyzer {
--            utf16_idx: 0,
--            glyph_idx: 0,
--            glyph_count,
--            cluster_map,
++}
++
 +fn text_geometry_from_layout(
 +    text_layout: &IDWriteTextLayout,
 +    text: &str,
@@ -2340,37 +2276,36 @@ index 82ff963c1d..ae8fb76523 100644
 +        let mut leading = leading_result.ok();
 +        let mut trailing = trailing_result.ok();
 +
-+        if cluster_cells.is_empty() {
-+            if let (Some(leading_hit), Some(trailing_hit)) = (&leading, &trailing) {
-+                cluster_cells.push(cell_from_caret_endpoints(
-+                    &cluster,
-+                    leading_hit,
-+                    trailing_hit,
-+                ));
-+            }
-         }
++        if cluster_cells.is_empty()
++            && let (Some(leading_hit), Some(trailing_hit)) = (&leading, &trailing)
++        {
++            cluster_cells.push(cell_from_caret_endpoints(
++                &cluster,
++                leading_hit,
++                trailing_hit,
++            ));
++        }
 +
-+        if leading.is_none() || trailing.is_none() {
-+            if let Some((synthesized_leading, synthesized_trailing, bidi_level)) =
++        if (leading.is_none() || trailing.is_none())
++            && let Some((synthesized_leading, synthesized_trailing, bidi_level)) =
 +                caret_pair_from_cells(&cluster_cells)
-+            {
-+                leading.get_or_insert(CaretHit {
-+                    caret: Caret {
-+                        index: cluster.source.start,
-+                        x: synthesized_leading,
-+                        affinity: CaretAffinity::Leading,
-+                    },
-+                    bidi_level,
-+                });
-+                trailing.get_or_insert(CaretHit {
-+                    caret: Caret {
-+                        index: cluster.source.end,
-+                        x: synthesized_trailing,
-+                        affinity: CaretAffinity::Trailing,
-+                    },
-+                    bidi_level,
-+                });
-+            }
++        {
++            leading.get_or_insert(CaretHit {
++                caret: Caret {
++                    index: cluster.source.start,
++                    x: synthesized_leading,
++                    affinity: CaretAffinity::Leading,
++                },
++                bidi_level,
++            });
++            trailing.get_or_insert(CaretHit {
++                caret: Caret {
++                    index: cluster.source.end,
++                    x: synthesized_trailing,
++                    affinity: CaretAffinity::Trailing,
++                },
++                bidi_level,
++            });
 +        }
 +
 +        match (leading, trailing) {
@@ -2416,11 +2351,9 @@ index 82ff963c1d..ae8fb76523 100644
 +        cells,
 +        carets,
 +        complete,
-     }
- }
- 
--impl Iterator for ClusterAnalyzer<'_> {
--    type Item = (usize, usize);
++    }
++}
++
 +fn editable_clusters(
 +    text: &str,
 +    utf16_index_map: &Utf16IndexMap,
@@ -2476,10 +2409,7 @@ index 82ff963c1d..ae8fb76523 100644
 +        })
 +        .collect()
 +}
- 
--    fn next(&mut self) -> Option<(usize, usize)> {
--        if self.utf16_idx >= self.cluster_map.len() {
--            return None; // No more clusters
++
 +fn cell_from_caret_endpoints(
 +    cluster: &EditableCluster,
 +    leading: &CaretHit,
@@ -2501,9 +2431,7 @@ index 82ff963c1d..ae8fb76523 100644
 +            log::warn!(
 +                "DirectWrite bidi geometry retained selection cells but could not synthesize caret affinities for a mixed-parity cluster"
 +            );
-         }
--        let start_utf16_idx = self.utf16_idx;
--        let current_glyph = self.cluster_map[start_utf16_idx] as usize;
++        }
 +        return None;
 +    }
 +    let visual_start = cells
@@ -2520,13 +2448,7 @@ index 82ff963c1d..ae8fb76523 100644
 +        Some((visual_end, visual_start, first.bidi_level))
 +    }
 +}
- 
--        // Find the end of current cluster (where glyph index changes)
--        let mut end_utf16_idx = start_utf16_idx + 1;
--        while end_utf16_idx < self.cluster_map.len()
--            && self.cluster_map[end_utf16_idx] as usize == current_glyph
--        {
--            end_utf16_idx += 1;
++
 +fn hit_test_text_range(
 +    text_layout: &IDWriteTextLayout,
 +    utf16_start: u32,
@@ -2565,11 +2487,10 @@ index 82ff963c1d..ae8fb76523 100644
 +                metrics.resize(actual as usize, DWRITE_HIT_TEST_METRICS::default());
 +            }
 +            Err(error) => return Err(error),
-         }
++        }
 +    }
 +}
- 
--        let utf16_len = end_utf16_idx - start_utf16_idx;
++
 +fn hit_cluster_caret(
 +    text_layout: &IDWriteTextLayout,
 +    cluster: &EditableCluster,
@@ -2603,97 +2524,42 @@ index 82ff963c1d..ae8fb76523 100644
 +        bidi_level: metrics.bidiLevel,
 +    })
 +}
- 
--        // Calculate glyph count for this cluster
--        let next_glyph = if end_utf16_idx < self.cluster_map.len() {
--            self.cluster_map[end_utf16_idx] as usize
--        } else {
--            self.glyph_count
--        };
-+struct TextRendererWrapper(IDWriteTextRenderer);
- 
--        let glyph_count = next_glyph - current_glyph;
-+impl TextRendererWrapper {
-+    fn new(locale_str: HSTRING) -> Self {
-+        let inner = TextRenderer::new(locale_str);
-+        TextRendererWrapper(inner.into())
-+    }
-+}
- 
--        // Update state for next call
--        self.utf16_idx = end_utf16_idx;
--        self.glyph_idx = next_glyph;
-+#[implement(IDWriteTextRenderer)]
-+struct TextRenderer {
-+    locale: HSTRING,
-+}
- 
--        Some((utf16_len, glyph_count))
-+impl TextRenderer {
-+    fn new(locale: HSTRING) -> Self {
-+        TextRenderer { locale }
-     }
- }
- 
-+struct RendererContext<'t, 'a, 'b> {
-+    text_system: &'t mut DirectWriteState,
-+    components: &'a DirectWriteComponents,
-+    utf16_index_map: &'a Utf16IndexMap,
-+    runs: &'b mut Vec<ShapedRun>,
-+    layout: &'b IDWriteTextLayout,
++
+ struct RendererContext<'t, 'a, 'b> {
+     text_system: &'t mut DirectWriteState,
+     components: &'a DirectWriteComponents,
+     runs: Vec<ShapedRun>,
+     runs_in_visual_order: bool,
+     layout: &'b IDWriteTextLayout,
+-    width: f32,
 +    has_bidi_runs: bool,
 +    editable_utf16_boundaries: BTreeSet<u32>,
-+}
-+
- #[allow(non_snake_case)]
- impl IDWritePixelSnapping_Impl for TextRenderer_Impl {
-     fn IsPixelSnappingDisabled(
-@@ -1300,16 +1631,6 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
-         let glyphrun = unsafe { &*glyphrun };
-         let glyph_count = glyphrun.glyphCount as usize;
-         let desc = unsafe { &*glyphrundescription };
--        let text = match glyph_count {
--            0 => Some(unsafe {
--                slice_from_nullable(
--                    desc.string.as_ptr(),
--                    desc.stringLength as usize,
--                    "DirectWrite returned a null run string",
--                )?
--            }),
--            _ => None,
--        };
-         let context = unsafe { &mut *(clientdrawingcontext.cast::<RendererContext>().cast_mut()) };
-         let Some(font_face) = glyphrun.fontFace.as_ref() else {
-             return Ok(());
-@@ -1351,15 +1672,35 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+ }
+ 
+ impl RendererContext<'_, '_, '_> {
+@@ -1664,16 +2086,30 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                  Ok,
              )?;
  
--        if let Some(text) = text {
++        // At odd bidi levels the glyphs extend leftwards from the baseline origin.
++        let is_rtl = glyphrun.bidiLevel % 2 == 1;
++        context.has_bidi_runs |= is_rtl;
++
+         if let Some(text) = text {
 -            // Tabs have layout advances but no glyph advances. Keep invisible
 -            // glyphs so LineLayout can map their byte indices to caret positions.
-+        let right_to_left = glyphrun.bidiLevel & 1 != 0;
-+        context.has_bidi_runs |= right_to_left;
-+
-+        if glyph_count == 0 {
 +            // DirectWrite draws tabs as zero-glyph runs: they have a layout advance but no
 +            // glyphs, and their cluster map points at a glyph the run does not have. Keep an
 +            // invisible space glyph per tab, placed at the tab's native hit-test box and carrying
 +            // its native width as the logical advance, so LineLayout can map the tab's byte
 +            // index to caret positions. Each tab is its own editable cluster.
-+            let text = unsafe {
-+                slice_from_nullable(
-+                    desc.string.as_ptr(),
-+                    desc.stringLength as usize,
-+                    "DirectWrite returned a null run string",
-+                )?
-+            };
 +            let text_position = desc.textPosition;
 +            context.editable_utf16_boundaries.insert(text_position);
 +            context
 +                .editable_utf16_boundaries
 +                .insert(text_position + text.len() as u32);
-             let mut glyphs = Vec::new();
+             let mut glyphs = ShapedGlyphs::default();
+             let mut run_left = f32::INFINITY;
              for (offset, &character) in text.iter().enumerate() {
                  if character != u16::from(b'\t') {
                      continue;
@@ -2705,277 +2571,99 @@ index 82ff963c1d..ae8fb76523 100644
                  let mut x = 0.0;
                  let mut y = 0.0;
                  let mut metrics = DWRITE_HIT_TEST_METRICS::default();
-@@ -1374,83 +1715,143 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
-                     )?;
-                     font_face.GetGlyphIndices(&u32::from(b' '), 1, &mut space)?;
-                 }
--                context
--                    .index_converter
--                    .advance_to_utf16_ix(position as usize);
-+                let index = context
-+                    .utf16_index_map
-+                    .utf8_at(position as usize)
-+                    .ok_or_else(|| {
-+                        Error::new(
-+                            E_INVALIDARG,
-+                            "DirectWrite tab position exceeded the UTF-16 source map",
-+                        )
-+                    })?;
+@@ -1691,13 +2127,14 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                  glyphs.push(ShapedGlyph {
                      id: GlyphId(u32::from(space)),
--                    position: point(px(context.width), px(0.0)),
--                    index: context.index_converter.utf8_ix,
-+                    // The left edge of the tab's box is its ink origin in either direction,
-+                    // like the RTL glyph placement below.
-+                    position: point(px(metrics.left), px(0.0)),
+                     position: point(px(metrics.left), px(0.0)),
 +                    logical_x: Pixels::ZERO,
 +                    logical_advance: px(metrics.width),
-+                    index,
+                     index: context
+                         .text_system
+                         .index_converter
+                         .utf8_ix_for_utf16_ix(position as usize),
                      is_emoji: false,
                  });
--                context.width += metrics.width;
+-                context.width = context.width.max(metrics.left + metrics.width);
+                 run_left = run_left.min(metrics.left);
              }
              if !glyphs.is_empty() {
-                 context.runs.push(ShapedRun { font_id, glyphs });
-             }
--        } else {
--            let color_font = unsafe { font_face.IsColorFont().as_bool() };
-+            return Ok(());
-+        }
+@@ -1734,13 +2171,24 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+                 )?
+             };
  
--            let glyph_ids = unsafe {
--                slice_from_nullable(
--                    glyphrun.glyphIndices,
--                    glyph_count,
--                    "DirectWrite returned a null glyph indices array",
--                )?
--            };
--            let glyph_advances = unsafe {
--                slice_from_nullable(
--                    glyphrun.glyphAdvances,
--                    glyph_count,
--                    "DirectWrite returned a null glyph advances array",
--                )?
--            };
--            let glyph_offsets = unsafe {
--                slice_from_nullable(
--                    glyphrun.glyphOffsets,
--                    glyph_count,
--                    "DirectWrite returned a null glyph offsets array",
--                )?
--            };
--            let cluster_map = unsafe {
--                slice_from_nullable(
--                    desc.clusterMap,
--                    desc.stringLength as usize,
--                    "DirectWrite returned a null cluster map",
--                )?
--            };
-+        let color_font = unsafe { font_face.IsColorFont().as_bool() };
- 
--            let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
--            let mut utf16_idx = desc.textPosition as usize;
--            let mut glyph_idx = 0;
--            let mut glyphs = Vec::with_capacity(glyph_count);
--            for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
--                context.index_converter.advance_to_utf16_ix(utf16_idx);
--                utf16_idx += cluster_utf16_len;
--                for (cluster_glyph_idx, glyph_id) in glyph_ids
--                    [glyph_idx..(glyph_idx + cluster_glyph_count)]
--                    .iter()
--                    .enumerate()
--                {
--                    let id = GlyphId(*glyph_id as u32);
--                    let is_emoji =
--                        color_font && is_color_glyph(font_face, id, &context.components.factory);
--                    let this_glyph_idx = glyph_idx + cluster_glyph_idx;
--                    glyphs.push(ShapedGlyph {
--                        id,
--                        position: point(
--                            px(context.width + glyph_offsets[this_glyph_idx].advanceOffset),
--                            px(-glyph_offsets[this_glyph_idx].ascenderOffset),
--                        ),
--                        index: context.index_converter.utf8_ix,
--                        is_emoji,
--                    });
--                    context.width += glyph_advances[this_glyph_idx];
--                }
--                glyph_idx += cluster_glyph_count;
-+        let glyph_ids = unsafe {
-+            slice_from_nullable(
-+                glyphrun.glyphIndices,
-+                glyph_count,
-+                "DirectWrite returned a null glyph indices array",
-+            )?
-+        };
-+        let glyph_advances = unsafe {
-+            slice_from_nullable(
-+                glyphrun.glyphAdvances,
-+                glyph_count,
-+                "DirectWrite returned a null glyph advances array",
-+            )?
-+        };
-+        let glyph_offsets = unsafe {
-+            slice_from_nullable(
-+                glyphrun.glyphOffsets,
-+                glyph_count,
-+                "DirectWrite returned a null glyph offsets array",
-+            )?
-+        };
-+        let cluster_map = unsafe {
-+            slice_from_nullable(
-+                desc.clusterMap,
-+                desc.stringLength as usize,
-+                "DirectWrite returned a null cluster map",
-+            )?
-+        };
-+
-+        let text_position = desc.textPosition;
-+        context.editable_utf16_boundaries.insert(text_position);
-+        context
-+            .editable_utf16_boundaries
-+            .insert(text_position + cluster_map.len() as u32);
-+        for utf16_offset in 1..cluster_map.len() {
-+            if cluster_map[utf16_offset - 1] != cluster_map[utf16_offset] {
-+                context
-+                    .editable_utf16_boundaries
-+                    .insert(text_position + utf16_offset as u32);
++            let text_position = desc.textPosition;
++            context.editable_utf16_boundaries.insert(text_position);
++            context
++                .editable_utf16_boundaries
++                .insert(text_position + cluster_map.len() as u32);
++            for utf16_offset in 1..cluster_map.len() {
++                if cluster_map[utf16_offset - 1] != cluster_map[utf16_offset] {
++                    context
++                        .editable_utf16_boundaries
++                        .insert(text_position + utf16_offset as u32);
++                }
 +            }
-+        }
 +
-+        // `clusterMap` maps UTF-16 code units to the first glyph in their cluster; it is not
-+        // a visual-order iterator. First materialize every glyph's logical UTF-8 cluster start
-+        // from the map's glyph indices, then independently place the glyphs from DrawGlyphRun's
-+        // baseline and bidi direction. This keeps ligatures/multi-glyph clusters whole and makes
-+        // mixed-direction shaped lines retain their actual visual geometry.
-+        let mut cluster_starts = BTreeMap::<usize, usize>::new();
-+        for (utf16_offset, &glyph_start) in cluster_map.iter().enumerate() {
-+            let glyph_start = glyph_start as usize;
-+            if glyph_start >= glyph_count {
-+                return Err(Error::new(
-+                    E_INVALIDARG,
-+                    "DirectWrite cluster map referred to a glyph outside its run",
-+                ));
-             }
--            context.runs.push(ShapedRun { font_id, glyphs });
-+            cluster_starts
-+                .entry(glyph_start)
-+                .and_modify(|first_offset| *first_offset = (*first_offset).min(utf16_offset))
-+                .or_insert(utf16_offset);
+             let glyph_utf16_starts = glyph_utf16_start_indices(
+                 cluster_map,
+                 glyph_count,
+                 &mut context.text_system.glyph_utf16_starts_scratch,
+             );
+-            // At odd bidi levels the glyphs extend leftwards from the baseline origin.
+-            let is_rtl = glyphrun.bidiLevel % 2 == 1;
+             let mut advance = 0.0;
+             let glyphs = glyph_ids.iter().enumerate().map(|(glyph_idx, glyph_id)| {
+                 let id = GlyphId(*glyph_id as u32);
+@@ -1757,6 +2205,8 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+                 ShapedGlyph {
+                     id,
+                     position: point(px(x), px(-offset.ascenderOffset)),
++                    logical_x: Pixels::ZERO,
++                    logical_advance: px(glyph_advance),
+                     index: context
+                         .text_system
+                         .index_converter
+@@ -1776,12 +2226,11 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+             } else {
+                 glyphs.collect()
+             };
+-            let (left, right) = if is_rtl {
+-                (baselineoriginx - advance, baselineoriginx)
++            let left = if is_rtl {
++                baselineoriginx - advance
+             } else {
+-                (baselineoriginx, baselineoriginx + advance)
++                baselineoriginx
+             };
+-            context.width = context.width.max(right);
+             context.push_run(left, ShapedRun { font_id, glyphs });
          }
-+
-+        let cluster_starts = cluster_starts.into_iter().collect::<Vec<_>>();
-+        let mut glyph_indices = vec![0; glyph_count];
-+        for (cluster_ix, &(glyph_start, utf16_offset)) in cluster_starts.iter().enumerate() {
-+            let glyph_end = cluster_starts
-+                .get(cluster_ix + 1)
-+                .map(|(glyph_start, _)| *glyph_start)
-+                .unwrap_or(glyph_count);
-+            let utf8_index = context
-+                .utf16_index_map
-+                .utf8_at(desc.textPosition as usize + utf16_offset)
-+                .ok_or_else(|| {
-+                    Error::new(
-+                        E_INVALIDARG,
-+                        "DirectWrite cluster position exceeded the UTF-16 source map",
-+                    )
-+                })?;
-+            glyph_indices[glyph_start..glyph_end].fill(utf8_index);
-+        }
-+
-+        // DirectWrite provides glyphs in logical order. The baseline origin is the pen location
-+        // for the first glyph and every advance moves in the direction indicated by `bidiLevel`.
-+        // Keep this logical glyph order: paint maintains combining/ligature ordering and GPUI's
-+        // split fallback relies on source indices remaining monotonic within a run. Selection and
-+        // hit testing use the independent `TextGeometry` captured from `IDWriteTextLayout`.
-+        let mut advance = 0.0;
-+        let mut glyphs = Vec::with_capacity(glyph_count);
-+        for glyph_ix in 0..glyph_count {
-+            let glyph_advance = glyph_advances[glyph_ix];
-+            let offset = glyph_offsets[glyph_ix];
-+            let x = if right_to_left {
-+                _baselineoriginx - advance - glyph_advance - offset.advanceOffset
-+            } else {
-+                _baselineoriginx + advance + offset.advanceOffset
-+            };
-+            let id = GlyphId(glyph_ids[glyph_ix] as u32);
-+            let is_emoji = color_font && is_color_glyph(font_face, id, &context.components.factory);
-+            glyphs.push(ShapedGlyph {
-+                id,
-+                position: point(px(x), px(-offset.ascenderOffset)),
-+                logical_x: Pixels::ZERO,
-+                logical_advance: px(glyph_advance),
-+                index: glyph_indices[glyph_ix],
-+                is_emoji,
-+            });
-+            advance += glyph_advance;
-+        }
-+        context.runs.push(ShapedRun { font_id, glyphs });
          Ok(())
-     }
- 
-@@ -1522,42 +1923,82 @@ unsafe fn slice_from_nullable<'a, T>(
+@@ -1855,6 +2304,73 @@ unsafe fn slice_from_nullable<'a, T>(
      }
  }
  
--struct StringIndexConverter<'a> {
--    text: &'a str,
--    utf8_ix: usize,
--    utf16_ix: usize,
-+/// O(1) mapping from a DirectWrite UTF-16 cluster position to its containing UTF-8 scalar start.
-+/// It is constructed once per shaped line instead of rescanning the source for every cluster.
++/// O(1) mapping from a DirectWrite UTF-16 offset to its containing UTF-8 scalar boundary.
++/// Built only for lines that actually contain an odd-level bidi run.
 +struct Utf16IndexMap {
-+    utf8_at_utf16: Vec<usize>,
 +    utf8_boundary_at_utf16: Vec<Option<usize>>,
- }
- 
--impl<'a> StringIndexConverter<'a> {
--    fn new(text: &'a str) -> Self {
++}
++
 +impl Utf16IndexMap {
 +    fn new(text: &str) -> Self {
 +        let utf16_len = text.encode_utf16().count();
-+        let mut utf8_at_utf16 = vec![text.len(); utf16_len + 1];
 +        let mut utf8_boundary_at_utf16 = vec![None; utf16_len + 1];
 +        let mut utf16_offset = 0;
 +        for (utf8_offset, character) in text.char_indices() {
 +            utf8_boundary_at_utf16[utf16_offset] = Some(utf8_offset);
-+            for slot in &mut utf8_at_utf16[utf16_offset..utf16_offset + character.len_utf16()] {
-+                *slot = utf8_offset;
-+            }
 +            utf16_offset += character.len_utf16();
 +        }
-+        utf8_at_utf16[utf16_len] = text.len();
 +        utf8_boundary_at_utf16[utf16_len] = Some(text.len());
-         Self {
--            text,
--            utf8_ix: 0,
--            utf16_ix: 0,
-+            utf8_at_utf16,
++        Self {
 +            utf8_boundary_at_utf16,
-         }
-     }
- 
--    #[allow(dead_code)]
--    fn advance_to_utf8_ix(&mut self, utf8_target: usize) {
--        for (ix, c) in self.text[self.utf8_ix..].char_indices() {
--            if self.utf8_ix + ix >= utf8_target {
--                self.utf8_ix += ix;
--                return;
--            }
--            self.utf16_ix += c.len_utf16();
--        }
--        self.utf8_ix = self.text.len();
-+    fn utf8_at(&self, utf16_offset: usize) -> Option<usize> {
-+        self.utf8_at_utf16.get(utf16_offset).copied()
-     }
- 
--    fn advance_to_utf16_ix(&mut self, utf16_target: usize) {
--        for (ix, c) in self.text[self.utf8_ix..].char_indices() {
--            if self.utf16_ix >= utf16_target {
--                self.utf8_ix += ix;
--                return;
--            }
--            self.utf16_ix += c.len_utf16();
++        }
++    }
++
 +    fn utf8_boundary_at(&self, utf16_offset: usize) -> Option<usize> {
 +        self.utf8_boundary_at_utf16
 +            .get(utf16_offset)
@@ -2984,13 +2672,13 @@ index 82ff963c1d..ae8fb76523 100644
 +    }
 +
 +    fn utf16_len(&self) -> u32 {
-+        (self.utf8_at_utf16.len() - 1) as u32
++        (self.utf8_boundary_at_utf16.len() - 1) as u32
 +    }
 +}
 +
 +/// Rebuild source-order advances after DirectWrite has emitted physically positioned glyph runs.
-+/// Physical RTL positions are deliberately allowed to descend; these logical coordinates are the
-+/// monotonic compatibility lane for pre-existing wrap, split, and source-order layout code.
++/// Physical RTL positions are deliberately allowed to descend or be reordered visually; these
++/// logical coordinates are the monotonic compatibility lane for source-order layout code.
 +fn normalize_logical_advances(runs: &mut [ShapedRun]) {
 +    let mut glyph_locations = runs
 +        .iter()
@@ -3014,190 +2702,54 @@ index 82ff963c1d..ae8fb76523 100644
 +        }
 +        let mut cluster_advance = Pixels::ZERO;
 +        for &(_, run_ix, glyph_ix) in &glyph_locations[cursor..group_end] {
-+            let glyph = &mut runs[run_ix].glyphs[glyph_ix];
-+            glyph.logical_x = logical_x;
-+            cluster_advance += glyph.logical_advance;
-         }
--        self.utf8_ix = self.text.len();
++            cluster_advance += runs[run_ix].glyphs[glyph_ix].logical_advance;
++            runs[run_ix].glyphs.set_logical_x(glyph_ix, logical_x);
++        }
 +        logical_x += cluster_advance;
 +        cursor = group_end;
-     }
- }
- 
-@@ -1798,11 +2239,15 @@ fn is_line_separator(character: char) -> bool {
- #[cfg(test)]
- mod tests {
-     use super::DirectWriteTextSystem;
--    use crate::direct_write::ClusterAnalyzer;
-     use anyhow::Result;
--    use gpui::{Font, FontWeight, PlatformTextSystem, TextRun, TextSystem, WindowTextSystem, px};
-+    use gpui::{
-+        CaretAffinity, Font, FontWeight, PlatformTextSystem, TextRun, TextSystem, WindowTextSystem,
-+        px,
-+    };
-     use std::sync::Arc;
--    use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
-+    use windows::Win32::Graphics::DirectWrite::{
-+        DWRITE_FONT_STRETCH_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS,
-+    };
- 
-     #[test]
-     fn tabs_preserve_native_advances_and_cursor() -> Result<()> {
-@@ -1849,7 +2294,7 @@ mod tests {
-                     "a\tאב\tb",
-                 ] {
-                     let mut native_metrics = DWRITE_TEXT_METRICS::default();
--                    unsafe {
-+                    let native_layout = unsafe {
-                         let layout = platform_text_system.components.factory.CreateTextLayout(
-                             &text.encode_utf16().collect::<Vec<_>>(),
-                             &format,
-@@ -1857,7 +2302,14 @@ mod tests {
-                             f32::INFINITY,
-                         )?;
-                         layout.GetMetrics(&mut native_metrics)?;
--                    }
-+                        layout
-+                    };
-+                    // Echo's geometry reports physical carets for lines with an RTL run, so
-+                    // those are compared with DirectWrite's own hit test instead of the
-+                    // logical advance sum used for LTR lines.
-+                    let bidi = text
-+                        .chars()
-+                        .any(|character| ('\u{0590}'..='\u{08ff}').contains(&character));
-                     for split_runs in [false, true] {
-                         let runs = if split_runs {
-                             text.chars()
-@@ -1897,23 +2349,61 @@ mod tests {
-                                         )
-                                         .width
-                             };
--                            assert!(
--                                (shaped.x_for_index(index) - expected_x).abs() < px(0.001),
--                                "{family}, {font_size:?}, {text:?}, {split_runs}, index={index}: \
--                                 expected {expected_x:?}, got {:?}",
--                                shaped.x_for_index(index)
--                            );
--                            assert_eq!(
--                                shaped.index_for_x(expected_x + px(0.01)),
--                                Some(index),
--                                "{family}, {text:?}, index={index}"
--                            );
-                             let piece = cursor.take_until(end);
-                             assert_eq!(piece.text.as_ref(), character.to_string());
--                            assert!(
--                                (piece.width - (expected_end - expected_x)).abs() < px(0.001),
--                                "{family}, {text:?}, index={index}"
--                            );
-+                            if bidi {
-+                                let utf16_index = text[..index].encode_utf16().count() as u32;
-+                                let mut native_x = 0.0;
-+                                let mut native_y = 0.0;
-+                                let mut native_hit = DWRITE_HIT_TEST_METRICS::default();
-+                                unsafe {
-+                                    native_layout.HitTestTextPosition(
-+                                        utf16_index,
-+                                        false,
-+                                        &mut native_x,
-+                                        &mut native_y,
-+                                        &mut native_hit,
-+                                    )?;
-+                                }
-+                                let caret = shaped
-+                                    .x_for_index_with_affinity_checked(
-+                                        index,
-+                                        CaretAffinity::Leading,
-+                                    )
-+                                    .expect("complete bidi geometry");
-+                                assert!(
-+                                    (caret - px(native_x)).abs() < px(0.01),
-+                                    "{family}, {font_size:?}, {text:?}, {split_runs}, index={index}: \
-+                                     expected caret {native_x}, got {caret:?}"
-+                                );
-+                                if character == '\t' {
-+                                    let spans = shaped.visual_spans_for_range(index..end);
-+                                    assert_eq!(spans.len(), 1, "{family}, {text:?}, index={index}");
-+                                    assert!(
-+                                        ((spans[0].end - spans[0].start)
-+                                            - (expected_end - expected_x))
-+                                            .abs()
-+                                            < px(0.01),
-+                                        "{family}, {text:?}, index={index}: tab cell {spans:?}"
-+                                    );
-+                                }
-+                            } else {
-+                                assert!(
-+                                    (shaped.x_for_index(index) - expected_x).abs() < px(0.001),
-+                                    "{family}, {font_size:?}, {text:?}, {split_runs}, index={index}: \
-+                                     expected {expected_x:?}, got {:?}",
-+                                    shaped.x_for_index(index)
-+                                );
-+                                assert_eq!(
-+                                    shaped.index_for_x(expected_x + px(0.01)),
-+                                    Some(index),
-+                                    "{family}, {text:?}, index={index}"
-+                                );
-+                                assert!(
-+                                    (piece.width - (expected_end - expected_x)).abs() < px(0.001),
-+                                    "{family}, {text:?}, index={index}"
-+                                );
-+                            }
-                             expected_x = expected_end;
-                         }
-                         assert!((shaped.width - expected_x).abs() < px(0.001));
-@@ -1922,7 +2412,9 @@ mod tests {
-                                 .abs()
-                                 < px(0.001)
-                         );
--                        assert_eq!(shaped.x_for_index(text.len()), shaped.width);
-+                        if !bidi {
-+                            assert_eq!(shaped.x_for_index(text.len()), shaped.width);
-+                        }
-                     }
-                 }
-             }
-@@ -2036,41 +2528,4 @@ mod tests {
++    }
++}
++
+ /// Maps UTF-16 offsets to UTF-8 byte offsets in any order, since right-to-left
+ /// glyph runs visit their clusters in descending text order.
+ #[derive(Default)]
+diff --git a/crates/gpui_renderer_wgpu/src/cosmic_text_system.rs b/crates/gpui_renderer_wgpu/src/cosmic_text_system.rs
+index 57daf107..793963a2 100644
+--- a/crates/gpui_renderer_wgpu/src/cosmic_text_system.rs
++++ b/crates/gpui_renderer_wgpu/src/cosmic_text_system.rs
+@@ -1272,6 +1272,10 @@ impl CosmicTextSystemState {
+                 ascent: max_ascent.into(),
+                 descent: max_descent.into(),
+                 runs: Vec::new(),
++                visual_cells: Vec::new(),
++                carets: Vec::new(),
++                has_bidi_runs: false,
++                bidi_geometry_complete: true,
+                 len: text.len(),
+             };
+         };
+@@ -1327,6 +1331,8 @@ impl CosmicTextSystemState {
+                     (glyph.x + glyph.x_offset * f32::from(font_size)).into(),
+                     (glyph.y - glyph.y_offset * f32::from(font_size)).into(),
+                 ),
++                logical_x: glyph.x.into(),
++                logical_advance: glyph.w.into(),
+                 index: glyph.start,
+                 is_emoji: loaded_font
+                     .face_info
+@@ -1362,6 +1368,12 @@ impl CosmicTextSystemState {
+             ascent: ascent.into(),
+             descent: descent.into(),
+             runs,
++            // The cross-platform glyph cache does not yet expose a stable hit-test geometry
++            // contract. Preserve the established glyph fallback outside DirectWrite.
++            visual_cells: Vec::new(),
++            carets: Vec::new(),
++            has_bidi_runs: false,
++            bidi_geometry_complete: true,
+             len: text.len(),
          }
-         Ok(())
      }
--
--    #[test]
--    fn test_cluster_map() {
--        let cluster_map = [0];
--        let mut analyzer = ClusterAnalyzer::new(&cluster_map, 1);
--        let next = analyzer.next();
--        assert_eq!(next, Some((1, 1)));
--        let next = analyzer.next();
--        assert_eq!(next, None);
--
--        let cluster_map = [0, 1, 2];
--        let mut analyzer = ClusterAnalyzer::new(&cluster_map, 3);
--        let next = analyzer.next();
--        assert_eq!(next, Some((1, 1)));
--        let next = analyzer.next();
--        assert_eq!(next, Some((1, 1)));
--        let next = analyzer.next();
--        assert_eq!(next, Some((1, 1)));
--        let next = analyzer.next();
--        assert_eq!(next, None);
--        // 👨‍👩‍👧‍👦👩‍💻
--        let cluster_map = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4];
--        let mut analyzer = ClusterAnalyzer::new(&cluster_map, 5);
--        let next = analyzer.next();
--        assert_eq!(next, Some((11, 4)));
--        let next = analyzer.next();
--        assert_eq!(next, Some((5, 1)));
--        let next = analyzer.next();
--        assert_eq!(next, None);
--        // 👩‍💻
--        let cluster_map = [0, 0, 0, 0, 0];
--        let mut analyzer = ClusterAnalyzer::new(&cluster_map, 1);
--        let next = analyzer.next();
--        assert_eq!(next, Some((5, 1)));
--        let next = analyzer.next();
--        assert_eq!(next, None);
--    }
- }
 -- 
 2.56.1.windows.1
 

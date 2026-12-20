@@ -10,12 +10,12 @@ A native Rust chat client for Twitch built on Zed's **GPUI**. Workspace version 
 
 ## Build prerequisites: the GPUI fork
 
-`Cargo.toml`'s `[patch."https://github.com/zed-industries/zed"]` redirects `gpui`, `gpui_platform`, `reqwest_client` to a **sibling checkout `../zed-gpui-fork`** (branch `echo-paint-fork`). Nothing compiles without it. Reconstruct/verify it from the pinned Zed rev plus the series in `patches/`:
+`Cargo.toml`'s `[patch."https://github.com/zed-industries/gpui"]` redirects `gpui` and `gpui_platform` to a **sibling checkout `../zed-gpui-fork`** (branch `echo-paint-fork`). Nothing compiles without it. Reconstruct/verify it from the pinned `zed-industries/gpui` rev plus the series in `patches/` (Echo provides its own `EchoGpuiHttpClient` in place of Zed's `reqwest_client`):
 
 - Windows: `pwsh -NoProfile -File scripts/setup-gpui-fork.ps1`
 - Linux: `./scripts/setup-gpui-fork.sh` (or `make setup-gpui`)
 
-Patch order and rationale: `docs/GPUI_FORK.md`, `scripts/gpui-fork-patches.txt`. Changing the fork means adding/updating a patch file there too. The Zed revision is pinned in the root `Cargo.toml`'s `[workspace.dependencies]` (with the other dependencies shared across members, which inherit them via `<name>.workspace = true`); `build.rs` and the setup scripts read it from the one-line `gpui = { ... rev = ... }` entry there.
+Patch order and rationale: `docs/GPUI_FORK.md`, `scripts/gpui-fork-patches.txt`. Changing the fork means adding/updating a patch file there too. The GPUI revision is pinned in the root `Cargo.toml`'s `[workspace.dependencies]` (with the other dependencies shared across members, which inherit them via `<name>.workspace = true`); `build.rs` and the setup scripts read it from the one-line `gpui = { ... rev = ... }` entry there.
 
 Optional build-time variables `ECHO_API_PROXY_URL`/`ECHO_API_PROXY_KEY` (environment or a gitignored `echo-private.env`) configure a private badge/user-lookup proxy; builds without them print a warning and work without the proxy. See `docs/ENVIRONMENT.md`.
 

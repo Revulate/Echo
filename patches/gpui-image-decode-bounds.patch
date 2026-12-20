@@ -1,248 +1,292 @@
-From 7741125fcaf32f31474e0668f79bf84519b7a42f Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Wed, 12 Aug 2026 12:57:36 -0700
-Subject: [PATCH] Bound image URI decoded rasters
+From 803c6bf0acbb9aa8bdd1bc330fcda46a0e848c28 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:38:43 -0700
+Subject: [PATCH] gpui: bound remote image URI decoded rasters and cumulative
+ budget
 
-A generic URI image can bypass Echo's stricter media decoder, so GPUI's
-URI loader bounds what it decodes as well as the transport body: an axis
-above 8192 px, more than 64 MiB of RGBA in one frame, more than 256 MiB
-of RGBA across all frames, or more than 1,024 frames is rejected.
-
-The limits travel as an `ImageDecodeLimits` into upstream's shared
-`decode_gif_image`/`decode_webp_image` helpers, which check the canvas
-size before decoding any frame and check every decoded frame as it
-arrives. `Image::to_image_data` (files, clipboard) passes no limits.
-Other raster formats from a URI are checked from the decoder's
-dimensions before decoding.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Extend ImageDecodeLimits with optional max_dimension, max_decoded_bytes, and max_frames plus ImageDecodeLimits::remote_uri() (8192 px max axis, 64 MiB per frame and cumulative across all frames, 1,024 max frames). Apply remote_uri() only for Resource::Uri loads in ImageAssetLoader; local files, embedded resources, and clipboard images keep ImageDecodeLimits::default(). Combines Echo's gpui-image-decode-bounds and gpui-image-decode-budget patches.
 ---
- crates/gpui/src/elements/img.rs | 40 +++++++++++---
- crates/gpui/src/platform.rs     | 92 ++++++++++++++++++++++++++++++---
- 2 files changed, 117 insertions(+), 15 deletions(-)
+ crates/gpui/src/assets.rs               | 28 +++++++++
+ crates/gpui/src/assets/image.rs         |  1 +
+ crates/gpui/src/assets/image_adapter.rs | 82 +++++++++++++++++++------
+ crates/gpui/src/assets/image_loader.rs  | 28 +++++++--
+ crates/gpui_platform_windows/src/wic.rs |  1 +
+ 5 files changed, 117 insertions(+), 23 deletions(-)
 
-diff --git a/crates/gpui/src/elements/img.rs b/crates/gpui/src/elements/img.rs
-index 643423da2b..c94558d55a 100644
---- a/crates/gpui/src/elements/img.rs
-+++ b/crates/gpui/src/elements/img.rs
-@@ -1,19 +1,19 @@
- use crate::{
-     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
--    Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
--    Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource, SharedString,
--    SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image, decode_static_image,
--    decode_webp_image, px,
-+    Entity, GlobalElementId, Hitbox, Image, ImageCache, ImageDecodeLimits, InspectorElementId,
-+    InteractiveElement, Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource,
-+    SharedString, SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image,
-+    decode_static_image, decode_static_image_from_decoder, decode_webp_image, px,
- };
- use anyhow::{Result, anyhow};
- 
- use futures::Future;
- use gpui_util::ResultExt;
--use image::{ImageError, ImageFormat};
-+use image::{ImageDecoder as _, ImageError, ImageFormat};
- use scheduler::Instant;
- use std::{
-     fs,
--    io::{self},
-+    io::{self, Cursor},
-     ops::{Deref, DerefMut},
-     path::{Path, PathBuf},
-     str::FromStr,
-@@ -45,6 +45,20 @@ enum ImageUriAttemptFailure {
-     Terminal(anyhow::Error),
+diff --git a/crates/gpui/src/assets.rs b/crates/gpui/src/assets.rs
+index 9464b2af..a07be776 100644
+--- a/crates/gpui/src/assets.rs
++++ b/crates/gpui/src/assets.rs
+@@ -34,6 +34,12 @@ pub struct ImageDecodeLimits {
+     pub max_image_bytes: u64,
+     /// Maximum bytes per animation frame, since all frames are retained.
+     pub max_frame_bytes: u64,
++    /// Largest accepted width or height, in pixels, when bounded.
++    pub max_dimension: Option<u32>,
++    /// Largest accepted RGBA size of all decoded frames together, in bytes, when bounded.
++    pub max_decoded_bytes: Option<u64>,
++    /// Largest accepted number of frames, when bounded.
++    pub max_frames: Option<usize>,
  }
  
-+// A generic URI image may bypass Echo's stricter media decoder, so keep the
-+// framework's decoded raster allocation bounded as well as its transport body.
-+const IMAGE_URI_MAX_DIMENSION: u32 = 8192;
-+const IMAGE_URI_MAX_FRAME_RGBA_BYTES: u64 = 64 * 1024 * 1024;
-+const IMAGE_URI_MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
-+const IMAGE_URI_MAX_DECODED_FRAMES: usize = 1024;
-+
-+const IMAGE_URI_DECODE_LIMITS: ImageDecodeLimits = ImageDecodeLimits {
-+    max_dimension: IMAGE_URI_MAX_DIMENSION,
-+    max_frame_rgba_bytes: IMAGE_URI_MAX_FRAME_RGBA_BYTES,
-+    max_decoded_bytes: IMAGE_URI_MAX_DECODED_BYTES,
-+    max_frames: IMAGE_URI_MAX_DECODED_FRAMES,
-+};
-+
- fn image_uri_retry_delay(uri: &SharedUri, failed_attempt: u8) -> Duration {
-     let exponential_ms = 100u64.saturating_mul(1u64 << failed_attempt.saturating_sub(1));
-     let jitter_ms = crate::hash(uri) % 100;
-@@ -643,6 +657,7 @@ impl Asset for ImageAssetLoader {
-         let svg_renderer = cx.svg_renderer();
-         let asset_source = cx.asset_source().clone();
-         async move {
-+            let enforce_uri_decode_bounds = matches!(&source, Resource::Uri(_));
-             let bytes = match source.clone() {
-                 Resource::Path(uri) => fs::read(uri.as_ref())?,
-                 Resource::Uri(uri) => {
-@@ -771,9 +786,18 @@ impl Asset for ImageAssetLoader {
-             };
- 
-             if let Ok(format) = image::guess_format(&bytes) {
-+                let uri_decode_limits =
-+                    enforce_uri_decode_bounds.then_some(&IMAGE_URI_DECODE_LIMITS);
-                 let data = match format {
--                    ImageFormat::Gif => decode_gif_image(&bytes)?,
--                    ImageFormat::WebP => decode_webp_image(&bytes)?,
-+                    ImageFormat::Gif => decode_gif_image(&bytes, uri_decode_limits)?,
-+                    ImageFormat::WebP => decode_webp_image(&bytes, uri_decode_limits)?,
-+                    _ if enforce_uri_decode_bounds => {
-+                        let decoder = image::ImageReader::with_format(Cursor::new(&bytes), format)
-+                            .into_decoder()
-+                            .map_err(|error| anyhow!(error).context("creating image decoder"))?;
-+                        IMAGE_URI_DECODE_LIMITS.frame_rgba_bytes(decoder.dimensions())?;
-+                        decode_static_image_from_decoder(decoder)?
-+                    }
-                     _ => decode_static_image(&bytes, format)?,
-                 };
- 
-diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 7b33b60b53..0daca7bc1f 100644
---- a/crates/gpui/src/platform.rs
-+++ b/crates/gpui/src/platform.rs
-@@ -54,7 +54,7 @@ use futures::channel::oneshot;
- #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
- use image::RgbaImage;
- use image::codecs::{gif::GifDecoder, webp::WebPDecoder};
--use image::{DynamicImage, Frame, Rgba};
-+use image::{DynamicImage, Frame, ImageDecoder as _, Rgba};
- use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
- use scheduler::Instant;
- pub use scheduler::RunnableMeta;
-@@ -3456,15 +3456,76 @@ pub(crate) fn decode_static_image_from_decoder(
-     Ok(SmallVec::from_elem(Frame::new(data), 1))
- }
- 
-+/// Decoded-size limits for untrusted image bytes (local Echo extension,
-+/// branch `echo-paint-fork`).
-+///
-+/// The URI image loader passes these so a remote image cannot make GPUI
-+/// allocate an unbounded raster. Files and the clipboard decode without limits.
-+#[derive(Clone, Copy, Debug)]
-+pub(crate) struct ImageDecodeLimits {
-+    /// Largest accepted width or height, in pixels.
-+    pub max_dimension: u32,
-+    /// Largest accepted RGBA size of one frame, in bytes.
-+    pub max_frame_rgba_bytes: u64,
-+    /// Largest accepted RGBA size of all frames together, in bytes.
-+    pub max_decoded_bytes: u64,
-+    /// Largest accepted number of frames.
-+    pub max_frames: usize,
-+}
-+
-+impl ImageDecodeLimits {
-+    /// Returns the RGBA size of one frame with these dimensions, or an error
-+    /// when the dimensions are empty or exceed the limits.
-+    pub(crate) fn frame_rgba_bytes(&self, dimensions: (u32, u32)) -> Result<u64> {
-+        let (width, height) = dimensions;
-+        let rgba_bytes = u64::from(width)
-+            .checked_mul(u64::from(height))
-+            .and_then(|pixels| pixels.checked_mul(4))
-+            .with_context(|| format!("image dimensions {width}x{height} overflow"))?;
-+        if width == 0
-+            || height == 0
-+            || width > self.max_dimension
-+            || height > self.max_dimension
-+            || rgba_bytes > self.max_frame_rgba_bytes
-+        {
-+            anyhow::bail!(
-+                "image has unsupported decoded dimensions {width}x{height} \
-+                 ({rgba_bytes} RGBA bytes); limits are {}px per axis and {} bytes per frame",
-+                self.max_dimension,
-+                self.max_frame_rgba_bytes
-+            );
+ impl Default for ImageDecodeLimits {
+@@ -41,6 +47,28 @@ impl Default for ImageDecodeLimits {
+         Self {
+             max_image_bytes: 512 * 1024 * 1024,
+             max_frame_bytes: 128 * 1024 * 1024,
++            max_dimension: None,
++            max_decoded_bytes: None,
++            max_frames: None,
 +        }
-+        Ok(rgba_bytes)
 +    }
 +}
 +
++impl ImageDecodeLimits {
++    /// Stricter bounds for untrusted remote URI images (local Echo extension,
++    /// branch `echo-paint-fork`).
++    ///
++    /// Caps each axis at 8192 px, each frame and the cumulative decoded RGBA
++    /// allocation across the complete resource at 64 MiB, and animation length
++    /// at 1,024 frames. Local files and clipboard images keep [`Self::default`].
++    pub const fn remote_uri() -> Self {
++        const MAX_URI_RGBA_BYTES: u64 = 64 * 1024 * 1024;
++        Self {
++            max_image_bytes: MAX_URI_RGBA_BYTES,
++            max_frame_bytes: MAX_URI_RGBA_BYTES,
++            max_dimension: Some(8192),
++            max_decoded_bytes: Some(MAX_URI_RGBA_BYTES),
++            max_frames: Some(1024),
+         }
+     }
+ }
+diff --git a/crates/gpui/src/assets/image.rs b/crates/gpui/src/assets/image.rs
+index 01d3995b..573053ab 100644
+--- a/crates/gpui/src/assets/image.rs
++++ b/crates/gpui/src/assets/image.rs
+@@ -182,6 +182,7 @@ mod image_tests {
+         let limits = ImageDecodeLimits {
+             max_image_bytes,
+             max_frame_bytes,
++            ..ImageDecodeLimits::default()
+         };
+         DefaultImageDecoder
+             .decode(bytes, None, limits)?
+diff --git a/crates/gpui/src/assets/image_adapter.rs b/crates/gpui/src/assets/image_adapter.rs
+index b207d682..023db375 100644
+--- a/crates/gpui/src/assets/image_adapter.rs
++++ b/crates/gpui/src/assets/image_adapter.rs
+@@ -152,26 +152,25 @@ impl ImageDecoder for DefaultImageDecoder {
+         let Some(format) = format else {
+             return Ok(None);
+         };
+-        let ImageDecodeLimits {
+-            max_image_bytes,
+-            max_frame_bytes,
+-        } = limits;
+         let image = match format {
+-            image::ImageFormat::Gif => decode_gif_image(bytes, max_frame_bytes)?,
++            image::ImageFormat::Gif => decode_gif_image(bytes, limits)?,
+             image::ImageFormat::WebP => {
++                use image::ImageDecoder as _;
++
+                 let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
++                check_max_dimension(decoder.dimensions(), limits.max_dimension)?;
+                 if decoder.has_animation() {
+                     let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
+-                    decode_animated_frames(decoder, "WebP", max_frame_bytes)?
++                    decode_animated_frames(decoder, "WebP", limits)?
+                 } else {
+-                    decode_static_image(decoder, max_image_bytes)?
++                    decode_static_image(decoder, limits)?
+                 }
+             }
+             format => {
+                 let Some(decoder) = static_decoder(bytes, format)? else {
+                     return Ok(None);
+                 };
+-                decode_static_image(decoder, max_image_bytes)?
++                decode_static_image(decoder, limits)?
+             }
+         };
+         Ok(Some(image))
+@@ -182,6 +181,19 @@ fn rgba_bytes(width: u32, height: u32) -> u64 {
+     (u64::from(width) * u64::from(height)).saturating_mul(4)
+ }
+ 
++fn check_max_dimension(dimensions: (u32, u32), max_dimension: Option<u32>) -> Result<()> {
++    let (width, height) = dimensions;
++    if let Some(max_dimension) = max_dimension
++        && (width == 0 || height == 0 || width > max_dimension || height > max_dimension)
++    {
++        anyhow::bail!(
++            "image has unsupported decoded dimensions {width}x{height}; \
++             limit is {max_dimension}px per axis"
++        );
++    }
++    Ok(())
++}
++
+ fn check_decoded_size(decoder: &impl image::ImageDecoder, max_decoded_bytes: u64) -> Result<()> {
+     // `image` only enforces its own limit in `ImageReader::decode`, which we don't use.
+     let (width, height) = decoder.dimensions();
+@@ -197,9 +209,15 @@ fn check_decoded_size(decoder: &impl image::ImageDecoder, max_decoded_bytes: u64
+ 
+ fn decode_static_image(
+     mut decoder: impl image::ImageDecoder,
+-    max_decoded_bytes: u64,
++    limits: ImageDecodeLimits,
+ ) -> Result<RenderImage> {
+-    check_decoded_size(&decoder, max_decoded_bytes)?;
++    check_max_dimension(decoder.dimensions(), limits.max_dimension)?;
++    let max_bytes = limits
++        .max_decoded_bytes
++        .map_or(limits.max_image_bytes, |budget| {
++            budget.min(limits.max_image_bytes)
++        });
++    check_decoded_size(&decoder, max_bytes)?;
+     let orientation = decoder
+         .orientation()
+         .context("reading decoder's orientation")?;
+@@ -213,14 +231,41 @@ fn decode_static_image(
  fn decode_animated_frames<'a>(
-     decoder: impl image::AnimationDecoder<'a>,
+     decoder: impl image::AnimationDecoder<'a> + image::ImageDecoder,
      format_name: &str,
-+    limits: Option<&ImageDecodeLimits>,
- ) -> Result<SmallVec<[Frame; 1]>> {
+-    max_frame_bytes: u64,
++    limits: ImageDecodeLimits,
+ ) -> Result<RenderImage> {
+-    check_decoded_size(&decoder, max_frame_bytes)?;
++    check_max_dimension(decoder.dimensions(), limits.max_dimension)?;
++    check_decoded_size(&decoder, limits.max_frame_bytes)?;
      let mut frames = SmallVec::new();
 +    let mut decoded_bytes = 0u64;
  
      for frame in decoder.into_frames() {
          match frame {
-             Ok(mut frame) => {
-+                if let Some(limits) = limits {
-+                    if frames.len() >= limits.max_frames {
-+                        anyhow::bail!(
-+                            "{format_name} exceeds the {}-frame decode limit",
-+                            limits.max_frames
-+                        );
-+                    }
-+                    let frame_bytes = limits.frame_rgba_bytes(frame.buffer().dimensions())?;
-+                    decoded_bytes = decoded_bytes.saturating_add(frame_bytes);
-+                    if decoded_bytes > limits.max_decoded_bytes {
-+                        anyhow::bail!(
-+                            "{format_name} exceeds the {}-byte cumulative decode limit",
-+                            limits.max_decoded_bytes
-+                        );
-+                    }
+             Ok(frame) => {
++                if let Some(max_frames) = limits.max_frames
++                    && frames.len() >= max_frames
++                {
++                    anyhow::bail!("{format_name} exceeds the {max_frames}-frame decode limit");
 +                }
-                 // Convert from RGBA to BGRA.
-                 for pixel in frame.buffer_mut().chunks_exact_mut(4) {
-                     pixel.swap(0, 2);
-@@ -3484,17 +3545,34 @@ fn decode_animated_frames<'a>(
-     Ok(frames)
++                let dimensions = frame.buffer().dimensions();
++                check_max_dimension(dimensions, limits.max_dimension)?;
++                let frame_bytes = rgba_bytes(dimensions.0, dimensions.1);
++                if frame_bytes > limits.max_frame_bytes {
++                    anyhow::bail!(
++                        "{format_name} frame of {}x{} pixels needs {frame_bytes} bytes, \
++                         which exceeds the limit of {} bytes",
++                        dimensions.0,
++                        dimensions.1,
++                        limits.max_frame_bytes
++                    );
++                }
++                decoded_bytes = decoded_bytes.saturating_add(frame_bytes);
++                if let Some(max_decoded_bytes) = limits.max_decoded_bytes
++                    && decoded_bytes > max_decoded_bytes
++                {
++                    anyhow::bail!(
++                        "{format_name} exceeds the {max_decoded_bytes}-byte cumulative decode limit"
++                    );
++                }
+                 let delay = frame.delay().into();
+                 frames.push(ImageFrame::from_rgba(frame.into_buffer(), delay)?);
+             }
+@@ -241,21 +286,22 @@ fn decode_animated_frames<'a>(
+     Ok(RenderImage::from_frame_data(frames))
  }
  
--pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
-+/// Decodes every frame of a GIF. With `limits`, the canvas size is checked
-+/// before any frame is decoded and each decoded frame is checked as well.
-+pub(crate) fn decode_gif_image(
-+    bytes: &[u8],
-+    limits: Option<&ImageDecodeLimits>,
-+) -> Result<SmallVec<[Frame; 1]>> {
-     let decoder = GifDecoder::new(Cursor::new(bytes))?;
--    decode_animated_frames(decoder, "GIF")
-+    if let Some(limits) = limits {
-+        limits.frame_rgba_bytes(decoder.dimensions())?;
-+    }
+-fn decode_gif_image(bytes: &[u8], max_frame_bytes: u64) -> Result<RenderImage> {
++fn decode_gif_image(bytes: &[u8], limits: ImageDecodeLimits) -> Result<RenderImage> {
+     use image::ImageDecoder as _;
+ 
+     let mut decoder = GifDecoder::new(Cursor::new(bytes))?;
+     // A GIF frame can be larger than the canvas, and the decoder has no limits by default.
+     // It holds the frame and up to two canvases at once.
+     let (width, height) = decoder.dimensions();
++    check_max_dimension((width, height), limits.max_dimension)?;
+     let canvas_bytes = rgba_bytes(width, height);
+     let decoder_budget = canvas_bytes
+         .saturating_mul(2)
+-        .saturating_add(max_frame_bytes);
+-    let mut limits = image::Limits::no_limits();
+-    limits.max_alloc = Some(decoder_budget);
+-    decoder.set_limits(limits)?;
+-    decode_animated_frames(decoder, "GIF", max_frame_bytes)
++        .saturating_add(limits.max_frame_bytes);
++    let mut decoder_limits = image::Limits::no_limits();
++    decoder_limits.max_alloc = Some(decoder_budget);
++    decoder.set_limits(decoder_limits)?;
 +    decode_animated_frames(decoder, "GIF", limits)
  }
  
--pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
-+/// Decodes a static or animated WebP. With `limits`, the canvas size is
-+/// checked before any frame is decoded and each decoded frame is checked as
-+/// well.
-+pub(crate) fn decode_webp_image(
-+    bytes: &[u8],
-+    limits: Option<&ImageDecodeLimits>,
-+) -> Result<SmallVec<[Frame; 1]>> {
-     let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
-+    if let Some(limits) = limits {
-+        limits.frame_rgba_bytes(decoder.dimensions())?;
-+    }
+ #[cfg(test)]
+diff --git a/crates/gpui/src/assets/image_loader.rs b/crates/gpui/src/assets/image_loader.rs
+index 4fce0bf3..d5c3181d 100644
+--- a/crates/gpui/src/assets/image_loader.rs
++++ b/crates/gpui/src/assets/image_loader.rs
+@@ -79,6 +79,7 @@ impl Asset for ImageAssetLoader {
+         let file_system = cx.file_system().clone();
+         let decoder = cx.image_decoder().clone();
+         async move {
++            let is_remote_uri = matches!(&source, Resource::Uri(_));
+             let bytes = match &source {
+                 Resource::Path(path) => {
+                     let bytes = file_system
+@@ -107,7 +108,12 @@ impl Asset for ImageAssetLoader {
+                 }
+             };
  
-     if decoder.has_animation() {
-         let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
--        decode_animated_frames(decoder, "WebP")
-+        decode_animated_frames(decoder, "WebP", limits)
-     } else {
-         decode_static_image_from_decoder(decoder)
-     }
-@@ -3563,10 +3641,10 @@ impl Image {
-     /// Convert the clipboard image to an `ImageData` object.
-     pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
-         let frames = match self.format {
--            ImageFormat::Gif => decode_gif_image(&self.bytes)?,
-+            ImageFormat::Gif => decode_gif_image(&self.bytes, None)?,
-             ImageFormat::Png => decode_static_image(&self.bytes, image::ImageFormat::Png)?,
-             ImageFormat::Jpeg => decode_static_image(&self.bytes, image::ImageFormat::Jpeg)?,
--            ImageFormat::Webp => decode_webp_image(&self.bytes)?,
-+            ImageFormat::Webp => decode_webp_image(&self.bytes, None)?,
-             ImageFormat::Bmp => decode_static_image(&self.bytes, image::ImageFormat::Bmp)?,
-             ImageFormat::Tiff => decode_static_image(&self.bytes, image::ImageFormat::Tiff)?,
-             ImageFormat::Ico => decode_static_image(&self.bytes, image::ImageFormat::Ico)?,
+-            if let Some(image) = decoder.decode(&bytes, None, ImageDecodeLimits::default())? {
++            let decode_limits = if is_remote_uri {
++                ImageDecodeLimits::remote_uri()
++            } else {
++                ImageDecodeLimits::default()
++            };
++            if let Some(image) = decoder.decode(&bytes, None, decode_limits)? {
+                 Ok(Arc::new(image))
+             } else if let Resource::Path(path) = source {
+                 let svg = svg_renderer
+@@ -338,12 +344,24 @@ mod remote {
+                 format: Option<&ImageFormat>,
+                 limits: ImageDecodeLimits,
+             ) -> Result<Option<RenderImage>> {
+-                assert_eq!(limits.max_image_bytes, 512 * 1024 * 1024);
+-                assert_eq!(limits.max_frame_bytes, 128 * 1024 * 1024);
+                 assert_eq!(bytes, b"custom");
+                 let pixel = match format {
+-                    None => vec![1, 2, 3, 255],
+-                    Some(format) if self.formats().contains(format) => vec![4, 5, 6, 255],
++                    None => {
++                        assert_eq!(limits.max_image_bytes, 64 * 1024 * 1024);
++                        assert_eq!(limits.max_frame_bytes, 64 * 1024 * 1024);
++                        assert_eq!(limits.max_dimension, Some(8192));
++                        assert_eq!(limits.max_decoded_bytes, Some(64 * 1024 * 1024));
++                        assert_eq!(limits.max_frames, Some(1024));
++                        vec![1, 2, 3, 255]
++                    }
++                    Some(format) if self.formats().contains(format) => {
++                        assert_eq!(limits.max_image_bytes, 512 * 1024 * 1024);
++                        assert_eq!(limits.max_frame_bytes, 128 * 1024 * 1024);
++                        assert_eq!(limits.max_dimension, None);
++                        assert_eq!(limits.max_decoded_bytes, None);
++                        assert_eq!(limits.max_frames, None);
++                        vec![4, 5, 6, 255]
++                    }
+                     Some(other) => panic!("unexpected format: {other:?}"),
+                 };
+                 Ok(Some(RenderImage::from_frames([ImageFrame::from_bgra(
+diff --git a/crates/gpui_platform_windows/src/wic.rs b/crates/gpui_platform_windows/src/wic.rs
+index 7d60259a..5cbb31c4 100644
+--- a/crates/gpui_platform_windows/src/wic.rs
++++ b/crates/gpui_platform_windows/src/wic.rs
+@@ -20,6 +20,7 @@ pub(crate) fn convert_to_png(bytes: &[u8], limits: ImageDecodeLimits) -> Result<
+     let ImageDecodeLimits {
+         max_image_bytes,
+         max_frame_bytes,
++        ..
+     } = limits;
+     ensure!(
+         !bytes.is_empty()
 -- 
 2.56.1.windows.1
 

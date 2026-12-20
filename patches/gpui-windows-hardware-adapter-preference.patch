@@ -1,33 +1,19 @@
-From abcb8839f647ce2845ae4407d1a0922b40adbcf0 Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Sat, 26 Sep 2026 19:17:33 -0700
-Subject: [PATCH] fix(gpui_windows): prefer hardware adapters and leave WARP
- when a GPU returns
+From 473c7f9bc7da7d8dacdd6e3dac402ee674b8130f Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:36:38 -0700
+Subject: [PATCH] fix(gpui_renderer_d3d11): prefer hardware adapters and leave
+ WARP when a GPU returns
 
-Adapter selection took the first adapter that created a device in
-EnumAdapters order and logged every adapter it tried. Device-lost
-recovery during a driver reset or update could therefore land on the
-software adapter (WARP) and stay there.
-
-Hardware adapters are now tried first; a software adapter is only a
-fallback and logs a warning. The chosen adapter (name, vendor and device
-id, software flag) is logged once after the device is created.
-
-While rendering on a software adapter, the VSync thread checks about once
-per second whether the DXGI adapter enumeration changed and a hardware
-adapter is present, and then requests the existing device recovery. A
-return attempt that still lands on a software adapter backs off up to a
-minute until the enumeration changes again.
 ---
- crates/gpui_windows/src/directx_devices.rs  | 152 +++++++++++++++++---
- crates/gpui_windows/src/directx_renderer.rs |   1 +
- crates/gpui_windows/src/platform.rs         |  13 ++
- 3 files changed, 144 insertions(+), 22 deletions(-)
+ .../src/directx_devices.rs                    | 152 +++++++++++++++---
+ .../src/directx_renderer.rs                   |   1 +
+ .../src/gpui_renderer_d3d11.rs                |  15 +-
+ 3 files changed, 145 insertions(+), 23 deletions(-)
 
-diff --git a/crates/gpui_windows/src/directx_devices.rs b/crates/gpui_windows/src/directx_devices.rs
-index 8e65e6e626..f3a2730dd9 100644
---- a/crates/gpui_windows/src/directx_devices.rs
-+++ b/crates/gpui_windows/src/directx_devices.rs
+diff --git a/crates/gpui_renderer_d3d11/src/directx_devices.rs b/crates/gpui_renderer_d3d11/src/directx_devices.rs
+index b198e887..76319995 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_devices.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_devices.rs
 @@ -14,13 +14,15 @@ use windows::Win32::{
              D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
          },
@@ -231,11 +217,11 @@ index 8e65e6e626..f3a2730dd9 100644
  }
  
  #[inline]
-diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index 91c2e11612..aad29d1dad 100644
---- a/crates/gpui_windows/src/directx_renderer.rs
-+++ b/crates/gpui_windows/src/directx_renderer.rs
-@@ -311,6 +311,7 @@ impl DirectXRendererDevices {
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 6a40db6b..f22d895e 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -204,6 +204,7 @@ impl DirectXRendererDevices {
              dxgi_factory,
              device,
              device_context,
@@ -243,37 +229,46 @@ index 91c2e11612..aad29d1dad 100644
          } = directx_devices;
          let dxgi_device = if disable_direct_composition {
              None
-diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index cd5750276c..cfb739139c 100644
---- a/crates/gpui_windows/src/platform.rs
-+++ b/crates/gpui_windows/src/platform.rs
-@@ -446,6 +446,7 @@ impl WindowsPlatform {
-                 let mut last_recovery_at = std::time::Instant::now();
-                 let mut presents_at_recovery = 0u64;
-                 let mut recovery_attempts = 0u32;
-+                let mut hardware_probe: Option<HardwareAdapterProbe> = None;
-                 loop {
-                     let signal_source = vsync_provider.wait_for_vsync();
-                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
-@@ -494,6 +495,18 @@ impl WindowsPlatform {
-                     {
-                         device_lost_since = None;
-                         recovery_attempts = 0;
-+                    } else if device_lost_since.is_none() && directx_device.software {
-+                        if hardware_probe
-+                            .get_or_insert_with(HardwareAdapterProbe::new)
-+                            .hardware_adapter_available(&directx_device)
-+                        {
-+                            log::info!(
-+                                "Hardware GPU adapter available; recreating DirectX devices"
-+                            );
-+                            invalidate_devices.store(true, Ordering::Release);
-+                        }
-+                    } else if !directx_device.software {
-+                        hardware_probe = None;
-                     }
-                     let Some(all_windows) = all_windows.upgrade() else {
-                         break;
+diff --git a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+index 22feb4ce..baf85e9b 100644
+--- a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
++++ b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
+ use anyhow::{Context, Result};
+ use windows::Win32::Foundation::HWND;
+ 
+-use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
++use directx_devices::{DirectXDevices, HardwareAdapterProbe, try_to_recover_from_device_lost};
+ pub use directx_renderer::D3D11Renderer;
+ use directx_renderer::SUCCESSFUL_PRESENTS;
+ #[cfg(any(test, feature = "headless-renderer"))]
+@@ -112,6 +112,7 @@ impl D3D11Session {
+         let mut last_recovery_at = Instant::now();
+         let mut presents_at_recovery = 0u64;
+         let mut recovery_attempts = 0u32;
++        let mut hardware_probe: Option<HardwareAdapterProbe> = None;
+         move || {
+             let device_lost = unsafe { graphics.devices.device.GetDeviceRemovedReason() };
+             let invalidated = graphics.invalidate_devices.swap(false, Ordering::AcqRel);
+@@ -164,6 +165,18 @@ impl D3D11Session {
+             {
+                 device_lost_since = None;
+                 recovery_attempts = 0;
++            } else if device_lost_since.is_none() && graphics.devices.software {
++                if hardware_probe
++                    .get_or_insert_with(HardwareAdapterProbe::new)
++                    .hardware_adapter_available(&graphics.devices)
++                {
++                    log::info!(
++                        "Hardware GPU adapter available; recreating DirectX devices"
++                    );
++                    graphics.invalidate_devices.store(true, Ordering::Release);
++                }
++            } else if !graphics.devices.software {
++                hardware_probe = None;
+             }
+             Ok(None)
+         }
 -- 
 2.56.1.windows.1
 

@@ -1,48 +1,104 @@
-From dd38225a6d4fe3b4cdffdbe0f40a66627ab51f5d Mon Sep 17 00:00:00 2001
-From: Revulate <76570121+Revulate@users.noreply.github.com>
-Date: Fri, 10 Jul 2026 20:15:00 -0700
+From bd4031a583a1ac8f8fe2a30cdd902f407f4183d2 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 16:35:32 -0700
 Subject: [PATCH] gpui: restrict image codecs to referenced formats
 
-Echo only exercises the formats named by GPUI's image and clipboard paths.
-Avoid compiling unrelated image encoders/decoders and image's Rayon feature,
-including the AVIF encoder that pulls ravif and paste into the release graph.
+Echo only exercises the formats named by GPUI's image and clipboard paths (BMP, GIF, ICO, JPEG, PNG, PNM, TIFF, WebP). Drop dds, exr, ff, hdr, qoi, rayon, and tga from gpui's image feature and make image_adapter DDS/QOI tests match the linked decoders.
 ---
- Cargo.toml | 21 ++++++---------------
- 1 file changed, 6 insertions(+), 15 deletions(-)
+ crates/gpui/Cargo.toml                  | 10 ++++---
+ crates/gpui/src/assets/image_adapter.rs | 40 +++++++++++++------------
+ 2 files changed, 27 insertions(+), 23 deletions(-)
 
-diff --git a/Cargo.toml b/Cargo.toml
-index b134bf5e86..f4da0424f0 100644
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -662,22 +662,13 @@ idna = "1.0"
- ignore = "0.4.22"
- # image's default features minus "avif", which only adds an encoder (rav1e);
- # decoding AVIF would additionally need the non-default "avif-native" feature.
-+#
-+# Echo narrows this further to the formats its GPUI and clipboard paths actually
-+# reference, and drops image's Rayon feature: the extra decoders (dds, exr, ff,
-+# hdr, qoi, tga) and the rayon thread pool are dead weight in Echo's release
-+# graph.
- image = { version = "0.25.1", default-features = false, features = [
--    "bmp",
--    "dds",
--    "exr",
--    "ff",
--    "gif",
--    "hdr",
--    "ico",
--    "jpeg",
--    "png",
--    "pnm",
--    "qoi",
--    "rayon",
--    "tga",
--    "tiff",
--    "webp",
-+    "bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp",
- ] }
- imara-diff = { version = "0.2", default-features = false }
- indexmap = { version = "2.7.0", features = ["serde"] }
+diff --git a/crates/gpui/Cargo.toml b/crates/gpui/Cargo.toml
+index f1bd636c..14b84af8 100644
+--- a/crates/gpui/Cargo.toml
++++ b/crates/gpui/Cargo.toml
+@@ -22,11 +22,13 @@ workspace = true
+ 
+ [features]
+ default = ["font-kit", "wayland", "x11", "image"]
++# Echo narrows `image` to the formats GPUI's image and clipboard paths
++# reference and drops `image/rayon`; the extra codecs (dds, exr, ff, hdr, qoi,
++# tga) and rayon thread pool are dead weight in Echo's release graph.
+ image = [
+-    "dep:image", "image/bmp", "image/dds", "image/exr", "image/ff",
+-    "image/gif", "image/hdr", "image/ico", "image/jpeg", "image/png",
+-    "image/pnm", "image/qoi", "image/rayon", "image/tga", "image/tiff",
+-    "image/webp", "resvg/raster-images",
++    "dep:image", "image/bmp", "image/gif", "image/ico", "image/jpeg",
++    "image/png", "image/pnm", "image/tiff", "image/webp",
++    "resvg/raster-images",
+ ]
+ test-support = [
+     "headless-renderer",
+diff --git a/crates/gpui/src/assets/image_adapter.rs b/crates/gpui/src/assets/image_adapter.rs
+index 32a847d2..b207d682 100644
+--- a/crates/gpui/src/assets/image_adapter.rs
++++ b/crates/gpui/src/assets/image_adapter.rs
+@@ -278,15 +278,18 @@ mod tests {
+         dds[128..130].copy_from_slice(&0xf800_u16.to_le_bytes());
+ 
+         let format = ImageFormat::from_mime_type("image/vnd-ms.dds").unwrap();
++        let available = !matches!(static_decoder(&[], image::ImageFormat::Dds), Ok(None));
+         for declared in [None, Some(&format)] {
+             let image = DefaultImageDecoder
+                 .decode(&dds, declared, ImageDecodeLimits::default())
+-                .unwrap()
+                 .unwrap();
+-            assert_eq!(image.as_bytes(0).unwrap(), [0, 0, 255, 255].repeat(16));
++            assert_eq!(image.is_some(), available);
++            if let Some(image) = image {
++                assert_eq!(image.as_bytes(0).unwrap(), [0, 0, 255, 255].repeat(16));
++            }
+         }
+-        assert!(DefaultImageDecoder.formats().contains(&format));
+-        assert!(DefaultImageDecoder.extensions().contains(&"dds"));
++        assert_eq!(DefaultImageDecoder.formats().contains(&format), available);
++        assert_eq!(DefaultImageDecoder.extensions().contains(&"dds"), available);
+     }
+ 
+     #[test]
+@@ -312,26 +315,25 @@ mod tests {
+     fn declared_formats_include_codecs_beyond_the_builtin_constants() {
+         let decoder = DefaultImageDecoder;
+         let qoi = ImageFormat::from_mime_type("image/x-qoi").unwrap();
++        let qoi_available = image::ImageFormat::Qoi.reading_enabled();
+         assert_eq!(decoder.formats().first(), Some(&ImageFormat::PNG));
+-        assert!(decoder.formats().contains(&qoi));
++        assert_eq!(decoder.formats().contains(&qoi), qoi_available);
+         assert!(!decoder.formats().contains(&ImageFormat::SVG));
+-        let mut bytes = Cursor::new(Vec::new());
+-        RgbaImage::from_pixel(1, 1, Rgba([1, 2, 3, 255]))
+-            .write_to(&mut bytes, image::ImageFormat::Qoi)
+-            .unwrap();
+-        let decoded = decoder
+-            .decode(bytes.get_ref(), Some(&qoi), ImageDecodeLimits::default())
+-            .unwrap()
+-            .unwrap();
+-        assert_eq!(decoded.as_bytes(0).unwrap(), [3, 2, 1, 255]);
++        if qoi_available {
++            let mut bytes = Cursor::new(Vec::new());
++            RgbaImage::from_pixel(1, 1, Rgba([1, 2, 3, 255]))
++                .write_to(&mut bytes, image::ImageFormat::Qoi)
++                .unwrap();
++            let decoded = decoder
++                .decode(bytes.get_ref(), Some(&qoi), ImageDecodeLimits::default())
++                .unwrap()
++                .unwrap();
++            assert_eq!(decoded.as_bytes(0).unwrap(), [3, 2, 1, 255]);
++        }
+         let unknown = ImageFormat::from_mime_type("image/x-unknown").unwrap();
+         assert!(
+             decoder
+-                .decode(
+-                    bytes.get_ref(),
+-                    Some(&unknown),
+-                    ImageDecodeLimits::default()
+-                )
++                .decode(b"not an image", Some(&unknown), ImageDecodeLimits::default())
+                 .unwrap()
+                 .is_none()
+         );
 -- 
 2.56.1.windows.1
 

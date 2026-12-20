@@ -12,7 +12,7 @@ pub const VERSION_REPORT: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "\nGPUI crate ",
     env!("ECHO_GPUI_VERSION"),
-    "\nGPUI source Zed ",
+    "\nGPUI source zed-industries/gpui ",
     env!("ECHO_GPUI_ZED_REV"),
     "\nTarget ",
     env!("ECHO_BUILD_TARGET")
