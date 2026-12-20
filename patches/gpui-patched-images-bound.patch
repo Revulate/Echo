@@ -1,0 +1,233 @@
+From b34ff6d2fda5ff3ffe29f82c1153b0562073db27 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Sat, 19 Dec 2026 18:18:50 -0700
+Subject: [PATCH] perf(gpui): bound patched animated-image tracking and drop
+ quadratic atlas scans
+
+---
+ crates/gpui/src/window.rs               | 17 +++++-----
+ crates/gpui/src/window/frame_records.rs | 36 ++++++++++++++++++--
+ crates/gpui/src/window/image_atlas.rs   | 45 +++++++++++++++++++------
+ 3 files changed, 75 insertions(+), 23 deletions(-)
+
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index b26a03bb..24a071c5 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -6304,14 +6304,6 @@ impl Window {
+             frame_index,
+         };
+         let tile_key = ImageTileKey::Frame(params);
+-        if let Some(record_id) = resolved.record {
+-            self.rendered_frame
+-                .records
+-                .push_painted_image_in(record_id, tile_key);
+-        }
+-        self.image_atlas_cache
+-            .record_tile(data, tile_key, params, self.sprite_atlas.as_ref(), tile);
+-
+         let scene = &mut self.rendered_frame.scene;
+         let damage = match resolved.kind {
+             AnimatedSlotKind::Sprite => {
+@@ -6367,13 +6359,20 @@ impl Window {
+             }
+         };
+ 
++        if let Some(record_id) = resolved.record {
++            self.rendered_frame
++                .records
++                .set_patched_image_in(record_id, key, tile_key);
++        }
++        self.image_atlas_cache
++            .record_tile(data, tile_key, params, self.sprite_atlas.as_ref(), tile);
++
+         if let PresentDamage::Regions(regions) = &mut self.present_damage {
+             regions.push(damage);
+         }
+         self.frame_stage_statistics.animated_image_patches += 1;
+         self.needs_present.set(true);
+         self.platform_window.schedule_frame();
+-        self.invalidator.wake_platform();
+         true
+     }
+ 
+diff --git a/crates/gpui/src/window/frame_records.rs b/crates/gpui/src/window/frame_records.rs
+index 7c3147f1..cd115d27 100644
+--- a/crates/gpui/src/window/frame_records.rs
++++ b/crates/gpui/src/window/frame_records.rs
+@@ -21,7 +21,7 @@ use crate::{
+     key_dispatch::DispatchNodeId,
+     scene::{AnimatedImageSlot, AnimatedSlotKind, OpenLayer, PaintOperation, Primitive, SpriteAnimation},
+ };
+-use gpui_util::collections::{FxBuildHasher, FxHashSet};
++use gpui_util::collections::{FxBuildHasher, FxHashMap, FxHashSet};
+ use slotmap::{SlotMap, SparseSecondaryMap, new_key_type};
+ 
+ type SparseMap<V> = SparseSecondaryMap<FrameRecordId, V, FxBuildHasher>;
+@@ -177,6 +177,9 @@ pub(crate) struct FrameRecords {
+     cursor_styles: SparseMap<SmallVec<[(u32, CursorStyleRequest); 1]>>,
+     tab_stops: SparseMap<SmallVec<[(u32, TabStopOperation); 2]>>,
+     painted_images: SparseMap<SmallVec<[ImageTileKey; 2]>>,
++    /// Current tile of each animated-image slot patched in place on a record.
++    /// Keyed by slot id so repeated patches replace instead of growing unboundedly.
++    patched_images: SparseMap<FxHashMap<u64, ImageTileKey>>,
+     window_control_hitboxes: SparseMap<SmallVec<[(u32, (WindowControlArea, HitboxId)); 1]>>,
+     native_view_hitboxes: SparseMap<SmallVec<[(u32, (NativeViewId, usize)); 1]>>,
+     outer_groups: SparseMap<SmallVec<[OuterGroupBinding; 1]>>,
+@@ -209,6 +212,7 @@ impl Default for FrameRecords {
+             cursor_styles: SparseMap::with_hasher(FxBuildHasher),
+             tab_stops: SparseMap::with_hasher(FxBuildHasher),
+             painted_images: SparseMap::with_hasher(FxBuildHasher),
++            patched_images: SparseMap::with_hasher(FxBuildHasher),
+             window_control_hitboxes: SparseMap::with_hasher(FxBuildHasher),
+             native_view_hitboxes: SparseMap::with_hasher(FxBuildHasher),
+             outer_groups: SparseMap::with_hasher(FxBuildHasher),
+@@ -492,6 +496,9 @@ impl FrameRecords {
+         if !self.painted_images.is_empty() {
+             self.painted_images.remove(id);
+         }
++        if !self.patched_images.is_empty() {
++            self.patched_images.remove(id);
++        }
+         if !self.window_control_hitboxes.is_empty() {
+             self.window_control_hitboxes.remove(id);
+         }
+@@ -742,9 +749,14 @@ impl FrameRecords {
+         Self::sparse_entry(&mut self.painted_images, self.current).push(key);
+     }
+ 
+-    pub(super) fn push_painted_image_in(&mut self, record: FrameRecordId, key: ImageTileKey) {
++    pub(super) fn set_patched_image_in(
++        &mut self,
++        record: FrameRecordId,
++        slot_key: u64,
++        key: ImageTileKey,
++    ) {
+         if self.records.contains_key(record) {
+-            Self::sparse_entry(&mut self.painted_images, record).push(key);
++            Self::sparse_entry(&mut self.patched_images, record).insert(slot_key, key);
+         }
+     }
+ 
+@@ -775,6 +787,19 @@ impl FrameRecords {
+         self.painted_images
+             .values()
+             .any(|images| images.contains(&key))
++            || self
++                .patched_images
++                .values()
++                .any(|images| images.values().any(|&patched| patched == key))
++    }
++
++    pub(super) fn extend_all_painted_images(&self, out: &mut FxHashSet<ImageTileKey>) {
++        for images in self.painted_images.values() {
++            out.extend(images.iter().copied());
++        }
++        for images in self.patched_images.values() {
++            out.extend(images.values().copied());
++        }
+     }
+ 
+     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+@@ -1206,6 +1231,11 @@ impl FrameRecords {
+                 out.extend_from_slice(images);
+             });
+         }
++        if !self.patched_images.is_empty() {
++            self.walk_paint_sparse(self.root, &self.patched_images, &mut |images| {
++                out.extend(images.values().copied());
++            });
++        }
+     }
+ 
+     pub(crate) fn collect_window_control_hitboxes(
+diff --git a/crates/gpui/src/window/image_atlas.rs b/crates/gpui/src/window/image_atlas.rs
+index 1bb5fa4f..7e0bdf34 100644
+--- a/crates/gpui/src/window/image_atlas.rs
++++ b/crates/gpui/src/window/image_atlas.rs
+@@ -4,7 +4,7 @@ use crate::{
+     RenderImage, RenderImageParams, Size, Window,
+ };
+ use anyhow::Result;
+-use gpui_util::{ResultExt, collections::FxHashMap};
++use gpui_util::{ResultExt, collections::{FxHashMap, FxHashSet}};
+ use std::{borrow::Cow, collections::hash_map::Entry, sync::Arc};
+ 
+ pub(super) const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 64 * 1024 * 1024;
+@@ -136,13 +136,27 @@ impl WindowImageAtlasCache {
+         rendered_painted: &[ImageTileKey],
+         records: &FrameRecords,
+     ) {
+-        for frame_index in 0..data.frame_count() {
++        let frame_count = data.frame_count();
++        let active_set = (frame_count > 1).then(|| {
++            let mut set = FxHashSet::with_capacity_and_hasher(
++                rendered_painted.len(),
++                Default::default(),
++            );
++            set.extend(rendered_painted.iter().copied());
++            records.extend_all_painted_images(&mut set);
++            set
++        });
++        for frame_index in 0..frame_count {
+             let params = RenderImageParams {
+                 image_id: data.id,
+                 frame_index,
+             };
+             let key = ImageTileKey::Frame(params);
+-            if rendered_painted.contains(&key) || records.contains_painted_image(key) {
++            let is_active = match &active_set {
++                Some(set) => set.contains(&key),
++                None => rendered_painted.contains(&key) || records.contains_painted_image(key),
++            };
++            if is_active {
+                 if let Some(tile) = self.resident_tiles.get_mut(&key) {
+                     tile.drop_requested = true;
+                 }
+@@ -268,15 +282,18 @@ impl WindowImageAtlasCache {
+         {
+             return;
+         }
++        let mut active_set = FxHashSet::with_capacity_and_hasher(
++            rendered_painted.len(),
++            Default::default(),
++        );
++        active_set.extend(rendered_painted.iter().copied());
++        records.extend_all_painted_images(&mut active_set);
+         let live_images = &self.live_images;
+         self.resident_tiles.retain(|key, tile| {
+             let image_dropped = live_images
+                 .get(&key.image_id())
+                 .is_some_and(|weak| weak.strong_count() == 0);
+-            if !image_dropped
+-                || rendered_painted.contains(key)
+-                || records.contains_painted_image(*key)
+-            {
++            if !image_dropped || active_set.contains(key) {
+                 return true;
+             }
+             sprite_atlas.remove(&AtlasKey::from(tile.params));
+@@ -286,10 +303,16 @@ impl WindowImageAtlasCache {
+     }
+ 
+     fn prune_dead_live_images(&mut self) {
+-        let resident_tiles = &self.resident_tiles;
+-        self.live_images.retain(|image_id, weak| {
+-            weak.strong_count() > 0 || resident_tiles.keys().any(|key| key.image_id() == *image_id)
+-        });
++        if self.live_images.is_empty() {
++            return;
++        }
++        let resident_ids: FxHashSet<ImageId> = self
++            .resident_tiles
++            .keys()
++            .map(|key| key.image_id())
++            .collect();
++        self.live_images
++            .retain(|image_id, weak| weak.strong_count() > 0 || resident_ids.contains(image_id));
+     }
+ }
+ 
+-- 
+2.56.1.windows.1
+

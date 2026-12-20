@@ -17,9 +17,9 @@ standalone GPUI (`gpui_platform_windows`, `gpui_platform_linux`,
   from there. Standalone `zed-industries/gpui` does not ship `reqwest_client`,
   so Echo provides its own `EchoGpuiHttpClient`.
 - Patch series and expected source tree: `scripts/gpui-fork-patches.txt` lists
-  the patch files in `patches/` (22 files, 23 commits) in application order and
+  the patch files in `patches/` (23 files, 24 commits) in application order and
   records the `fork-tree` the series must produce
-  (`eba9888f4e93d2bf944bf4a4b009d7081611e09d`). The patch files are the source
+  (`bb59d560713701c6965e4b9b98428a35142573fb`). The patch files are the source
   of record, so the fork is reconstructible from this repository plus the pinned
   upstream revision. The sections below describe each patch.
 - Wiring: the `[patch."https://github.com/zed-industries/gpui"]` section at the
@@ -650,6 +650,18 @@ Nine patches from the Zed-monorepo series were dropped and one was folded:
 - `gpui-a11y-reuse-cached-view-nodes.patch` — upstream
   `crates/gpui/src/window/replay.rs` skips cached-view prepaint replay while
   `window.is_a11y_active()`.
+
+### Bounded patched-image tracking (`gpui-patched-images-bound.patch`)
+
+Replaces `push_painted_image_in` in `patch_animated_image` with a per-slot
+`FrameRecords::patched_images: SparseMap<FxHashMap<u64, ImageTileKey>>` updated
+only after a slot resolves and changes tile, so repeated animation patches
+cannot grow `painted_images` unboundedly or pin superseded frames. Also
+switches `WindowImageAtlasCache::{request_drop, reap_dropped_images,
+prune_dead_live_images}` to set-based lookups (`O(N + M)` instead of
+`O(N * M)`), and drops the redundant `invalidator.wake_platform()` after
+`platform_window.schedule_frame()` so deferred throttle deadlines remain
+intact.
 
 ### Upstream features Echo relies on
 

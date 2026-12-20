@@ -24,7 +24,7 @@ $ErrorActionPreference = "Stop"
 # Cargo.toml's rev and the manifest's fork-tree, and the checks below fail when
 # either copy drifts.
 $PinnedRev = "b3503fcd910f715554969a4750b737d0d81e1654"
-$ExpectedForkTree = "eba9888f4e93d2bf944bf4a4b009d7081611e09d"
+$ExpectedForkTree = "bb59d560713701c6965e4b9b98428a35142573fb"
 $Branch = "echo-paint-fork"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $PatchManifest = Join-Path $RepoRoot "scripts/gpui-fork-patches.txt"
