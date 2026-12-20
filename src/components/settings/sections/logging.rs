@@ -352,7 +352,7 @@ fn spawn_logging_scan<T: 'static>(
 
         let snapshot = cx
             .background_executor()
-            .spawn(async move { compute_logging_scan(key) })
+            .spawn_blocking(move || compute_logging_scan(key))
             .await;
 
         if !store_logging_scan(owner, generation, snapshot) {
@@ -2708,7 +2708,7 @@ fn export_latest_history_text<T: 'static>(open_after_export: bool, cx: &mut Cont
     cx.spawn(async move |this, cx| {
         let result = cx
             .background_executor()
-            .spawn(async move { backend::history_cache::export_latest_history_text_file() })
+            .spawn_blocking(backend::history_cache::export_latest_history_text_file)
             .await;
         let _ = this.update(cx, |_this, cx| {
             match result {

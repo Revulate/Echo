@@ -172,7 +172,7 @@ fn start_scan<T: 'static>(chosen: Option<PathBuf>, clear_status: bool, cx: &mut 
     cx.spawn(async move |this, cx| {
         let result = cx
             .background_executor()
-            .spawn(async move { import::run_scan(chosen) })
+            .spawn_blocking(move || import::run_scan(chosen))
             .await;
         import::finish_scan(generation, result);
         let _ = this.update(cx, |_this, cx| cx.notify());

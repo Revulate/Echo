@@ -71,7 +71,7 @@ impl EchoApp {
         cx.spawn(async move |this, cx| {
             let written = cx
                 .background_executor()
-                .spawn(async move { import::write_import(&plan, staged_settings, staged_tabs) })
+                .spawn_blocking(move || import::write_import(&plan, staged_settings, staged_tabs))
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.finish_chatterino_import(staged, replaces_starter, written, cx);
