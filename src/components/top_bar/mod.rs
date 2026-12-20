@@ -742,26 +742,20 @@ impl Render for TopBarView {
                             crate::utils::toggle_maximize(window);
                         }
                     })
-                    .on_mouse_move(move |event: &MouseMoveEvent, _window, cx| {
+                    .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
                         if inline_tabs {
                             hover_tab_bar.update(cx, |renderer, cx| {
                                 renderer.update_hovered_tab_from_position(event.position, cx);
                             });
                         }
                         if crate::utils::should_start_drag() {
-                            #[cfg(target_os = "windows")]
-                            crate::utils::start_window_drag();
-                            #[cfg(not(target_os = "windows"))]
-                            _window.start_window_move();
+                            window.start_window_move();
                         }
                     }),
             )
-            .on_mouse_move(|_event: &MouseMoveEvent, _window, _cx| {
+            .on_mouse_move(|_event: &MouseMoveEvent, window, _cx| {
                 if crate::utils::should_start_drag() {
-                    #[cfg(target_os = "windows")]
-                    crate::utils::start_window_drag();
-                    #[cfg(not(target_os = "windows"))]
-                    _window.start_window_move();
+                    window.start_window_move();
                 }
             })
             .on_mouse_up(MouseButton::Left, |_event, _window, _cx| {

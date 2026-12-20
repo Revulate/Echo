@@ -113,10 +113,8 @@ pub trait ButtonExt: PressToClick + Styled + Sized {
     /// [`ButtonExt::on_activate_if`] callers do.
     fn disabled_button(self) -> Self {
         self.opacity(0.5)
-            .a11y_synthetic_children(|builder| {
-                super::accessibility::apply_description(builder);
-                builder.parent_node().set_disabled();
-            })
+            .aria_disabled(true)
+            .a11y_synthetic_children(super::accessibility::apply_description)
             .cursor_not_allowed()
             .hover(|style| style)
             .active(|style| style)

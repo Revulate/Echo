@@ -122,12 +122,9 @@ impl Render for UserCard {
             card.size_full()
                 .border_1()
                 .border_color(colors::border())
-                .on_mouse_move(cx.listener(|this, _event: &MouseMoveEvent, _window, cx| {
+                .on_mouse_move(cx.listener(|this, _event: &MouseMoveEvent, window, cx| {
                     if crate::utils::should_start_drag() {
-                        #[cfg(target_os = "windows")]
-                        crate::utils::start_window_drag();
-                        #[cfg(not(target_os = "windows"))]
-                        _window.start_window_move();
+                        window.start_window_move();
                     }
                     this.is_dragging = false;
                     cx.stop_propagation();

@@ -365,31 +365,6 @@ pub fn flash_main_window_taskbar() {
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn flash_main_window_taskbar() {}
 
-/// Start moving the window (platform-specific implementation)
-/// On Windows, this posts WM_NCLBUTTONDOWN with HTCAPTION to simulate titlebar drag
-/// On other platforms, this is currently a no-op (GPUI's start_window_move handles Linux)
-#[cfg(target_os = "windows")]
-pub fn start_window_drag() {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, HTCAPTION, PostMessageW, WM_NCLBUTTONDOWN,
-    };
-
-    // SAFETY: these calls take no pointers; posting to a stale foreground HWND fails harmlessly.
-    unsafe {
-        let _ = ReleaseCapture();
-
-        let hwnd = GetForegroundWindow();
-
-        let wparam = WPARAM(HTCAPTION as usize);
-        let _ = PostMessageW(Some(hwnd), WM_NCLBUTTONDOWN, wparam, LPARAM(0));
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn start_window_drag() {}
-
 /// Restore a maximized window to its normal state
 /// On Windows, this uses ShowWindowAsync (same as GPUI's zoom_window) with SW_RESTORE
 #[cfg(target_os = "windows")]

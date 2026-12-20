@@ -1551,12 +1551,9 @@ fn render_top_bar<T: SettingsSurfaceHost>(
         .items_center()
         .gap_2()
         .when(is_popout, |bar| {
-            bar.on_mouse_move(|_event: &MouseMoveEvent, _window, _cx| {
+            bar.on_mouse_move(|_event: &MouseMoveEvent, window, _cx| {
                 if crate::utils::should_start_drag() {
-                    #[cfg(target_os = "windows")]
-                    crate::utils::start_window_drag();
-                    #[cfg(not(target_os = "windows"))]
-                    _window.start_window_move();
+                    window.start_window_move();
                 }
             })
             .on_mouse_up(MouseButton::Left, |_event, _window, _cx| {
@@ -1573,12 +1570,9 @@ fn render_top_bar<T: SettingsSurfaceHost>(
                             crate::utils::toggle_maximize(window);
                         }
                     })
-                    .on_mouse_move(|_event: &MouseMoveEvent, _window, _cx| {
+                    .on_mouse_move(|_event: &MouseMoveEvent, window, _cx| {
                         if crate::utils::should_start_drag() {
-                            #[cfg(target_os = "windows")]
-                            crate::utils::start_window_drag();
-                            #[cfg(not(target_os = "windows"))]
-                            _window.start_window_move();
+                            window.start_window_move();
                         }
                     }),
             )

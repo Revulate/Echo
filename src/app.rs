@@ -310,6 +310,8 @@ pub struct EchoApp {
     last_window_transparent: Option<bool>,
     /// Last main-window always-on-top state applied to the live window.
     last_window_always_on_top: Option<bool>,
+    /// Last native window-appearance override sent to GPUI.
+    last_window_appearance: Option<Option<WindowAppearance>>,
     /// Whether startup focus has been applied through the window lifecycle path.
     initial_focus_applied: bool,
     /// One-shot focus request for a newly-created tab. The tab/split fence
@@ -584,6 +586,7 @@ impl EchoApp {
             undo_closed_tab_requests: Default::default(),
             last_window_transparent: None,
             last_window_always_on_top: None,
+            last_window_appearance: None,
             initial_focus_applied: false,
             pending_new_tab_focus: None,
             pending_active_input_focus: false,
@@ -825,7 +828,7 @@ impl EchoApp {
                 }
                 let _ = this.sync_chat_pause_modifiers(&modifiers, is_active, cx);
                 crate::managers::frame_rate_controller::set_focused(is_active);
-                this.sync_main_window_appearance(window);
+                this.sync_main_window_appearance(window, cx);
                 this.update_window_title(window);
                 crate::state::ui_invalidation::request(
                     crate::state::ui_invalidation::UiInvalidation::WindowState,
@@ -842,7 +845,7 @@ impl EchoApp {
 
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.sync_window_persistence(window, cx);
-            this.sync_main_window_appearance(window);
+            this.sync_main_window_appearance(window, cx);
             this.update_window_title(window);
             crate::state::ui_invalidation::request(
                 crate::state::ui_invalidation::UiInvalidation::WindowState,
@@ -3156,17 +3159,19 @@ impl EchoApp {
         let before_title = self.last_window_title.clone();
         let before_transparent = self.last_window_transparent;
         let before_top = self.last_window_always_on_top;
+        let before_appearance = self.last_window_appearance;
         let entity_id = cx.entity_id();
 
-        let updated = cx.with_window(entity_id, |window, _app| {
-            self.sync_main_window_appearance(window);
+        let updated = cx.with_window(entity_id, |window, app| {
+            self.sync_main_window_appearance(window, app);
             self.update_window_title(window);
         });
 
         updated.is_some()
             && (before_title != self.last_window_title
                 || before_transparent != self.last_window_transparent
-                || before_top != self.last_window_always_on_top)
+                || before_top != self.last_window_always_on_top
+                || before_appearance != self.last_window_appearance)
     }
 
     pub fn popup_active_split(&mut self, cx: &mut Context<Self>) -> bool {
@@ -3981,7 +3986,22 @@ impl Render for EchoApp {
 }
 
 impl EchoApp {
-    pub(crate) fn sync_main_window_appearance(&mut self, window: &mut Window) {
+    pub(crate) fn sync_main_window_appearance(&mut self, window: &mut Window, cx: &mut App) {
+        let appearance_override = if crate::backend::settings::get_theme()
+            .as_deref()
+            .is_some_and(|theme| theme.eq_ignore_ascii_case("system"))
+        {
+            None
+        } else if crate::theme::colors::is_light_surface() {
+            Some(WindowAppearance::Light)
+        } else {
+            Some(WindowAppearance::Dark)
+        };
+        if self.last_window_appearance != Some(appearance_override) {
+            cx.set_window_appearance(appearance_override);
+            self.last_window_appearance = Some(appearance_override);
+        }
+
         let window_transparent = crate::backend::settings::get_window_transparent_cached();
         if self.last_window_transparent != Some(window_transparent) {
             window.set_background_appearance(if window_transparent {

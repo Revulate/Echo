@@ -1307,7 +1307,7 @@ pub fn dispatch_hotkey_action(
             let enabled = backend::settings::get_window_transparent();
             let new_state = !enabled;
             backend::settings::set_window_transparent(new_state);
-            app.sync_main_window_appearance(window);
+            app.sync_main_window_appearance(window, cx);
             app.overlay_manager.update(cx, |mgr, cx| {
                 mgr.toast_manager.update(cx, |m, cx| {
                     let status = if new_state { "enabled" } else { "disabled" };
