@@ -375,9 +375,13 @@ pub(crate) fn native_roots_tls_config() -> Arc<ClientConfig> {
     }
 
     let config = Arc::new(
-        ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth(),
+        ClientConfig::builder_with_provider(Arc::new(
+            crate::backend::http::rustls_crypto_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports rustls's default TLS versions")
+        .with_root_certificates(root_store)
+        .with_no_client_auth(),
     );
     if valid_count == 0 {
         return config;

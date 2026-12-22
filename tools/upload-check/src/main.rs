@@ -53,6 +53,7 @@ struct Cli {
 
 #[tokio::main]
 async fn main() {
+    #[allow(deprecated)] // ring only, as in Echo; deprecated for lacking post-quantum key exchange.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let _client = backend::http::client();
     let cli = parse_cli().unwrap_or_else(|err| panic!("{err}"));

@@ -28,12 +28,11 @@ and exit condition in both this file and `deny.toml`.
 
 | Advisory | Locked path | Why it remains | Exit condition |
 |---|---|---|---|
-| `RUSTSEC-2025-0134` | GPUI `reqwest_client` -> `zed-reqwest` -> `rustls-pemfile 2.2.0` | The crate is a transitive compatibility wrapper with no safe upgrade. | Zed's `reqwest_client` stops depending on `rustls-pemfile` (for example by moving to `rustls-pki-types` PEM parsing). |
 | `RUSTSEC-2026-0192` | GPUI `fontdb`/`usvg`/`rustybuzz` -> `ttf-parser 0.25.1` | The rendering stack owns this parser and no safe upgrade exists. | Take upstream's `skrifa` migration after validating that shaping and SVG/font rendering are unchanged. |
-| `RUSTSEC-2026-0206` | GPUI -> `usvg 0.46.0` -> `rustybuzz 0.20.1` | RustSec classifies `rustybuzz` as unmaintained; the pinned GPUI SVG stack has no safe upgrade and Echo does not depend on it directly. | Update GPUI's `usvg`/`resvg` stack once it no longer depends on `rustybuzz`, then revalidate SVG emotes and image-backed 7TV name paints before removing the exception. |
 | `RUSTSEC-2026-0370` | GPUI accesskit/atspi/oo7 and `notify-rust` -> `zbus 5` -> `zvariant 5` | `zbus 6` absorbed the fix, but GPUI's Linux stack still uses `zbus 5` (ashpd 0.13, accesskit_unix 0.22, atspi, oo7). `notify-rust` 4.19 moved to `zbus 6`; Echo holds it at 4.18 together with its KWin client, because moving them alone would ship a second `zbus` without clearing the advisory. | Move `notify-rust` and Echo's Linux KWin client (`src/utils/kwin.rs`) to `zbus 6` once GPUI's Linux stack does. |
 | `RUSTSEC-2026-0371` | `zbus 5` -> `zbus_names 4` | Same `zbus 5` path as `RUSTSEC-2026-0370`. | The same `zbus 6` migration. |
 | `RUSTSEC-2026-0372` | `zbus 5` -> `zvariant_derive 5` | Same `zbus 5` path as `RUSTSEC-2026-0370`. | The same `zbus 6` migration. |
+| `RUSTSEC-2026-0543` | Echo, `echo-core` and `twitch-irc` -> `chrono 0.4.46` | RustSec classifies `chrono` as unmaintained; no vulnerability is reported and there is no safe upgrade. `twitch-irc` uses its types in the messages Echo receives, so moving Echo alone would not remove it. | `twitch-irc` stops depending on `chrono`; then move Echo's own timestamps to `jiff` or `time`. |
 
 Postcard is the sole persistence writer and primary reader; the abandoned
 `bincode` package is absent from the lockfile. The maintained, wire-compatible
@@ -57,10 +56,10 @@ Echo installs rustls's ring provider (`backend::http::ensure_rustls_crypto_provi
 and enables no crate feature that pulls in AWS-LC: its own `rustls` and
 `tokio-rustls` use `ring`, and `twitch-irc` is built with `transport-tcp`
 only, because Echo makes the IRC TLS stream itself
-(`src/backend/irc/proxy_transport.rs`). The GPUI fork's `http_client_tls`
-also uses rustls with `ring` only and installs ring as the default provider
-when the app has not (`gpui-http-client-tls-ring-only.patch`), so ring is the
-only TLS crypto library in the build:
+(`src/backend/irc/proxy_transport.rs`). GPUI's images load through Echo's own
+client (`src/backend/gpui_http.rs`), so ring is the only TLS crypto library in
+the build. rustls 0.23.48 deprecates its ring provider only for lacking
+post-quantum key exchange; Echo keeps it.
 `cargo tree --locked -e features --target all -i aws-lc-rs` (and `-i
 aws-lc-sys`) match no package, and neither is in the lockfile.
 `cargo tree --locked -e features --target all -i rustls` shows the rustls
@@ -69,7 +68,7 @@ features in use.
 ## Git sources
 
 Echo uses only crates.io plus the small allow-list of upstream Git repositories
-in `deny.toml` (`[sources]`). The Git dependencies come from the pinned GPUI/Zed
-workspace, and the GPUI fork itself is reconstructed from the pinned Zed
-revision and the patch series described in `docs/GPUI_FORK.md`. Every Git edge
+in `deny.toml` (`[sources]`). The Git dependencies come from the pinned GPUI
+workspace, and the GPUI fork itself is reconstructed from the pinned
+`zed-industries/gpui` revision and the patch series described in `docs/GPUI_FORK.md`. Every Git edge
 is pinned to an immutable revision in `Cargo.lock`.

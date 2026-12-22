@@ -16,8 +16,15 @@ static RUSTLS_PROVIDER: Once = Once::new();
 /// builder tries to create a TLS configuration.
 pub fn ensure_rustls_crypto_provider() {
     RUSTLS_PROVIDER.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls_crypto_provider().install_default();
     });
+}
+
+/// Echo's rustls crypto provider: ring only, so the build needs no AWS-LC.
+/// rustls deprecates it solely for lacking post-quantum key exchange.
+#[allow(deprecated)]
+pub(crate) fn rustls_crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
 /// Publishes the routing generation to clients that must be rebuilt eagerly
