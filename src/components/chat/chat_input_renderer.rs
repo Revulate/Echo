@@ -1535,32 +1535,6 @@ impl ChatInputRenderer {
         self.eligibility_waker_task = Some(task);
     }
 
-    /// Hash the animation frames the composer's visible emotes display right now.
-    ///
-    /// `None` means the frame set cannot be proven stable — unresolved metadata
-    /// or a non-resident frame — and must fall through to an unconditional wake
-    /// so the render pass keeps driving decode/refill.
-    fn composer_animation_frame_signature(&self) -> Option<u64> {
-        if self.composer_animation_urls.is_empty() {
-            return None;
-        }
-
-        use std::hash::{Hash, Hasher};
-        let time_ms = crate::cache::frame_layer::current_animation_time_ms();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for url in &self.composer_animation_urls {
-            let url: &str = url.as_ref();
-            let metadata = image_cache::get_animation_metadata(url)?;
-            let frame_idx = metadata.frame_index_at(time_ms);
-            if !image_cache::has_animated_frame(url, frame_idx) {
-                return None;
-            }
-            url.hash(&mut hasher);
-            frame_idx.hash(&mut hasher);
-        }
-        Some(hasher.finish())
-    }
-
     /// Keep composer-owned animated emotes alive only while the active input
     /// visibly renders one. This mirrors the picker's visible-only policy
     /// without turning the composer into a permanent repaint source.
@@ -1596,13 +1570,10 @@ impl ChatInputRenderer {
         let generation = self.composer_animation_waker_generation;
         cx.spawn(async move |this, cx| {
             loop {
-                let min_tick =
-                    crate::managers::dynamic_tick_scheduler::animation_min_tick_interval_ms();
-                let interval_ms = crate::emote_renderer::current_animation_interval_ms()
-                    .max(min_tick)
-                    .max(16);
                 cx.background_executor()
-                    .timer(Duration::from_millis(interval_ms))
+                    .timer(crate::managers::dynamic_tick_scheduler::aligned_tick_delay(
+                        crate::managers::dynamic_tick_scheduler::animation_min_tick_interval_ms(),
+                    ))
                     .await;
 
                 let keep_running = this
@@ -1619,7 +1590,12 @@ impl ChatInputRenderer {
 
                         crate::emote_renderer::tick_animation();
 
-                        match renderer.composer_animation_frame_signature() {
+                        match crate::emote_renderer::displayed_animation_signature(
+                            renderer
+                                .composer_animation_urls
+                                .iter()
+                                .map(|url| url.as_ref()),
+                        ) {
                             Some(signature)
                                 if renderer.composer_last_frame_signature == Some(signature) =>
                             {

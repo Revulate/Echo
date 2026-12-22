@@ -236,17 +236,16 @@ impl CanvasMessageList {
                         return WakerStep::Stop;
                     }
 
-                    let presented = window.frame_stage_statistics().frames_presented;
-                    if presented != this.wake_state.last_observed_present_count {
-                        this.wake_state.last_observed_present_count = presented;
+                    let stats = window.frame_stage_statistics();
+                    let patches_before = stats.animated_image_patches;
+                    if this.wake_state.observe_presents(stats.frames_presented) {
                         crate::diagnostics::fps_profiler::record_frame_presented();
                     }
                     if crate::diagnostics::fps_profiler::canvas_paint_stalled() {
                         this.wake_state.animation_waker_due = None;
-                        // The window is shown, so the stall may only mean every
-                        // visible animation held its frame for over a second
-                        // (unchanged ticks do not paint). One repaint ends that
-                        // stall; a window that really cannot present ignores it.
+                        // The window is shown but has not presented a frame it
+                        // was asked for. Ask once more in case the request was
+                        // lost; a window that cannot present ignores it.
                         if !this.wake_state.window_hidden
                             && !this.wake_state.stall_repaint_requested
                         {
@@ -263,27 +262,24 @@ impl CanvasMessageList {
                     crate::emote_renderer::tick_animation();
                     this.render_perf_agg_stats.animation_waker_checks_total += 1;
 
-                    let frame = this.visible_animation_frame_signature();
-                    let next_delay =
-                        this.schedule_animation_wake(frame.and_then(|frame| frame.next_change_ms));
-                    if let Some(frame) = frame {
-                        if this.wake_state.last_visible_animation_frame_signature
-                            == Some(frame.signature)
-                        {
-                            crate::backend::metrics::record_emote_event(
-                                "canvas.animation_frame_unchanged_skipped",
-                            );
-                            this.render_perf_agg_stats
-                                .animation_frame_unchanged_skips_total += 1;
-                            return WakerStep::Tick(next_delay);
-                        }
-                        this.wake_state.last_visible_animation_frame_signature =
-                            Some(frame.signature);
-                    } else {
-                        this.wake_state.last_visible_animation_frame_signature = None;
+                    let frame = this.visible_animation_frame();
+                    let next_delay = this.schedule_animation_wake(frame.next_change_ms);
+                    if frame.signature.is_some()
+                        && this.wake_state.last_visible_animation_frame_signature == frame.signature
+                    {
+                        crate::backend::metrics::record_emote_event(
+                            "canvas.animation_frame_unchanged_skipped",
+                        );
+                        this.render_perf_agg_stats
+                            .animation_frame_unchanged_skips_total += 1;
+                        return WakerStep::Tick(next_delay);
                     }
+                    this.wake_state.last_visible_animation_frame_signature = frame.signature;
 
                     let outcome = this.patch_visible_animation_frames(window);
+                    this.wake_state.animation_present_pending |= outcome
+                        != AnimationPatchOutcome::Patched
+                        || window.frame_stage_statistics().animated_image_patches != patches_before;
                     this.render_perf_agg_stats
                         .record_animation_patch_outcome(outcome);
                     if outcome == AnimationPatchOutcome::Patched {

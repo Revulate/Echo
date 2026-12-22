@@ -539,29 +539,6 @@ impl UserCard {
             .filter(|id| !id.trim().is_empty())
     }
 
-    /// Hash the animation frames the card would paint right now.
-    ///
-    /// `None` means the painted frame cannot be proven: the emote is still
-    /// decoding, or its exact frame is not resident and the cache substitutes a
-    /// held fallback we cannot predict from here. Callers must repaint
-    /// unconditionally then, because the render pass is what drives the refill.
-    fn displayed_animation_frame_signature(urls: &[String]) -> Option<u64> {
-        use std::hash::{Hash, Hasher};
-
-        let time_ms = crate::cache::frame_layer::current_animation_time_ms();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for url in urls {
-            let metadata = image_cache::get_animation_metadata(url)?;
-            let frame_idx = metadata.frame_index_at(time_ms);
-            if !image_cache::has_animated_frame(url, frame_idx) {
-                return None;
-            }
-            url.hash(&mut hasher);
-            frame_idx.hash(&mut hasher);
-        }
-        Some(hasher.finish())
-    }
-
     /// Point the animation waker at the animated avatar, the animated 7TV
     /// badge and the recent rows' animated emotes, restarting it if it stopped.
     fn retarget_animation_waker(
@@ -613,14 +590,10 @@ impl UserCard {
         cx.spawn(async move |this, cx| {
             let mut last_frame_signature: Option<u64> = None;
             loop {
-                let min_tick =
-                    crate::managers::dynamic_tick_scheduler::animation_min_tick_interval_ms();
-                let interval_ms = crate::emote_renderer::current_animation_interval_ms()
-                    .max(min_tick)
-                    .max(16);
-
                 cx.background_executor()
-                    .timer(Duration::from_millis(interval_ms))
+                    .timer(crate::managers::dynamic_tick_scheduler::aligned_tick_delay(
+                        crate::managers::dynamic_tick_scheduler::animation_min_tick_interval_ms(),
+                    ))
                     .await;
 
                 let keep_running = this
@@ -644,8 +617,10 @@ impl UserCard {
                             return false;
                         }
 
-                        match Self::displayed_animation_frame_signature(
-                            &card.active_cosmetic_animation_urls,
+                        match crate::emote_renderer::displayed_animation_signature(
+                            card.active_cosmetic_animation_urls
+                                .iter()
+                                .map(String::as_str),
                         ) {
                             Some(signature) if last_frame_signature == Some(signature) => {
                                 crate::backend::metrics::record_emote_event(

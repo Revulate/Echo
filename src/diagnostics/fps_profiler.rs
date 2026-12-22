@@ -868,11 +868,13 @@ pub fn record_canvas_cpu_nanos(nanos: u64) {
     );
 }
 
-/// Record that the window presented a frame without a canvas render pass.
+/// Record that the window is keeping up without a canvas render pass: it
+/// presented a frame, or was not asked for one.
 ///
 /// Animation frames patched into the presented scene
 /// (`Window::patch_animated_image`) reach the screen without rendering any
-/// canvas, so the animation waker reports observed presents here to keep
+/// canvas, and animations that hold their frame need no present, so the
+/// animation waker reports both here to keep
 /// [`canvas_paint_stalled`] from mistaking a presenting window for a hidden one.
 #[inline]
 pub fn record_frame_presented() {

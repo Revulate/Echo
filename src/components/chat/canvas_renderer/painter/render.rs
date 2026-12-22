@@ -514,7 +514,7 @@ impl Render for CanvasMessageList {
         let direct_animation_metadata_start = RenderTimer::start(metrics_enabled);
         let want_signature = !animation_visible_row_fast_path;
         let (direct_animation_metadata_count, merged_animation_frame) =
-            self.register_and_signature_visible_direct_paint_animations(want_signature);
+            self.register_visible_direct_paint_animations(want_signature);
         if direct_animation_metadata_count > 0 {
             crate::backend::metrics::record_emote_stage(
                 "canvas.direct_anim_metadata",
@@ -540,7 +540,7 @@ impl Render for CanvasMessageList {
                 if animation_visible_row_fast_path {
                     self.wake_state.last_visible_animation_frame_signature
                 } else {
-                    merged_animation_frame.map(|frame| frame.signature)
+                    merged_animation_frame.signature
                 }
             } else {
                 None
@@ -804,7 +804,7 @@ impl Render for CanvasMessageList {
         );
 
         if self.wake_state.has_visible_animations_last_frame {
-            let next_change_ms = merged_animation_frame.and_then(|frame| frame.next_change_ms);
+            let next_change_ms = merged_animation_frame.next_change_ms;
             self.reschedule_animation_waker_if_late(next_change_ms);
             self.ensure_animation_waker(next_change_ms, window, cx);
         } else {

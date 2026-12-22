@@ -23,19 +23,93 @@ pub(super) struct VisibleImageMisses {
 }
 
 /// Visible animated images at their current decoded frames.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct VisibleAnimationFrame {
-    pub(super) signature: u64,
+    /// Identifies the frames on screen, or `None` while one of them cannot be
+    /// told apart yet: an animation is still loading or its current frame is
+    /// not resident. Also `None` when nothing visible is animated.
+    pub(super) signature: Option<u64>,
     /// Milliseconds until the earliest visible animation changes frame, or
-    /// `None` when none of them ever does.
+    /// `None` when none of them has frame timing. Known even without a
+    /// signature, so one image that is not ready does not slow the others.
     pub(super) next_change_ms: Option<u64>,
 }
 
-#[inline]
-fn earliest_change(current: Option<u64>, candidate: Option<u64>) -> Option<u64> {
-    match (current, candidate) {
-        (Some(current), Some(candidate)) => Some(current.min(candidate)),
-        (current, candidate) => current.or(candidate),
+/// Accumulates [`VisibleAnimationFrame`] over the visible animated images.
+#[derive(Default)]
+struct AnimationFrameScan {
+    hasher: ahash::AHasher,
+    count: usize,
+    unproven: bool,
+    next_change_ms: Option<u64>,
+}
+
+impl AnimationFrameScan {
+    /// Record an animation's frame at the current time.
+    fn frame(&mut self, url: &str, frame_index: u16, resident: bool, change_ms: Option<u64>) {
+        use std::hash::Hash;
+
+        // A frame that is due but not resident shows as soon as its refill
+        // lands, so check again at the next point of the cadence.
+        let change_ms = if resident { change_ms } else { Some(0) };
+        self.next_change_ms = match (self.next_change_ms, change_ms) {
+            (Some(current), Some(candidate)) => Some(current.min(candidate)),
+            (current, candidate) => current.or(candidate),
+        };
+        self.unproven |= !resident;
+        self.count += 1;
+        url.hash(&mut self.hasher);
+        frame_index.hash(&mut self.hasher);
+    }
+
+    /// Record an animated image without frame timing. A failed one stays on its
+    /// still image, so it only has to change the signature when it recovers.
+    fn without_metadata(&mut self, url: &str, failed: bool) {
+        use std::hash::Hash;
+
+        self.unproven |= !failed;
+        url.hash(&mut self.hasher);
+        u16::MAX.hash(&mut self.hasher);
+    }
+
+    /// Record `url` as displayed at `time_ms`.
+    fn image(
+        &mut self,
+        url: &str,
+        metadata: Option<&crate::cache::frame_layer::AnimationMetadata>,
+        time_ms: u64,
+    ) {
+        match metadata {
+            Some(metadata) => {
+                let frame_index = metadata.frame_index_at(time_ms);
+                self.frame(
+                    url,
+                    frame_index,
+                    image_cache::has_animated_frame(url, frame_index),
+                    metadata.ms_until_next_frame(time_ms),
+                );
+            }
+            None => self.without_metadata(
+                url,
+                matches!(
+                    image_cache::get_animated_cache_state(url),
+                    image_cache::AnimatedCacheState::Failed
+                ),
+            ),
+        }
+    }
+
+    fn finish(mut self) -> VisibleAnimationFrame {
+        use std::hash::{Hash, Hasher};
+
+        let signature = (self.count > 0 && !self.unproven).then(|| {
+            self.count.hash(&mut self.hasher);
+            self.hasher.finish()
+        });
+        VisibleAnimationFrame {
+            signature,
+            next_change_ms: self.next_change_ms,
+        }
     }
 }
 
@@ -498,147 +572,58 @@ impl CanvasMessageList {
     }
 
     /// Register visible decoded-animation metadata for images painted by the unified canvas,
-    /// and (optionally) compute the current visible-frame signature in the same pass.
+    /// and (optionally) compute the current visible animation frame in the same pass.
     ///
     /// The animation scheduler runs before GPUI invokes canvas paint callbacks, so direct-paint
     /// animated emotes must publish visibility during render rather than from paint.
     ///
-    /// Registration and the frame signature share a single pass over the visible rows,
-    /// with one `get_animation_metadata` DashMap probe per animated emote. Registration always
-    /// happens for every metadata-resolved emote even when the signature is unavailable (a
-    /// current frame missing or metadata not yet decoded), so the waker keeps repainting until
-    /// frames are ready.
+    /// Every metadata-resolved image is registered even when the signature is unavailable, so
+    /// the waker keeps repainting until frames are ready.
     ///
-    /// Returns `(registered_count, frame)`. `frame` mirrors
-    /// [`Self::visible_animation_frame_signature`]: `None` while any current frame is missing,
-    /// while any emote lacks decoded metadata, or when no animated emote is visible.
-    pub(super) fn register_and_signature_visible_direct_paint_animations(
+    /// Returns `(registered_count, frame)`. `frame` matches
+    /// [`Self::visible_animation_frame`], and is empty unless `want_frame`.
+    pub(super) fn register_visible_direct_paint_animations(
         &self,
-        want_signature: bool,
-    ) -> (usize, Option<VisibleAnimationFrame>) {
-        use std::hash::{Hash, Hasher};
-
+        want_frame: bool,
+    ) -> (usize, VisibleAnimationFrame) {
         let mut registered = 0usize;
-        let time_ms = crate::cache::frame_layer::current_animation_time_ms();
-        let mut hasher = ahash::AHasher::default();
-        let mut signature_count = 0usize;
-        let mut signature_valid =
-            want_signature && !self.viewport_state.visible_render_rows.is_empty();
-        let mut next_change_ms: Option<u64> = None;
-
-        for row in &self.viewport_state.visible_render_rows {
-            let has_animated_name_paint = row.layout.shaped_lines.iter().any(|line| {
-                line.seventv_paint
-                    .as_deref()
-                    .is_some_and(|paint| paint.is_animated())
-            });
-            if row.layout.animated_emote_count == 0 && !has_animated_name_paint {
-                continue;
-            }
-
-            if signature_valid {
-                row.message_index.hash(&mut hasher);
-                row.layout.message_id_shared.as_ref().hash(&mut hasher);
-            }
-
-            for (command_index, cmd) in row.layout.image_paint_commands.iter().enumerate() {
-                if !cmd.is_animated {
-                    continue;
-                }
-
-                let Some(metadata) = image_cache::get_animation_metadata(cmd.url.as_ref()) else {
-                    signature_valid = false;
-                    continue;
-                };
-
-                if signature_valid {
-                    let frame_idx = metadata.frame_index_at(time_ms);
-                    if image_cache::has_animated_frame(cmd.url.as_ref(), frame_idx) {
-                        command_index.hash(&mut hasher);
-                        cmd.url.as_ref().hash(&mut hasher);
-                        frame_idx.hash(&mut hasher);
-                        signature_count += 1;
-                        next_change_ms =
-                            earliest_change(next_change_ms, metadata.ms_until_next_frame(time_ms));
-                    } else {
-                        signature_valid = false;
-                    }
-                }
-
-                emote_renderer::register_visible_metadata(metadata);
-                registered += 1;
-            }
-
-            for (line_index, line) in row.layout.shaped_lines.iter().enumerate() {
-                let Some(paint) = line.seventv_paint.as_deref() else {
-                    continue;
-                };
-                for (url, animated) in paint.image_layers() {
-                    if !animated {
-                        continue;
-                    }
-                    let Some(metadata) = image_cache::get_animation_metadata(url) else {
-                        signature_valid = false;
-                        continue;
-                    };
-
-                    if signature_valid {
-                        let frame_idx = metadata.frame_index_at(time_ms);
-                        if image_cache::has_animated_frame(url, frame_idx) {
-                            1u8.hash(&mut hasher);
-                            line_index.hash(&mut hasher);
-                            url.hash(&mut hasher);
-                            frame_idx.hash(&mut hasher);
-                            signature_count += 1;
-                            next_change_ms = earliest_change(
-                                next_change_ms,
-                                metadata.ms_until_next_frame(time_ms),
-                            );
-                        } else {
-                            signature_valid = false;
-                        }
-                    }
-
-                    emote_renderer::register_visible_metadata(metadata);
-                    registered += 1;
-                }
-            }
-        }
-
-        let frame = if signature_valid && signature_count > 0 {
-            signature_count.hash(&mut hasher);
-            Some(VisibleAnimationFrame {
-                signature: hasher.finish(),
-                next_change_ms,
-            })
-        } else {
-            None
-        };
-
+        let frame = self.scan_visible_animations(want_frame, |metadata| {
+            emote_renderer::register_visible_metadata(metadata);
+            registered += 1;
+        });
         (registered, frame)
     }
 
-    /// Signature for visible animated images at their currently decoded frame.
+    /// Visible animated images at their current decoded frames, for the
+    /// animation waker between renders.
     ///
-    /// Returns `None` while any current frame is missing so the waker keeps
-    /// repainting and direct paint can display newly-ready decoded frames.
-    ///
-    /// This is the standalone signature used by the animation waker between renders, where the
-    /// registration side effect of
-    /// [`Self::register_and_signature_visible_direct_paint_animations`] must NOT run (the waker
-    /// does not own a render-frame `begin_split_frame` boundary). The render path computes
-    /// the same value as part of the merged register pass.
-    pub(super) fn visible_animation_frame_signature(&self) -> Option<VisibleAnimationFrame> {
-        if self.viewport_state.visible_render_rows.is_empty() {
-            return None;
-        }
+    /// Must not register metadata: the waker does not own a render-frame
+    /// `begin_split_frame` boundary. The render path gets the same value from
+    /// [`Self::register_visible_direct_paint_animations`].
+    pub(super) fn visible_animation_frame(&self) -> VisibleAnimationFrame {
+        self.scan_visible_animations(true, |_| {})
+    }
 
-        use std::hash::{Hash, Hasher};
+    /// Visit every visible animated image and name paint once, with one
+    /// metadata probe each. The returned frame is empty unless `want_frame`.
+    fn scan_visible_animations(
+        &self,
+        want_frame: bool,
+        mut on_metadata: impl FnMut(Arc<crate::cache::frame_layer::AnimationMetadata>),
+    ) -> VisibleAnimationFrame {
+        use std::hash::Hash;
 
         let time_ms = crate::cache::frame_layer::current_animation_time_ms();
-        let mut hasher = ahash::AHasher::default();
-        let mut count = 0usize;
-        let mut next_change_ms: Option<u64> = None;
+        let mut scan = AnimationFrameScan::default();
+        let mut visit = |scan: &mut AnimationFrameScan, url: &str| {
+            let metadata = image_cache::get_animation_metadata(url);
+            if want_frame {
+                scan.image(url, metadata.as_deref(), time_ms);
+            }
+            if let Some(metadata) = metadata {
+                on_metadata(metadata);
+            }
+        };
 
         for row in &self.viewport_state.visible_render_rows {
             let has_animated_name_paint = row.layout.shaped_lines.iter().any(|line| {
@@ -650,26 +635,16 @@ impl CanvasMessageList {
                 continue;
             }
 
-            row.message_index.hash(&mut hasher);
-            row.layout.message_id_shared.as_ref().hash(&mut hasher);
+            if want_frame {
+                row.message_index.hash(&mut scan.hasher);
+                row.layout.message_id_shared.as_ref().hash(&mut scan.hasher);
+            }
 
             for (command_index, cmd) in row.layout.image_paint_commands.iter().enumerate() {
-                if !cmd.is_animated {
-                    continue;
+                if cmd.is_animated {
+                    command_index.hash(&mut scan.hasher);
+                    visit(&mut scan, cmd.url.as_ref());
                 }
-
-                let metadata = image_cache::get_animation_metadata(cmd.url.as_ref())?;
-                let frame_idx = metadata.frame_index_at(time_ms);
-                if !image_cache::has_animated_frame(cmd.url.as_ref(), frame_idx) {
-                    return None;
-                }
-
-                command_index.hash(&mut hasher);
-                cmd.url.as_ref().hash(&mut hasher);
-                frame_idx.hash(&mut hasher);
-                count += 1;
-                next_change_ms =
-                    earliest_change(next_change_ms, metadata.ms_until_next_frame(time_ms));
             }
 
             for (line_index, line) in row.layout.shaped_lines.iter().enumerate() {
@@ -677,35 +652,16 @@ impl CanvasMessageList {
                     continue;
                 };
                 for (url, animated) in paint.image_layers() {
-                    if !animated {
-                        continue;
+                    if animated {
+                        1u8.hash(&mut scan.hasher);
+                        line_index.hash(&mut scan.hasher);
+                        visit(&mut scan, url);
                     }
-                    let metadata = image_cache::get_animation_metadata(url)?;
-                    let frame_idx = metadata.frame_index_at(time_ms);
-                    if !image_cache::has_animated_frame(url, frame_idx) {
-                        return None;
-                    }
-
-                    1u8.hash(&mut hasher);
-                    line_index.hash(&mut hasher);
-                    url.hash(&mut hasher);
-                    frame_idx.hash(&mut hasher);
-                    count += 1;
-                    next_change_ms =
-                        earliest_change(next_change_ms, metadata.ms_until_next_frame(time_ms));
                 }
             }
         }
 
-        if count == 0 {
-            return None;
-        }
-
-        count.hash(&mut hasher);
-        Some(VisibleAnimationFrame {
-            signature: hasher.finish(),
-            next_change_ms,
-        })
+        scan.finish()
     }
 
     /// Whether this split's current visible direct-paint rows are waiting on
@@ -1211,5 +1167,48 @@ mod tests {
                 "{why}"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_animation_does_not_hide_the_timing_of_the_others() {
+        let mut scan = super::AnimationFrameScan::default();
+        scan.without_metadata("failed", true);
+        scan.frame("ready", 3, true, Some(30));
+        let frame = scan.finish();
+        assert!(frame.signature.is_some());
+        assert_eq!(frame.next_change_ms, Some(30));
+
+        let mut recovered = super::AnimationFrameScan::default();
+        recovered.frame("failed", 0, true, Some(80));
+        recovered.frame("ready", 3, true, Some(30));
+        assert_ne!(recovered.finish().signature, frame.signature);
+    }
+
+    #[test]
+    fn a_loading_animation_has_no_signature_but_keeps_the_timing_of_the_others() {
+        let mut scan = super::AnimationFrameScan::default();
+        scan.frame("ready", 3, true, Some(30));
+        scan.without_metadata("loading", false);
+        let frame = scan.finish();
+        assert_eq!(frame.signature, None);
+        assert_eq!(frame.next_change_ms, Some(30));
+    }
+
+    #[test]
+    fn a_due_frame_that_is_not_resident_is_checked_at_the_next_tick() {
+        let mut scan = super::AnimationFrameScan::default();
+        scan.frame("ready", 3, true, Some(30));
+        scan.frame("refilling", 1, false, Some(90));
+        let frame = scan.finish();
+        assert_eq!(frame.signature, None);
+        assert_eq!(frame.next_change_ms, Some(0));
+    }
+
+    #[test]
+    fn no_visible_animation_has_no_signature_or_timing() {
+        assert_eq!(
+            super::AnimationFrameScan::default().finish(),
+            Default::default()
+        );
     }
 }

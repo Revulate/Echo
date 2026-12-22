@@ -188,6 +188,48 @@ fn begin_frame() {
     });
 }
 
+/// How often a view repaints while an animated image it shows is loading, so
+/// its render keeps requesting the image.
+const LOADING_REPAINT_INTERVAL_MS: u64 = 100;
+
+/// The same for an image that failed to load, whose retry also starts from a
+/// render.
+const FAILED_REPAINT_INTERVAL_MS: u64 = 5_000;
+
+/// Hash the animation frames that views showing `urls` display right now, so a
+/// wake loop repaints only when one of them changed.
+///
+/// `None` means a due frame is not resident and the cache substitutes a held
+/// one that cannot be predicted from here: repaint unconditionally, because
+/// the render pass drives the refill. A loading or failed image changes the
+/// hash at a slow cadence, so it is retried without repainting the window on
+/// every tick.
+pub fn displayed_animation_signature<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<u64> {
+    use crate::cache::loader as image_cache;
+    use std::hash::{Hash, Hasher};
+
+    let time_ms = crate::cache::frame_layer::current_animation_time_ms();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for url in urls {
+        url.hash(&mut hasher);
+        let Some(metadata) = image_cache::get_animation_metadata(url) else {
+            u16::MAX.hash(&mut hasher);
+            let interval_ms = match image_cache::get_animated_cache_state(url) {
+                image_cache::AnimatedCacheState::Failed => FAILED_REPAINT_INTERVAL_MS,
+                _ => LOADING_REPAINT_INTERVAL_MS,
+            };
+            (time_ms / interval_ms).hash(&mut hasher);
+            continue;
+        };
+        let frame_idx = metadata.frame_index_at(time_ms);
+        if !image_cache::has_animated_frame(url, frame_idx) {
+            return None;
+        }
+        frame_idx.hash(&mut hasher);
+    }
+    Some(hasher.finish())
+}
+
 /// Call at the start of a chat split's render, before it registers its
 /// visible animated emotes. `owner` is the split's stable entity id.
 pub fn begin_split_frame(owner: u64) {

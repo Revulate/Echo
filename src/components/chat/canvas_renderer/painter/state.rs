@@ -577,6 +577,9 @@ pub(super) struct WakeState {
     pub(super) last_visible_animation_frame_signature: Option<u64>,
     /// The window's present count when the animation waker last looked.
     pub(super) last_observed_present_count: u64,
+    /// Whether the animation waker asked for a frame the window has not
+    /// presented yet.
+    pub(super) animation_present_pending: bool,
     /// When the running animation waker next checks this split's frames.
     pub(super) animation_waker_due: Option<std::time::Instant>,
     pub(super) last_visible_image_load_signature: Option<u64>,
@@ -608,6 +611,18 @@ pub(super) struct WakeState {
 pub(super) const MAX_CONSECUTIVE_SETTLE_FRAMES: u16 = 120;
 
 impl WakeState {
+    /// Whether the window is keeping up with this canvas's animations, given
+    /// its present count: it presented since the last call, or was not asked
+    /// to. A canvas whose animations all hold their frame owes no present, so
+    /// it must not count as stalled and lose its frame timing.
+    pub(super) fn observe_presents(&mut self, frames_presented: u64) -> bool {
+        if self.last_observed_present_count != frames_presented {
+            self.last_observed_present_count = frames_presented;
+            self.animation_present_pending = false;
+        }
+        !self.animation_present_pending
+    }
+
     /// Whether this render should request a settle frame for itself, given
     /// that it still needs one. A render that needs none, or whose next frame
     /// is already coming (`next_frame_covered`: a scroll-animation step or the
@@ -679,5 +694,19 @@ mod tests {
         assert_eq!(state.consecutive_settle_frames, 0);
         // The first frame after the animation ends still gets its settle frame.
         assert!(state.take_settle_frame_request(true, false));
+    }
+    #[test]
+    fn held_animations_are_not_a_stall_but_an_unpresented_frame_is() {
+        let mut state = WakeState::default();
+        // Nothing was asked for, so a still present count is fine.
+        assert!(state.observe_presents(0));
+        assert!(state.observe_presents(0));
+
+        state.animation_present_pending = true;
+        assert!(!state.observe_presents(0));
+        assert!(!state.observe_presents(0));
+
+        assert!(state.observe_presents(1));
+        assert!(state.observe_presents(1));
     }
 }
