@@ -513,6 +513,12 @@ pub struct CanvasMessageLayout {
     /// requests only this layout's normal targeted refresh path.
     pub pending_native_dimension_urls: SmallVec<[SharedString; 4]>,
 
+    /// Media URLs that had already failed when this layout was shaped, so it
+    /// uses their fallback size. The failure itself must not make the layout
+    /// stale (the rebuild would fail the same way, every frame); only a later
+    /// retry that decodes the image does.
+    pub failed_native_dimension_urls: Vec<SharedString>,
+
     /// Channel whose loading badge set had slots reserved from the IRC
     /// `badges` tag; the layout is stale once that set has loaded.
     pub reserved_badge_channel: Option<Arc<str>>,
@@ -558,6 +564,7 @@ impl CanvasMessageLayout {
             uses_window_text_metrics: false,
             has_element_segments: false, // Set during layout building when non-canvas segments are added
             pending_native_dimension_urls: SmallVec::new(),
+            failed_native_dimension_urls: Vec::new(),
             reserved_badge_channel: None,
             content_fingerprint: 0,
             scale_bits: 0,
@@ -728,7 +735,11 @@ impl CanvasMessageLayout {
 
         if self.pending_native_dimension_urls.iter().any(|url| {
             ports::decoded_image_size(url.as_ref()).is_some() || ports::image_failed(url.as_ref())
-        }) {
+        }) || self
+            .failed_native_dimension_urls
+            .iter()
+            .any(|url| ports::decoded_image_size(url.as_ref()).is_some())
+        {
             return true;
         }
 
@@ -744,6 +755,14 @@ impl CanvasMessageLayout {
         // replacement. Keeping this check channel-local prevents unrelated splits
         // from reflowing when another split loads channel-specific emotes.
         false
+    }
+
+    /// Whether any image in this layout still uses a fallback size that a
+    /// decode would replace.
+    #[inline]
+    pub fn awaits_native_dimensions(&self) -> bool {
+        !self.pending_native_dimension_urls.is_empty()
+            || !self.failed_native_dimension_urls.is_empty()
     }
 
     /// Whether this layout must be rebuilt for a message whose

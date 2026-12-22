@@ -70,7 +70,7 @@ pub(super) fn preview_source_dimensions(
     {
         (width as f32, height as f32)
     } else {
-        builder.track_pending_native_dimension_url(url);
+        builder.track_native_dimension_url(url);
         fallback
     }
 }

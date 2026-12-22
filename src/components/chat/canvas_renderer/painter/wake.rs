@@ -560,7 +560,7 @@ impl CanvasMessageList {
                         this.wake_state.last_visible_image_load_signature = signature;
                         this.wake_state.image_load_unchanged_ticks = 0;
                         if this.viewport_state.visible_render_rows.iter().any(|row| {
-                            !row.layout.pending_native_dimension_urls.is_empty()
+                            row.layout.awaits_native_dimensions()
                                 && row.layout.is_stale_for_channel()
                         }) {
                             this.layout_store.runtime.has_stale_layouts = true;

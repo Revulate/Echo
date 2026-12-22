@@ -196,8 +196,8 @@ pub(super) fn add_emote_render_unit(
 
     let ((mut base_width, mut base_height), base_dimensions_pending) =
         emote_dimensions_from_decoded_media(base, &render_url);
-    if base_dimensions_pending && !echo_chat_render::ports::image_failed(&render_url) {
-        builder.track_pending_native_dimension_url(&render_url);
+    if base_dimensions_pending {
+        builder.track_native_dimension_url(&render_url);
     }
     if (modifier_flags & emote_modifiers::BTTV_WIDE) != 0 {
         base_width = base_height * 2.0;
@@ -249,8 +249,8 @@ pub(super) fn add_emote_render_unit(
         let overlay_is_animated = !overlay_still && emote_is_animated(overlay, &overlay_url);
         let ((mut overlay_width, mut overlay_height), overlay_dimensions_pending) =
             emote_dimensions_from_decoded_media(overlay, &overlay_url);
-        if overlay_dimensions_pending && !echo_chat_render::ports::image_failed(&overlay_url) {
-            builder.track_pending_native_dimension_url(&overlay_url);
+        if overlay_dimensions_pending {
+            builder.track_native_dimension_url(&overlay_url);
         }
         if scale_multiplier > 1.0 {
             overlay_width *= scale_multiplier;

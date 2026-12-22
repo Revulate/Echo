@@ -74,6 +74,7 @@ pub(super) struct LayoutBuilder<'a> {
     /// was built. They are transferred to the layout for a targeted refresh
     /// when cache residency later makes native geometry available.
     pub(super) pending_native_dimension_urls: SmallVec<[SharedString; 4]>,
+    pub(super) failed_native_dimension_urls: Vec<SharedString>,
     pub(super) reserved_badge_channel: Option<std::sync::Arc<str>>,
 
     /// Index of the last emote in the current line buffer (for zero-width overlay attachment)
@@ -161,6 +162,7 @@ impl<'a> LayoutBuilder<'a> {
             source_offset: 0,
             source_text: String::new(),
             pending_native_dimension_urls: SmallVec::new(),
+            failed_native_dimension_urls: Vec::new(),
             reserved_badge_channel: None,
             last_emote_buffer_idx: None,
             last_media_height: None,
@@ -186,13 +188,20 @@ impl<'a> LayoutBuilder<'a> {
         self.content_started = true;
     }
 
-    #[inline]
-    pub(super) fn track_pending_native_dimension_url(&mut self, url: &str) {
-        if !self
-            .pending_native_dimension_urls
-            .iter()
-            .any(|pending| pending.as_ref() == url)
+    /// Record that `url` was laid out at a fallback size, so the layout goes
+    /// stale once its real size is known. An image that has already failed is
+    /// kept apart: its failure is part of this layout, not news to it.
+    pub(super) fn track_native_dimension_url(&mut self, url: &str) {
+        let tracked = |urls: &[SharedString]| urls.iter().any(|known| known.as_ref() == url);
+        if tracked(&self.pending_native_dimension_urls)
+            || tracked(&self.failed_native_dimension_urls)
         {
+            return;
+        }
+        if echo_chat_render::ports::image_failed(url) {
+            self.failed_native_dimension_urls
+                .push(SharedString::from(url));
+        } else {
             self.pending_native_dimension_urls
                 .push(SharedString::from(url));
         }
@@ -915,6 +924,7 @@ impl<'a> LayoutBuilder<'a> {
         layout.source_text = self.source_text;
         layout.source_char_len = self.source_offset;
         layout.pending_native_dimension_urls = self.pending_native_dimension_urls;
+        layout.failed_native_dimension_urls = self.failed_native_dimension_urls;
         layout.reserved_badge_channel = self.reserved_badge_channel;
 
         layout.animated_emote_count = self.animated_emote_count;

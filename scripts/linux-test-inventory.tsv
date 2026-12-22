@@ -707,6 +707,7 @@ root_test	src/components/chat/canvas_renderer/seventv_paint.rs	budget_eviction_h
 root_test	src/components/chat/canvas_renderer/seventv_paint.rs	oversized_entry_does_not_displace_working_set
 root_test	src/components/chat/canvas_renderer/seventv_paint.rs	poison_replaces_inconsistent_cache_with_empty_state
 root_test	src/components/chat/canvas_renderer/seventv_paint.rs	replacement_retires_old_owner_and_preserves_accounting
+root_test	src/components/chat/canvas_renderer/text_shaping.rs	a_failed_preview_image_is_stale_once_and_again_when_a_retry_decodes_it
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	ascii_text_slot_preserves_hard_breaks_and_source_text
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	cjk_text_wraps_without_whitespace
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	emoji_zwj_clusters_wrap_without_split_artifacts
@@ -1066,7 +1067,7 @@ chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_force_
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_growth_respects_hysteresis_threshold
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_shrink_respects_hysteresis_threshold
 summary	contract_tools	38
-summary	root_tests	533
+summary	root_tests	534
 summary	cache_preload_tool_tests	1
 summary	autocomplete_core_tests	30
 summary	cache_policy_tests	20

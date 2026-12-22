@@ -925,9 +925,7 @@ pub fn build_message_layout(
                     let scale = (available_width / width as f32).min(max_height / height as f32);
                     (width as f32 * scale, height as f32 * scale)
                 } else {
-                    if !echo_chat_render::ports::image_failed(url) {
-                        builder.track_pending_native_dimension_url(url);
-                    }
+                    builder.track_native_dimension_url(url);
                     let size = max_height.min(available_width);
                     (size, size)
                 };
@@ -1534,6 +1532,48 @@ mod tests {
         builder.content_start_x = MESSAGE_PADDING_LEFT;
         builder.current_x = MESSAGE_PADDING_LEFT + 120.0;
         builder
+    }
+
+    /// A link card whose thumbnail failed used to be stale again the moment it
+    /// was rebuilt, so the canvas redrew it every frame until the settle cap.
+    #[test]
+    fn a_failed_preview_image_is_stale_once_and_again_when_a_retry_decodes_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const URL: &str = "https://example.invalid/failed-preview.jpg";
+        static FAILED: AtomicBool = AtomicBool::new(false);
+        static DECODED: AtomicBool = AtomicBool::new(false);
+        echo_chat_render::ports::install_image_failed(|url| {
+            url == URL && FAILED.load(Ordering::Relaxed)
+        });
+        echo_chat_render::ports::install_decoded_image_size(|url| {
+            (url == URL && DECODED.load(Ordering::Relaxed)).then_some((320, 180))
+        });
+        let layout_with_preview = || {
+            let mut builder = spacing_test_builder();
+            builder.track_native_dimension_url(URL);
+            builder.track_native_dimension_url(URL);
+            let mut layout = CanvasMessageLayout::new("preview".to_string(), "test-channel");
+            builder.finalize(&mut layout);
+            assert!(layout.awaits_native_dimensions());
+            layout
+        };
+
+        let loading = layout_with_preview();
+        assert_eq!(loading.pending_native_dimension_urls.len(), 1);
+        assert!(!loading.is_stale_for_channel());
+
+        FAILED.store(true, Ordering::Relaxed);
+        assert!(loading.is_stale_for_channel());
+        let failed = layout_with_preview();
+        assert_eq!(failed.failed_native_dimension_urls.len(), 1);
+        assert!(!failed.is_stale_for_channel());
+
+        // A retry clears the failure while it loads, then decodes.
+        FAILED.store(false, Ordering::Relaxed);
+        assert!(!failed.is_stale_for_channel());
+        DECODED.store(true, Ordering::Relaxed);
+        assert!(failed.is_stale_for_channel());
     }
 
     #[test]
