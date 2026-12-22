@@ -670,6 +670,8 @@ root_test	src/bench/mod.rs	lightweight_offline_mode_requires_an_isolated_profile
 root_test	src/bench/mod.rs	offline_and_live_benchmarks_reject_outbound_user_actions
 root_test	src/cache/animation_source.rs	frame_reads_reuse_a_context_and_match_bulk_decompress
 root_test	src/cache/inspector_image.rs	a_superseded_load_stops_waiting_at_once
+root_test	src/cache/loader.rs	a_stalled_animation_download_does_not_hold_the_decode_permit
+root_test	src/cache/loader.rs	an_animation_takes_a_decode_permit_again_after_a_refused_download
 root_test	src/cache/native_sizes.rs	bounded_insertion_evicts_oldest
 root_test	src/cache/native_sizes.rs	encoding_round_trips_and_rejects_truncation
 root_test	src/components/chat/canvas_renderer/async_layout.rs	fenced_ready_layout_stays_fenced
@@ -1067,7 +1069,7 @@ chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_force_
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_growth_respects_hysteresis_threshold
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_shrink_respects_hysteresis_threshold
 summary	contract_tools	38
-summary	root_tests	534
+summary	root_tests	536
 summary	cache_preload_tool_tests	1
 summary	autocomplete_core_tests	30
 summary	cache_policy_tests	20

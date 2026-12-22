@@ -736,6 +736,66 @@ static ANIMATED_NON_PICKER_DECODE_SEMAPHORE: LazyLock<Arc<Semaphore>> = LazyLock
     Arc::new(Semaphore::new(permits))
 });
 
+/// Chat animations fetched from the network at once, from the fetch until the
+/// decode ends, so encoded bytes waiting for a decode permit stay bounded.
+const MAX_CONCURRENT_CHAT_ANIMATION_FETCHES: usize = 12;
+static CHAT_ANIMATION_FETCH_SEMAPHORE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CHAT_ANIMATION_FETCHES)));
+
+/// The decode permit of one animation, given back while its bytes download.
+///
+/// There are only a few decode permits. Holding one through a stalled fetch and
+/// its retries would keep every other animation waiting, including those
+/// already in the disk cache.
+struct AnimationAdmission {
+    decode_permit: Option<OwnedSemaphorePermit>,
+    fetch_permit: Option<OwnedSemaphorePermit>,
+    /// The decode and fetch semaphores, or `None` for picker work, which keeps
+    /// its permit so that it can still be cancelled only at admission.
+    lanes: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
+}
+
+impl AnimationAdmission {
+    fn picker(decode_permit: OwnedSemaphorePermit) -> Self {
+        Self {
+            decode_permit: Some(decode_permit),
+            fetch_permit: None,
+            lanes: None,
+        }
+    }
+
+    async fn chat(decode: Arc<Semaphore>, fetch: Arc<Semaphore>) -> Option<Self> {
+        Some(Self {
+            decode_permit: Some(Arc::clone(&decode).acquire_owned().await.ok()?),
+            fetch_permit: None,
+            lanes: Some((decode, fetch)),
+        })
+    }
+
+    /// Run `fetch` without the decode permit. It is given back before waiting
+    /// for a fetch permit, so neither lane can wait on the other. Call
+    /// [`Self::admit_decode`] before decoding.
+    async fn fetch<T, E>(&mut self, fetch: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+        let Some((_, fetch_lane)) = &self.lanes else {
+            return fetch.await;
+        };
+        self.decode_permit = None;
+        if self.fetch_permit.is_none() {
+            self.fetch_permit = Arc::clone(fetch_lane).acquire_owned().await.ok();
+        }
+        fetch.await
+    }
+
+    /// Wait for a decode permit, unless this animation still holds one.
+    async fn admit_decode(&mut self) {
+        if self.decode_permit.is_none()
+            && let Some((decode_lane, _)) = &self.lanes
+        {
+            self.decode_permit = Arc::clone(decode_lane).acquire_owned().await.ok();
+        }
+    }
+}
+
 /// A maximized picker can expose hundreds of independent animations at once.
 /// Dense views can expose hundreds of independently managed textures. Keep the
 /// picker window aligned with its two-frame per-animation residency cap: the
@@ -3230,6 +3290,11 @@ async fn load_media_copy(url: &Arc<str>) -> Result<Arc<[u8]>, MediaFetchFailure>
     if let Some(bytes) = DISK_LAYER.load_image(url).await {
         return Ok(bytes.into());
     }
+    fetch_media_copy(url).await
+}
+
+/// Bytes of one media copy from the network, saved to the disk cache.
+async fn fetch_media_copy(url: &Arc<str>) -> Result<Arc<[u8]>, MediaFetchFailure> {
     let bytes = fetch_media_bytes(url).await?;
     spawn_save_source_image(
         Arc::clone(&DISK_LAYER),
@@ -4864,7 +4929,7 @@ pub fn trigger_animated_decode_request(request: MediaRequest, source: PreloadSou
     let non_picker_decode_semaphore = Arc::clone(&ANIMATED_NON_PICKER_DECODE_SEMAPHORE);
     PRELOAD_RUNTIME.spawn(async move {
         let mut decoding_guard = decoding_guard;
-        let _permit = if source_is_picker {
+        let mut admission = if source_is_picker {
             let Some(permit) = acquire_picker_animated_decode_permit(
                 picker_decode_semaphore,
                 &mut decoding_guard,
@@ -4876,11 +4941,12 @@ pub fn trigger_animated_decode_request(request: MediaRequest, source: PreloadSou
                 crate::components::overlays::notify_image_loaded();
                 return;
             };
-            permit
+            AnimationAdmission::picker(permit)
         } else {
-            match non_picker_decode_semaphore.acquire_owned().await {
-                Ok(permit) => permit,
-                Err(_) => return,
+            let fetch_semaphore = Arc::clone(&CHAT_ANIMATION_FETCH_SEMAPHORE);
+            match AnimationAdmission::chat(non_picker_decode_semaphore, fetch_semaphore).await {
+                Some(admission) => admission,
+                None => return,
             }
         };
         if !decoding_guard.is_current() {
@@ -4908,7 +4974,14 @@ pub fn trigger_animated_decode_request(request: MediaRequest, source: PreloadSou
         } else {
             super::frame_layer::ANIMATION_INITIAL_DECODE_WINDOW_FRAMES
         };
-        decode_animated_url(&url, identity.as_deref(), initial_frame_window, source).await;
+        decode_animated_url(
+            &url,
+            identity.as_deref(),
+            initial_frame_window,
+            source,
+            &mut admission,
+        )
+        .await;
         if source_is_picker
             && !picker_scope_owns_media(url_hash, key)
             && !is_retained_decoded_media(url_hash, key)
@@ -5057,8 +5130,13 @@ where
 /// Load and decode one copy of an animation for `url`.
 async fn decode_animation_copy(
     copy: &Arc<str>,
+    admission: &mut AnimationAdmission,
 ) -> Result<(Arc<[u8]>, crate::image_decode::AnimatedDecodeOutcome), MediaFetchFailure> {
-    let bytes = load_media_copy(copy).await?;
+    let bytes = match DISK_LAYER.load_image(copy).await {
+        Some(bytes) => bytes.into(),
+        None => admission.fetch(fetch_media_copy(copy)).await?,
+    };
+    admission.admit_decode().await;
     tokio::task::spawn_blocking(move || {
         let outcome = crate::image_decode::decode_animated_frames_outcome(&bytes);
         (bytes, outcome)
@@ -5124,13 +5202,14 @@ async fn install_lower_resolution_animation(
     initial_frame_window: u16,
     still_ok: bool,
     source: PreloadSource,
+    admission: &mut AnimationAdmission,
 ) -> CopyLadder {
     use crate::image_decode::AnimatedDecodeOutcome;
 
     let mut still: Option<Arc<[u8]>> = None;
     for candidate in echo_emote_core::model::lower_resolution_emote_urls(url) {
         let candidate: Arc<str> = Arc::from(candidate);
-        let (bytes, outcome) = match decode_animation_copy(&candidate).await {
+        let (bytes, outcome) = match decode_animation_copy(&candidate, admission).await {
             Ok(result) => result,
             Err(MediaFetchFailure::Refused) => continue,
             Err(MediaFetchFailure::Transient) => return CopyLadder::Transient,
@@ -5204,11 +5283,12 @@ async fn decode_animated_url(
     identity: Option<&MediaSourceId>,
     initial_frame_window: u16,
     source: PreloadSource,
+    admission: &mut AnimationAdmission,
 ) {
     let source_key = static_source_key(identity);
 
     if let Some(copy) = animation_byte_source(url) {
-        match decode_animation_copy(&copy).await {
+        match decode_animation_copy(&copy, admission).await {
             Ok((_, crate::image_decode::AnimatedDecodeOutcome::Complete(decoded))) => {
                 install_animation_from_copy(url, identity, initial_frame_window, &copy, decoded)
                     .await;
@@ -5234,6 +5314,7 @@ async fn decode_animated_url(
             bytes = bytes.len(),
             "Animated source found in disk cache"
         );
+        admission.admit_decode().await;
         let (bytes, outcome) = match tokio::task::spawn_blocking(move || {
             let outcome = crate::image_decode::decode_animated_frames_outcome(&bytes);
             (bytes, outcome)
@@ -5261,6 +5342,7 @@ async fn decode_animated_url(
                     initial_frame_window,
                     false,
                     source,
+                    admission,
                 )
                 .await
                 {
@@ -5302,7 +5384,7 @@ async fn decode_animated_url(
     if url.contains(TWITCH_EMOTE_CDN_PREFIX) && url.contains("/default/") {
         let animated_url = url.replace("/default/", "/animated/");
         crate::log_cache!(debug, url = %animated_url, "Twitch CDN: trying animated variant");
-        match fetch_media_bytes(&animated_url).await {
+        match admission.fetch(fetch_media_bytes(&animated_url)).await {
             Ok(bytes) => {
                 spawn_save_source_image(
                     Arc::clone(&DISK_LAYER),
@@ -5311,6 +5393,7 @@ async fn decode_animated_url(
                     bytes.clone(),
                 );
 
+                admission.admit_decode().await;
                 let decoded = match tokio::task::spawn_blocking(move || {
                     crate::image_decode::decode_animated_frames(bytes.as_ref())
                 })
@@ -5354,7 +5437,7 @@ async fn decode_animated_url(
         }
     }
 
-    let fetched = fetch_media_bytes(url).await;
+    let fetched = admission.fetch(fetch_media_bytes(url)).await;
     if matches!(fetched, Err(MediaFetchFailure::Transient)) {
         mark_animated_decode_failed(url, identity);
         return;
@@ -5367,6 +5450,7 @@ async fn decode_animated_url(
             bytes.clone(),
         );
 
+        admission.admit_decode().await;
         let (bytes, outcome) = match tokio::task::spawn_blocking(move || {
             let outcome = crate::image_decode::decode_animated_frames_outcome(bytes.as_ref());
             (bytes, outcome)
@@ -5394,6 +5478,7 @@ async fn decode_animated_url(
                 initial_frame_window,
                 false,
                 source,
+                admission,
             )
             .await
             {
@@ -5413,8 +5498,15 @@ async fn decode_animated_url(
     // Refused or unusable at the requested size: any smaller copy, even a
     // still one, beats a blank emote.
     if !ladder_walked
-        && install_lower_resolution_animation(url, identity, initial_frame_window, true, source)
-            .await
+        && install_lower_resolution_animation(
+            url,
+            identity,
+            initial_frame_window,
+            true,
+            source,
+            admission,
+        )
+        .await
             == CopyLadder::Installed
     {
         return;
@@ -5923,5 +6015,71 @@ async fn prefetch_animated_frames_async(
             "Prefetched frame window from disk"
         );
         crate::components::overlays::notify_animation_refilled();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AnimationAdmission;
+    use core::prelude::v1::test;
+    use std::sync::Arc;
+    use tokio::sync::{Semaphore, oneshot};
+
+    /// One decode permit, held by an animation whose download never finishes.
+    #[tokio::test]
+    async fn a_stalled_animation_download_does_not_hold_the_decode_permit() {
+        let decode = Arc::new(Semaphore::new(1));
+        let fetch = Arc::new(Semaphore::new(1));
+        let mut admission = AnimationAdmission::chat(Arc::clone(&decode), Arc::clone(&fetch))
+            .await
+            .expect("open semaphores");
+        assert_eq!(decode.available_permits(), 0);
+
+        let (finish, download) = oneshot::channel::<u8>();
+        let stalled = tokio::spawn(async move {
+            let bytes = admission.fetch(download).await;
+            admission.admit_decode().await;
+            (bytes, admission)
+        });
+        let other = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            AnimationAdmission::chat(Arc::clone(&decode), Arc::clone(&fetch)),
+        )
+        .await
+        .expect("another animation decodes during the download");
+        drop(other);
+
+        finish.send(7).expect("the download is still waiting");
+        let (bytes, admission) = stalled.await.expect("fetch task");
+        assert_eq!(bytes, Ok(7));
+        assert_eq!(decode.available_permits(), 0, "decoding needs a permit");
+        assert_eq!(fetch.available_permits(), 0, "undecoded bytes stay counted");
+        drop(admission);
+        assert_eq!(decode.available_permits(), 1);
+        assert_eq!(fetch.available_permits(), 1);
+    }
+
+    /// A refused download is followed by decoding a smaller copy from disk.
+    #[test]
+    fn an_animation_takes_a_decode_permit_again_after_a_refused_download() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let decode = Arc::new(Semaphore::new(1));
+            let fetch = Arc::new(Semaphore::new(1));
+            let mut admission = AnimationAdmission::chat(Arc::clone(&decode), Arc::clone(&fetch))
+                .await
+                .expect("open semaphores");
+            let refused: Result<(), ()> = admission.fetch(std::future::ready(Err(()))).await;
+            assert_eq!(refused, Err(()));
+            assert_eq!(decode.available_permits(), 1);
+
+            admission.admit_decode().await;
+            assert_eq!(decode.available_permits(), 0);
+            admission.admit_decode().await;
+            drop(admission);
+            assert_eq!(decode.available_permits(), 1);
+        });
     }
 }
