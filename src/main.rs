@@ -42,22 +42,6 @@ use std::{sync::Arc, time::Duration};
 /// not a total download deadline.
 const GPUI_MEDIA_BODY_READ_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// Unfocused-window frame interval forced by `ECHO_INACTIVE_THROTTLE=1`: 30 fps.
-const FORCED_INACTIVE_FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
-
-/// GPUI's frame gate for an unfocused main window. `ECHO_INACTIVE_THROTTLE`
-/// forces 30 fps when on, disables the gate when off, and otherwise leaves the
-/// scheduler's default.
-fn inactive_frame_interval() -> Option<Duration> {
-    match echo_core::env::tristate("ECHO_INACTIVE_THROTTLE") {
-        echo_core::env::Tristate::On => Some(FORCED_INACTIVE_FRAME_INTERVAL),
-        echo_core::env::Tristate::Off => None,
-        echo_core::env::Tristate::Default => Some(Duration::from_millis(
-            managers::dynamic_tick_scheduler::inactive_frame_gate_interval_ms(),
-        )),
-    }
-}
-
 /// Record the main window's GPU adapter under the session header, once.
 fn log_gpu_adapter(window: &Window) {
     let Some(specs) = window.gpu_specs() else {
@@ -311,15 +295,12 @@ fn main() {
                 WindowBounds::Windowed(restore_bounds)
             };
 
-            let inactive_frame_interval = inactive_frame_interval();
-
             echo_gpui::diagnostics::startup_metrics::record(
                 echo_gpui::diagnostics::startup_metrics::StartupMarker::MainWindowOpening,
             );
             if let Err(e) = open_native_window(
                 cx,
                 WindowOptions {
-                    inactive_frame_interval,
                     titlebar: Some(TitlebarOptions {
                         title: Some("Echo".into()),
                         appears_transparent: true,

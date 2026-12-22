@@ -6,6 +6,8 @@
 //! remember to reproduce in its own render tree. The root also reports the
 //! window's activation, so Echo knows whether any of its windows is in front.
 
+use std::time::Duration;
+
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Result, Styled as _, Subscription, Window, WindowHandle, WindowId,
@@ -19,11 +21,15 @@ use gpui::{
 /// entity deliberately contains the feature-specific view, so callers keep
 /// their existing native-window lifecycle behavior while URI-backed GPUI
 /// images share Echo's bounded cache policy.
+///
+/// Every window gets Echo's unfocused frame gate in place of GPUI's 30 fps
+/// default, so chat and emotes in a popout keep their cadence without focus.
 pub fn open_native_window<V: 'static + Render>(
     cx: &mut App,
-    options: WindowOptions,
+    mut options: WindowOptions,
     build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> Result<WindowHandle<NativeWindowRoot>> {
+    options.inactive_frame_interval = inactive_frame_interval();
     cx.open_window_sync(options, |window, cx| {
         window.set_patch_present_damage(
             crate::components::chat::canvas_renderer::painter::patch_present_damage_enabled(),
@@ -32,6 +38,22 @@ pub fn open_native_window<V: 'static + Render>(
         let view = build_root_view(window, cx);
         cx.new(|cx| NativeWindowRoot::new(view, window, cx))
     })
+}
+
+/// Unfocused-window frame interval forced by `ECHO_INACTIVE_THROTTLE=1`: 30 fps.
+const FORCED_INACTIVE_FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
+
+/// GPUI's frame gate for an unfocused window. `ECHO_INACTIVE_THROTTLE` forces
+/// 30 fps when on, disables the gate when off, and otherwise leaves the
+/// scheduler's default.
+fn inactive_frame_interval() -> Option<Duration> {
+    match echo_core::env::tristate("ECHO_INACTIVE_THROTTLE") {
+        echo_core::env::Tristate::On => Some(FORCED_INACTIVE_FRAME_INTERVAL),
+        echo_core::env::Tristate::Off => None,
+        echo_core::env::Tristate::Default => Some(Duration::from_millis(
+            crate::managers::dynamic_tick_scheduler::inactive_frame_gate_interval_ms(),
+        )),
+    }
 }
 
 /// Whether the platform asks a window for a frame only while it has frame
