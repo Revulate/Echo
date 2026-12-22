@@ -52,6 +52,7 @@ pub struct HistoryFetchResult {
 /// Background preloading ensures emotes are ready before messages enter viewport
 pub(crate) fn preload_emotes_from_history(messages: &[ChatMessage], channel: &str) {
     use super::slots::MessageSlot;
+    use super::slots::resolver::ResolvedSlot;
     use rustc_hash::FxHashSet;
     use std::sync::Arc;
 
@@ -66,38 +67,26 @@ pub(crate) fn preload_emotes_from_history(messages: &[ChatMessage], channel: &st
     let estimated_emotes = (messages_to_scan * 3).min(HISTORY_EMOTE_PRELOAD_URL_LIMIT);
     let mut media_requests = Vec::with_capacity(estimated_emotes);
     let mut seen_urls: FxHashSet<Arc<str>> = FxHashSet::default();
-    let mut seen_twitch_ids: FxHashSet<&str> = FxHashSet::default();
 
+    // The size and identity chat displays, so nothing is downloaded twice.
+    let resolver = super::slots::resolver::SlotResolver::new(channel);
     'messages: for msg in messages.iter().rev().take(messages_to_scan) {
         for slot in msg.slots.iter() {
-            match slot {
-                MessageSlot::Emote(emote) => {
-                    let url = super::emotes::chat_display_url_shared(emote);
-                    if seen_urls.insert(Arc::clone(&url)) {
-                        media_requests.push(crate::cache::loader::MediaRequest::new(url, None));
-                        if media_requests.len() >= HISTORY_EMOTE_PRELOAD_URL_LIMIT {
-                            break 'messages;
-                        }
-                    }
+            if !matches!(
+                slot,
+                MessageSlot::Emote(_) | MessageSlot::TwitchEmote { .. }
+            ) {
+                continue;
+            }
+            let ResolvedSlot::Emote(emote) = resolver.resolve(slot) else {
+                continue;
+            };
+            let url = super::emotes::chat_display_url_shared(&emote);
+            if seen_urls.insert(Arc::clone(&url)) {
+                media_requests.push(super::emotes::media_request_for_url(&emote, &url));
+                if media_requests.len() >= HISTORY_EMOTE_PRELOAD_URL_LIMIT {
+                    break 'messages;
                 }
-
-                MessageSlot::TwitchEmote { id, .. } => {
-                    if !seen_twitch_ids.insert(id.as_ref()) {
-                        continue;
-                    }
-                    let url: Arc<str> = Arc::from(format!(
-                        "https://static-cdn.jtvnw.net/emoticons/v2/{}/default/dark/{}",
-                        id, "3.0"
-                    ));
-                    if seen_urls.insert(Arc::clone(&url)) {
-                        media_requests.push(crate::cache::loader::MediaRequest::new(url, None));
-                        if media_requests.len() >= HISTORY_EMOTE_PRELOAD_URL_LIMIT {
-                            break 'messages;
-                        }
-                    }
-                }
-
-                _ => {}
             }
         }
     }
