@@ -17,9 +17,9 @@ standalone GPUI (`gpui_platform_windows`, `gpui_platform_linux`,
   from there. Standalone `zed-industries/gpui` does not ship `reqwest_client`,
   so Echo provides its own `EchoGpuiHttpClient`.
 - Patch series and expected source tree: `scripts/gpui-fork-patches.txt` lists
-  the patch files in `patches/` (23 files, 24 commits) in application order and
+  the patch files in `patches/` (24 files, 25 commits) in application order and
   records the `fork-tree` the series must produce
-  (`bb59d560713701c6965e4b9b98428a35142573fb`). The patch files are the source
+  (`4db5cbe05eec13bb2f155cd74a500f1290845ba8`). The patch files are the source
   of record, so the fork is reconstructible from this repository plus the pinned
   upstream revision. The sections below describe each patch.
 - Wiring: the `[patch."https://github.com/zed-industries/gpui"]` section at the
@@ -508,21 +508,27 @@ Design:
   re-entrancy (and GPUI's own re-entrant deferral, which now wakes the frame
   source), `WM_SIZE` (resize, restore, DPI), `WM_SHOWWINDOW`, activation, a
   renderer resize failure, device-loss recovery, and a draw or present that
-  fails because the device was removed (which also starts recovery at once).
+  fails. The frame after a failed draw only recovers a lost device: GPUI
+  already counts the scene as presented, so any other failure stays on screen
+  until the window next changes. A successful draw requests nothing: upstream follows every draw with
+  one more frame to sustain presents after high-rate input, which the fork does
+  on Apple platforms only, so here it paired every present with an empty paint.
   Direct Manipulation (touchpad) only advances a gesture when it is updated
-  from a draw: the viewport's status handler requests every vsync while the
-  gesture runs or coasts, and the window polls at about 30 Hz for a second
-  after a contact and for 250 ms after the gesture ends.
+  from a draw, so `draw_window` requests the next frame while a gesture or its
+  inertia runs. It does so after GPUI's frame callback, so a frame deferred by
+  throttling cannot hold the gesture back.
 - `draw_window` validates the window's update region before it draws, so an
   invalidation the vsync thread issues during the draw (for demand the frame
   itself re-armed) produces another `WM_PAINT` instead of being erased.
-- Hidden and minimized windows keep their demand without being invalidated,
-  and their requests do not wake the vsync thread; showing or restoring
-  requests a frame.
-- The vsync thread keeps waiting for vsyncs for 250 ms after it last delivered
-  a frame (covering animation and typing gaps), then parks until a request,
-  the next deferred frame or the next safety frame. Woken by a request, it
-  invalidates at once rather than first waiting on `DwmFlush`.
+- Hidden and minimized windows keep their demand without being invalidated;
+  showing or restoring requests a frame.
+- The vsync thread parks after a scan in which no window needed a vsync, until
+  a request, the next deferred frame, the next safety frame or 500 ms pass.
+  Woken by a request, it invalidates at once rather than first waiting on
+  `DwmFlush`.
+- `schedule_frame` keeps the deadline of a deferred frame; a wake
+  (`WindowInvalidator::wake_platform`) overrides it. Anything that must reach
+  the screen without waiting for a throttled frame therefore needs the wake.
 - Demand that arrives on the UI thread when the window has not painted for a
   refresh period is painted at once (the frame waker and `schedule_frame` call
   `InvalidateRect` themselves), as with a request on every vsync, where a
@@ -539,6 +545,9 @@ Opt-out: `Window::set_frame_demand_gating(false)` restores a request on every
 vsync for that window and keeps the thread ticking while such a window exists.
 Echo calls it for every native window from `ECHO_FRAME_DEMAND_GATING`
 (`src/components/ui/native_window_root.rs`); `0` restores per-vsync frames.
+
+The measurements below are from the series on the Zed monorepo (Echo 1.2.0 and
+earlier), before upstream's own vsync worker replaced part of this patch.
 
 Measured in the fork with debug builds of its examples on one machine (143 Hz
 display), per-thread context switches from `NtQuerySystemInformation`, ABBA:
@@ -579,21 +588,16 @@ popup, user card and emote picker windows were checked on the same binary
 with screen captures; none showed one-second steps, and animation patches had
 no rejections.
 
-A window hidden with `ShowWindow(SW_HIDE)` and shown again by another process
-(`SW_SHOW` from outside Echo) keeps its emote animations stopped, with gating
-on and off alike: GPUI reports the visibility change from `WM_SHOWWINDOW`,
-before the window is visible, and when the report runs before the show
-completes, Echo's canvases never hear that the window is visible again. Echo's
-own tray and activation paths show the window from its UI thread, where the
-report runs after the show; that path was not driven here.
+On the Zed monorepo, a window hidden with `ShowWindow(SW_HIDE)` and shown again
+by another process kept its emote animations stopped. Upstream's vsync worker
+now posts a message whenever a window becomes or stops being presentable, which
+should close that gap; it has not been driven since.
 
-Unit tests (`vsync::tests`, `animated_image_patch_tests::a_patch_wakes_the_frame_source`)
-cover the demand transitions, deferred frames and which requests override
-them, hidden and restored windows, an invalidation landing during a draw, the
-thread's wait, sleep and safety-frame schedule, the sleeping mark across a
-thread restart, and a request waking the parked thread. The `frame_demand`
-example (`--tick`, `--fps`, `--animate`, `--no-gating`, `--report`) exercises
-it on a real window.
+Unit tests (`vsync_worker::tests`, `window::tests`,
+`animated_image_patch_tests::a_patch_wakes_the_frame_source`) cover deferred
+frames and which requests override them, immediate-paint pacing, ungated
+windows, restores and requests racing with the thread parking, a failed
+invalidation, and a present-only frame requesting no further one.
 
 Not verified on hardware: a precision touchpad (Direct Manipulation status
 timing, tap cost, the transform reset), IME composition, OLE drag and drop,
@@ -659,15 +663,35 @@ only after a slot resolves and changes tile, so repeated animation patches
 cannot grow `painted_images` unboundedly or pin superseded frames. Also
 switches `WindowImageAtlasCache::{request_drop, reap_dropped_images,
 prune_dead_live_images}` to set-based lookups (`O(N + M)` instead of
-`O(N * M)`), and drops the redundant `invalidator.wake_platform()` after
-`platform_window.schedule_frame()` so deferred throttle deadlines remain
-intact.
+`O(N * M)`), and skips the prune when no image has died.
+
+It raises upstream's limit on image tiles that the last frame did not show
+from 64 to 256 MiB. Frames that a running animation is not showing count toward
+it, so in a dense chat the lower limit evicted frames about to be shown again
+and rebuilt them on the UI thread. Echo bounds decoded media itself and drops
+what it evicts.
+
+`patch_animated_image` calls both `schedule_frame` and `wake_platform`. The wake
+is not redundant: without it a patch waits for the deadline of a frame deferred
+by throttling, and the title-bar logo's 10 fps pulse holds every animated emote
+in the window to about 10 fps.
+
+### High-resolution short timers (`gpui-windows-high-resolution-timers.patch`)
+
+`BackgroundExecutor::timer` delays of up to 100 ms wait on a
+`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` timer through a thread-pool wait instead
+of a thread-pool timer. Thread-pool timers expire on the ~15.6 ms system tick
+even under `timeBeginPeriod(1)`, so Echo's 20 ms animation cadence arrived in
+alternating 15.6 and 31.2 ms gaps. Longer delays, and any delay for which Windows
+refuses the timer, keep the thread-pool timer. The unit test
+`dispatcher::tests::short_timers_do_not_wait_for_the_system_tick` measures median
+lateness: 7.9 ms with thread-pool timers, under its 4 ms limit with this patch.
 
 ### Upstream features Echo relies on
 
 Echo uses upstream's `WindowOptions::inactive_frame_interval` for unfocused
-windows: a 16 ms main-window interval for its ordinary 20 ms (50 fps) animation
-cadence, a ~33.3 ms interval with `ECHO_INACTIVE_THROTTLE=1`, and `None` with
+windows. `open_native_window` sets it for every Echo window, popouts included:
+a 16 ms interval for the ordinary 20 ms (50 fps) animation cadence, a ~33.3 ms interval with `ECHO_INACTIVE_THROTTLE=1`, and `None` with
 `ECHO_INACTIVE_THROTTLE=0`. Without a cap, unfocused windows render at display
 rate, so the bounded default is intentional. Echo also uses the window visibility
 observer (`observe_window_visibility`) and the `on_system_sleep` hook.

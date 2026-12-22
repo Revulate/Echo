@@ -1,0 +1,182 @@
+From f5ef7d3949d30b428000acecf6c1a5bb3285872d Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Tue, 22 Dec 2026 08:54:14 -0700
+Subject: [PATCH] perf(gpui_platform_windows): use high-resolution timers for
+ short delays
+
+---
+ .../gpui_platform_windows/src/dispatcher.rs   | 135 +++++++++++++++++-
+ 1 file changed, 129 insertions(+), 6 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/dispatcher.rs b/crates/gpui_platform_windows/src/dispatcher.rs
+index b88f13b1..bd5a79af 100644
+--- a/crates/gpui_platform_windows/src/dispatcher.rs
++++ b/crates/gpui_platform_windows/src/dispatcher.rs
+@@ -12,11 +12,13 @@ use std::{
+ use anyhow::Context;
+ use gpui_util::ResultExt;
+ use windows::Win32::{
+-    Foundation::{FILETIME, HWND, LPARAM, WPARAM},
++    Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, WPARAM},
+     Media::{timeBeginPeriod, timeEndPeriod},
+     System::Threading::{
+-        CloseThreadpoolTimer, CreateThreadpoolTimer, GetCurrentThread, PTP_CALLBACK_INSTANCE,
+-        PTP_TIMER, SetThreadPriority, SetThreadpoolTimer, THREAD_PRIORITY_TIME_CRITICAL,
++        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CloseThreadpoolTimer, CloseThreadpoolWait,
++        CreateThreadpoolTimer, CreateThreadpoolWait, CreateWaitableTimerExW, GetCurrentThread,
++        PTP_CALLBACK_INSTANCE, PTP_TIMER, PTP_WAIT, SetThreadPriority, SetThreadpoolTimer,
++        SetThreadpoolWait, SetWaitableTimer, THREAD_PRIORITY_TIME_CRITICAL, TIMER_ALL_ACCESS,
+         TP_CALLBACK_ENVIRON_V3, TP_CALLBACK_PRIORITY, TP_CALLBACK_PRIORITY_HIGH,
+         TP_CALLBACK_PRIORITY_LOW, TP_CALLBACK_PRIORITY_NORMAL, TrySubmitThreadpoolCallback,
+     },
+@@ -116,6 +118,67 @@ impl ForegroundQueue {
+     }
+ }
+ 
++/// Timers up to this long use a high-resolution waitable timer.
++///
++/// Thread-pool timers only expire on the ~15.6 ms system tick, whatever
++/// `timeBeginPeriod` asks for, which turns a steady 20 ms animation cadence into
++/// alternating 15.6 and 31.2 ms gaps. Longer timers do not need the precision
++/// and keep coalescing with the system tick.
++const HIGH_RESOLUTION_TIMER_LIMIT: Duration = Duration::from_millis(100);
++
++/// A pending high-resolution timer, owned by its thread-pool wait callback.
++struct HighResolutionTimer {
++    runnable: *mut c_void,
++    timer: HANDLE,
++}
++
++/// `duration` as the negative 100 ns tick count Windows reads as a relative delay.
++fn relative_due_time(duration: Duration) -> i64 {
++    -((duration.as_nanos() / 100).min(i64::MAX as u128) as i64)
++}
++
++/// Runs the raw runnable `context` on the thread pool after `duration`. Returns
++/// false, leaving `context` with the caller, when Windows cannot create the timer.
++fn start_high_resolution_timer(context: *mut c_void, duration: Duration) -> bool {
++    // SAFETY: The boxed state is owned by the wait callback, which runs once and
++    // frees it with the wait and the timer handle. Every failure path before the
++    // wait is armed frees whatever was created.
++    unsafe {
++        let Ok(timer) = CreateWaitableTimerExW(
++            None,
++            None,
++            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++            TIMER_ALL_ACCESS.0,
++        ) else {
++            return false;
++        };
++        let due_time = relative_due_time(duration);
++        if SetWaitableTimer(timer, &due_time, 0, None, None, false).is_err() {
++            CloseHandle(timer).log_err();
++            return false;
++        }
++        let state = Box::into_raw(Box::new(HighResolutionTimer {
++            runnable: context,
++            timer,
++        }));
++        match CreateThreadpoolWait(
++            Some(run_high_resolution_timer_callback),
++            Some(state as *mut c_void),
++            None,
++        ) {
++            Ok(wait) => {
++                SetThreadpoolWait(wait, Some(timer), None);
++                true
++            }
++            Err(_) => {
++                drop(Box::from_raw(state));
++                CloseHandle(timer).log_err();
++                false
++            }
++        }
++    }
++}
++
+ struct WindowsDispatcher {
+     wake_posted: AtomicBool,
+     main_sender: PriorityQueueSender<RunnableVariant>,
+@@ -159,12 +222,15 @@ impl WindowsDispatcher {
+     fn dispatch_on_threadpool_after(&self, runnable: RunnableVariant, duration: Duration) {
+         let context = runnable.into_raw().as_ptr() as *mut c_void;
+ 
++        if duration <= HIGH_RESOLUTION_TIMER_LIMIT && start_high_resolution_timer(context, duration)
++        {
++            return;
++        }
++
+         unsafe {
+             if let Ok(timer) = CreateThreadpoolTimer(Some(run_timer_callback), Some(context), None)
+             {
+-                // Negative FILETIME expresses a relative delay in 100ns ticks
+-                let ticks = (duration.as_nanos() / 100).min(i64::MAX as u128) as i64;
+-                let due = (-ticks) as u64;
++                let due = relative_due_time(duration) as u64;
+                 let due_time = FILETIME {
+                     dwLowDateTime: due as u32,
+                     dwHighDateTime: (due >> 32) as u32,
+@@ -275,3 +341,60 @@ unsafe extern "system" fn run_timer_callback(
+     WindowsDispatcher::execute_runnable(runnable);
+     unsafe { CloseThreadpoolTimer(timer) };
+ }
++
++unsafe extern "system" fn run_high_resolution_timer_callback(
++    _instance: PTP_CALLBACK_INSTANCE,
++    context: *mut c_void,
++    wait: PTP_WAIT,
++    _wait_result: u32,
++) {
++    // SAFETY: `start_high_resolution_timer` boxed this state for this callback
++    // alone, and the wait is not re-armed, so nothing else can still use it.
++    let state = unsafe { Box::from_raw(context as *mut HighResolutionTimer) };
++    unsafe {
++        CloseThreadpoolWait(wait);
++        CloseHandle(state.timer).log_err();
++    }
++    let runnable =
++        unsafe { RunnableVariant::from_raw(NonNull::new_unchecked(state.runnable as *mut ())) };
++    WindowsDispatcher::execute_runnable(runnable);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::mpsc;
++
++    /// Thread-pool timers expire on the 15.6 ms system tick, so timers aimed at
++    /// spread-out points between two ticks are about half a tick late on average.
++    #[test]
++    fn short_timers_do_not_wait_for_the_system_tick() {
++        const TIMERS: usize = 41;
++        let queue = ForegroundQueue::new(HWND::default(), 0);
++        let executor = queue.executor().background_executor();
++        let mut lateness = Vec::with_capacity(TIMERS);
++        for index in 0..TIMERS {
++            let duration = Duration::from_micros(5_000 + 370 * index as u64);
++            let (sender, receiver) = mpsc::channel();
++            let due = Instant::now() + duration;
++            let timer = executor.timer(duration);
++            executor
++                .spawn(async move {
++                    timer.await;
++                    sender.send(Instant::now()).ok();
++                })
++                .detach();
++            let fired = receiver
++                .recv_timeout(Duration::from_secs(5))
++                .expect("the timer must fire");
++            assert!(fired + Duration::from_millis(1) >= due, "fired early");
++            lateness.push(fired.saturating_duration_since(due));
++        }
++        lateness.sort();
++        let median = lateness[TIMERS / 2];
++        assert!(
++            median < Duration::from_millis(4),
++            "median lateness {median:?}"
++        );
++    }
++}
+-- 
+2.56.1.windows.1
+

@@ -1,17 +1,17 @@
-From b34ff6d2fda5ff3ffe29f82c1153b0562073db27 Mon Sep 17 00:00:00 2001
+From ba41c7737929f17d9f9a31e255c4ac2eaf233864 Mon Sep 17 00:00:00 2001
 From: Echo GPUI fork <gpui-fork@echo.invalid>
 Date: Sat, 19 Dec 2026 18:18:50 -0700
 Subject: [PATCH] perf(gpui): bound patched animated-image tracking and drop
  quadratic atlas scans
 
 ---
- crates/gpui/src/window.rs               | 17 +++++-----
- crates/gpui/src/window/frame_records.rs | 36 ++++++++++++++++++--
- crates/gpui/src/window/image_atlas.rs   | 45 +++++++++++++++++++------
- 3 files changed, 75 insertions(+), 23 deletions(-)
+ crates/gpui/src/window.rs               | 40 ++++++++++++++----
+ crates/gpui/src/window/frame_records.rs | 36 ++++++++++++++--
+ crates/gpui/src/window/image_atlas.rs   | 55 +++++++++++++++++++------
+ 3 files changed, 108 insertions(+), 23 deletions(-)
 
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index b26a03bb..24a071c5 100644
+index b26a03bb..5c063e82 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -6304,14 +6304,6 @@ impl Window {
@@ -29,7 +29,7 @@ index b26a03bb..24a071c5 100644
          let scene = &mut self.rendered_frame.scene;
          let damage = match resolved.kind {
              AnimatedSlotKind::Sprite => {
-@@ -6367,13 +6359,20 @@ impl Window {
+@@ -6367,12 +6359,23 @@ impl Window {
              }
          };
  
@@ -47,10 +47,40 @@ index b26a03bb..24a071c5 100644
          self.frame_stage_statistics.animated_image_patches += 1;
          self.needs_present.set(true);
          self.platform_window.schedule_frame();
--        self.invalidator.wake_platform();
++        // `schedule_frame` keeps a deferred frame's deadline. The patch must
++        // not wait for one: a slow scene animation or an unfocused window's
++        // frame interval would hold every animated image to its own rate.
+         self.invalidator.wake_platform();
          true
      }
+@@ -14586,6 +14589,27 @@ mod animated_image_patch_tests {
+         .unwrap();
+     }
  
++    /// A patch needs a present without a redraw, so it must ask the platform
++    /// for a frame itself: Windows and Wayland only deliver frames on demand.
++    /// It must also wake the frame source, because on Windows only a wake
++    /// overrides the deadline of a frame deferred by throttling.
++    #[crate::test]
++    fn a_patch_wakes_the_frame_source(cx: &mut TestAppContext) {
++        let (window, _, image) = open(false, false, cx);
++        let test_window = cx.test_window(window.into());
++        while test_window.simulate_scheduled_frame() {}
++        assert!(!test_window.frame_scheduled());
++        let wakes_before = test_window.frame_wake_count();
++        cx.update_window(window.into(), |_, window, _| {
++            assert!(!window.invalidator.is_dirty());
++            assert!(window.patch_animated_image(1, &image, 1));
++            assert!(window.needs_present.get());
++        })
++        .unwrap();
++        assert!(test_window.frame_scheduled());
++        assert!(test_window.frame_wake_count() > wakes_before);
++    }
++
+     #[crate::test]
+     fn scene_animations_make_patched_presents_full(cx: &mut TestAppContext) {
+         let (window, _, image) = open(true, false, cx);
 diff --git a/crates/gpui/src/window/frame_records.rs b/crates/gpui/src/window/frame_records.rs
 index 7c3147f1..cd115d27 100644
 --- a/crates/gpui/src/window/frame_records.rs
@@ -142,10 +172,10 @@ index 7c3147f1..cd115d27 100644
  
      pub(crate) fn collect_window_control_hitboxes(
 diff --git a/crates/gpui/src/window/image_atlas.rs b/crates/gpui/src/window/image_atlas.rs
-index 1bb5fa4f..7e0bdf34 100644
+index 1bb5fa4f..6eea7faf 100644
 --- a/crates/gpui/src/window/image_atlas.rs
 +++ b/crates/gpui/src/window/image_atlas.rs
-@@ -4,7 +4,7 @@ use crate::{
+@@ -4,10 +4,14 @@ use crate::{
      RenderImage, RenderImageParams, Size, Window,
  };
  use anyhow::Result;
@@ -153,8 +183,16 @@ index 1bb5fa4f..7e0bdf34 100644
 +use gpui_util::{ResultExt, collections::{FxHashMap, FxHashSet}};
  use std::{borrow::Cow, collections::hash_map::Entry, sync::Arc};
  
- pub(super) const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 64 * 1024 * 1024;
-@@ -136,13 +136,27 @@ impl WindowImageAtlasCache {
+-pub(super) const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 64 * 1024 * 1024;
++/// Local Echo change (`echo-paint-fork`): upstream keeps 64 MiB. Echo bounds its
++/// decoded media itself (up to about 170 MiB) and drops what it evicts, while
++/// the frames a running animation is not showing count as inactive here, so a
++/// smaller limit evicts frames that are about to be shown again.
++pub(super) const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 256 * 1024 * 1024;
+ 
+ /// Identifies an image tile in [`WindowImageAtlasCache`].
+ #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+@@ -136,13 +140,27 @@ impl WindowImageAtlasCache {
          rendered_painted: &[ImageTileKey],
          records: &FrameRecords,
      ) {
@@ -184,7 +222,7 @@ index 1bb5fa4f..7e0bdf34 100644
                  if let Some(tile) = self.resident_tiles.get_mut(&key) {
                      tile.drop_requested = true;
                  }
-@@ -268,15 +282,18 @@ impl WindowImageAtlasCache {
+@@ -268,15 +286,18 @@ impl WindowImageAtlasCache {
          {
              return;
          }
@@ -207,7 +245,7 @@ index 1bb5fa4f..7e0bdf34 100644
                  return true;
              }
              sprite_atlas.remove(&AtlasKey::from(tile.params));
-@@ -286,10 +303,16 @@ impl WindowImageAtlasCache {
+@@ -286,10 +307,20 @@ impl WindowImageAtlasCache {
      }
  
      fn prune_dead_live_images(&mut self) {
@@ -215,7 +253,11 @@ index 1bb5fa4f..7e0bdf34 100644
 -        self.live_images.retain(|image_id, weak| {
 -            weak.strong_count() > 0 || resident_tiles.keys().any(|key| key.image_id() == *image_id)
 -        });
-+        if self.live_images.is_empty() {
++        if self
++            .live_images
++            .values()
++            .all(|weak| weak.strong_count() > 0)
++        {
 +            return;
 +        }
 +        let resident_ids: FxHashSet<ImageId> = self

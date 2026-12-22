@@ -1,4 +1,4 @@
-From bf8f4ce22b05b5b8bd6d7e532606978cfd72e4cf Mon Sep 17 00:00:00 2001
+From 5a00be1cead51184bcca535f16a5d3f626d7b2b4 Mon Sep 17 00:00:00 2001
 From: Echo GPUI fork <gpui-fork@echo.invalid>
 Date: Sat, 19 Dec 2026 16:41:54 -0700
 Subject: [PATCH] perf(gpui_platform_windows): add deferred deadlines, gating
@@ -11,10 +11,10 @@ Subject: [PATCH] perf(gpui_platform_windows): add deferred deadlines, gating
  crates/gpui_platform_windows/src/platform.rs  |   9 +-
  crates/gpui_platform_windows/src/vsync.rs     |   1 +
  .../gpui_platform_windows/src/vsync_worker.rs | 314 +++++++++++++++++-
- crates/gpui_platform_windows/src/window.rs    |  73 +++-
- .../src/window/events.rs                      |   4 +
+ crates/gpui_platform_windows/src/window.rs    | 102 ++++--
+ .../src/window/events.rs                      |  17 +-
  .../src/window/registry.rs                    |  69 +++-
- 9 files changed, 488 insertions(+), 48 deletions(-)
+ 9 files changed, 511 insertions(+), 67 deletions(-)
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
 index a938a2b8..f4eb992d 100644
@@ -570,7 +570,7 @@ index d5529985..07947b4f 100644
 +    }
  }
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index c48f285b..0f44b7a1 100644
+index c48f285b..156537dd 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -10,10 +10,7 @@ use std::{
@@ -667,7 +667,31 @@ index c48f285b..0f44b7a1 100644
              "force_render_pending": state.force_render_pending.get(),
          });
          let hwnd = self.hwnd;
-@@ -1504,7 +1536,20 @@ impl PlatformWindow for WindowsWindow {
+@@ -1491,20 +1523,38 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn draw(&self, scene: &Scene) -> gpui::DrawOutcome {
+-        self.state
++        let drawn = self
++            .state
+             .renderer
+             .borrow_mut()
+             .draw(scene, self.state.background_appearance.get())
+-            .log_err();
+-        // As with the display link on macOS, the window goes idle only after a
+-        // frame that neither presents nor asks for another. This keeps the
+-        // presentation GPUI sustains after high-rate input going.
+-        self.request_vsync_frame();
++            .log_err()
++            .is_some();
++        // Local Echo change (`echo-paint-fork`): only a failed draw asks for
++        // another frame. Upstream asks after every draw to sustain presentation
++        // after high-rate input, which the fork does on Apple platforms only;
++        // here it would pair every present with an empty paint.
++        if !drawn {
++            self.request_vsync_frame();
++        }
+         gpui::DrawOutcome::Presented
      }
  
      fn schedule_frame(&self) {
@@ -689,8 +713,41 @@ index c48f285b..0f44b7a1 100644
      }
  
      fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+@@ -2702,7 +2752,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn a_presentation_without_a_redraw_requests_one_more_frame() -> anyhow::Result<()> {
++    fn a_presentation_without_a_redraw_requests_no_further_frame() -> anyhow::Result<()> {
+         use gpui::{RequestFrameOptions, WindowBounds};
+         use std::rc::Rc;
+ 
+@@ -2717,19 +2767,17 @@ mod tests {
+                 let window = platform.window_for_test(hwnd).unwrap();
+                 let callback = &window.state.callbacks.request_frame;
+                 let mut request_frame = callback.take().unwrap();
+-                // Exercise the same present-only path as sustained high-rate input
+-                // without racing the input tracker's clock.
++                // A present-only frame, as an animated-image patch causes. Local
++                // Echo change: upstream follows it with one more frame.
+                 request_frame(RequestFrameOptions {
+                     require_presentation: true,
+                     ..Default::default()
+                 });
+                 callback.set(Some(request_frame));
+                 anyhow::ensure!(
+-                    request_frames(&vsync, &worker) && is_invalidated(hwnd),
+-                    "presentation did not request a follow-up frame"
++                    !request_frames(&vsync, &worker) && !is_invalidated(hwnd),
++                    "presentation requested an empty follow-up frame"
+                 );
+-                paint(hwnd)?;
+-                anyhow::ensure!(!request_frames(&vsync, &worker) && !is_invalidated(hwnd));
+                 Ok(())
+             },
+         )?
 diff --git a/crates/gpui_platform_windows/src/window/events.rs b/crates/gpui_platform_windows/src/window/events.rs
-index ea0c6fa2..bc0ab94b 100644
+index ea0c6fa2..70391d19 100644
 --- a/crates/gpui_platform_windows/src/window/events.rs
 +++ b/crates/gpui_platform_windows/src/window/events.rs
 @@ -926,6 +926,9 @@ impl WindowsWindowInner {
@@ -711,6 +768,33 @@ index ea0c6fa2..bc0ab94b 100644
          // SAFETY: `handle` is this live window, which is handling a message.
          unsafe { ValidateRect(Some(handle), None).ok().log_err() };
  
+@@ -1693,12 +1697,6 @@ impl WindowsWindowInner {
+                 self.state.callbacks.input.set(Some(func));
+             }
+         }
+-        // Direct Manipulation advances a touchpad gesture only when `update`
+-        // runs, so keep requesting frames while a gesture or its inertia runs.
+-        if self.state.direct_manipulation.needs_updates() {
+-            self.request_vsync_frame();
+-        }
+-
+         let force_render = force_render || self.state.force_render_pending.take();
+         if force_render {
+             // Re-enable drawing after a device loss recovery. The forced render
+@@ -1717,6 +1715,13 @@ impl WindowsWindowInner {
+         });
+ 
+         self.state.callbacks.request_frame.set(Some(request_frame));
++
++        // Direct Manipulation advances a touchpad gesture only when `update`
++        // runs, so keep requesting frames while a gesture or its inertia runs.
++        // After the frame, so this overrides a deadline the frame was deferred to.
++        if self.state.direct_manipulation.needs_updates() {
++            self.request_vsync_frame();
++        }
+         self.update_ime_enabled(handle);
+ 
+         Some(0)
 diff --git a/crates/gpui_platform_windows/src/window/registry.rs b/crates/gpui_platform_windows/src/window/registry.rs
 index 5a1c1253..272998b7 100644
 --- a/crates/gpui_platform_windows/src/window/registry.rs
