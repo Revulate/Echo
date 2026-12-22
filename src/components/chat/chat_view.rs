@@ -13,8 +13,6 @@ use std::sync::Arc;
 
 use crate::log::RENDER_TRACE_VERBOSE;
 
-const INACTIVE_HISTORY_DEFER_MIN_OLD_MESSAGES: usize = 32;
-
 #[inline]
 fn canvas_message_width(pane_width: f32) -> f32 {
     (pane_width - SCROLL_MAP_GUTTER_WIDTH).max(1.0)
@@ -30,11 +28,10 @@ pub enum ChatViewDirtyReason {
     ManualScroll,
     SearchJump,
     ScrollMapJump,
-    InactiveHistoryDeferred,
 }
 
 impl ChatViewDirtyReason {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 8] = [
         Self::Initial,
         Self::ChatStateEvent,
         Self::DecorationEvent,
@@ -43,7 +40,6 @@ impl ChatViewDirtyReason {
         Self::ManualScroll,
         Self::SearchJump,
         Self::ScrollMapJump,
-        Self::InactiveHistoryDeferred,
     ];
 
     fn bit(self) -> u16 {
@@ -60,7 +56,6 @@ impl ChatViewDirtyReason {
             Self::ManualScroll => "manual_scroll",
             Self::SearchJump => "search_jump",
             Self::ScrollMapJump => "scroll_map_jump",
-            Self::InactiveHistoryDeferred => "inactive_history_deferred",
         }
     }
 }
@@ -142,8 +137,6 @@ pub struct ChatView {
     is_active_split: bool,
     /// Diagnostics for why this split requested a cached ChatView refresh.
     dirty_reasons: ChatViewDirtyReasons,
-    /// Latest history-prepend snapshot deferred while this split is inactive.
-    deferred_inactive_messages: Option<Arc<Vec<Arc<ChatMessage>>>>,
     /// Holds the newest live rows back and releases them at a steady pace.
     reveal_pacer: RevealPacer,
     /// Last paced prefix, reused while neither the source list nor the
@@ -268,7 +261,6 @@ impl ChatView {
                 reasons.insert(ChatViewDirtyReason::Initial);
                 reasons
             },
-            deferred_inactive_messages: None,
             reveal_pacer: RevealPacer::new(),
             reveal_prefix: None,
             reveal_wake_at: None,
@@ -319,17 +311,10 @@ impl ChatView {
                     cx.notify();
                 }
             });
-            let deferred_changed = if becoming_active {
-                self.apply_deferred_inactive_messages(cx)
-            } else {
-                false
-            };
-
             if width_changed
                 || height_changed
                 || highlights_changed
                 || timestamp_changed
-                || deferred_changed
                 || active_changed
             {
                 self.mark_dirty_for(ChatViewDirtyReason::RenderParams);
@@ -378,16 +363,12 @@ impl ChatView {
         self.sync_messages(messages, cx)
     }
 
-    /// Sync the canvas to `messages`, unless it is a history prepend an
-    /// inactive split defers.
+    /// Sync the canvas to `messages`.
     fn sync_messages(
         &mut self,
         messages: Arc<Vec<Arc<ChatMessage>>>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.defer_inactive_history_prepend_if_needed(&messages, cx) {
-            return false;
-        }
         self.sync_canvas_list_state(
             messages,
             canvas_message_width(self.message_width),
@@ -433,7 +414,6 @@ impl ChatView {
     /// already-requested layouts instead of waiting for the first activation frame.
     pub fn prewarm_for_activation(&mut self, cx: &mut Context<Self>) -> usize {
         let messages = self.get_messages(cx);
-        let messages = self.messages_for_render(messages, cx);
         self.sync_canvas_list_state(
             messages,
             canvas_message_width(self.message_width),
@@ -469,86 +449,6 @@ impl ChatView {
             );
         }
         self.chat_state.read(cx).messages.clone()
-    }
-
-    fn inactive_history_prepend_info(
-        &self,
-        messages: &Arc<Vec<Arc<ChatMessage>>>,
-        cx: &mut Context<Self>,
-    ) -> Option<(usize, usize)> {
-        if self.is_active_split {
-            return None;
-        }
-
-        let canvas = self.canvas_list.read(cx);
-        let old_messages = canvas.source_messages().as_ref();
-        let new_messages = messages.as_ref();
-        let old_count = old_messages.len();
-        let new_count = new_messages.len();
-        if old_count < INACTIVE_HISTORY_DEFER_MIN_OLD_MESSAGES || new_count <= old_count {
-            return None;
-        }
-
-        let added_count = new_count - old_count;
-        let old_order_matches_suffix = old_messages
-            .iter()
-            .zip(new_messages.iter().skip(added_count))
-            .all(|(old_msg, new_msg)| old_msg.id.as_ref() == new_msg.id.as_ref());
-        old_order_matches_suffix.then_some((added_count, old_count))
-    }
-
-    fn defer_inactive_history_prepend_if_needed(
-        &mut self,
-        messages: &Arc<Vec<Arc<ChatMessage>>>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some((prepended_count, old_count)) = self.inactive_history_prepend_info(messages, cx)
-        else {
-            return false;
-        };
-
-        self.deferred_inactive_messages = Some(messages.clone());
-        self.mark_dirty_for(ChatViewDirtyReason::InactiveHistoryDeferred);
-        crate::log_perf_render!(
-            debug,
-            channel = %self.channel,
-            prepended = prepended_count,
-            old_count,
-            "chat_view.deferred_inactive_history_prepend"
-        );
-        true
-    }
-
-    fn messages_for_render(
-        &mut self,
-        messages: Arc<Vec<Arc<ChatMessage>>>,
-        cx: &mut Context<Self>,
-    ) -> Arc<Vec<Arc<ChatMessage>>> {
-        if self.defer_inactive_history_prepend_if_needed(&messages, cx) {
-            return self.canvas_list.read(cx).source_messages().clone();
-        }
-        self.deferred_inactive_messages = None;
-        messages
-    }
-
-    fn apply_deferred_inactive_messages(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(messages) = self.deferred_inactive_messages.take() else {
-            return false;
-        };
-
-        let changed = self.sync_canvas_list_state(
-            messages,
-            canvas_message_width(self.message_width),
-            self.viewport_height,
-            self.highlights_enabled,
-            self.show_timestamp,
-            self.is_active_split,
-            cx,
-        );
-        if changed {
-            self.mark_dirty_for(ChatViewDirtyReason::InactiveHistoryDeferred);
-        }
-        changed
     }
 
     /// The part of `messages` this split shows now.
@@ -635,9 +535,6 @@ impl ChatView {
             let _ = this.update(cx, |this, cx| {
                 this.reveal_wake_at = None;
                 let messages = this.get_messages(cx);
-                if this.defer_inactive_history_prepend_if_needed(&messages, cx) {
-                    return;
-                }
                 let changed = this.sync_canvas_list_state(
                     messages,
                     canvas_message_width(this.message_width),
@@ -713,7 +610,6 @@ impl ChatView {
                 || timestamp_changed
         });
         if changed {
-            self.deferred_inactive_messages = None;
             self.mark_dirty_for(ChatViewDirtyReason::CanvasStateSync);
         }
         changed
@@ -733,7 +629,6 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let messages = self.get_messages(cx);
-        let messages = self.messages_for_render(messages, cx);
         let canvas_width = canvas_message_width(message_width);
         let message_list = self.render_messages(
             &messages,
