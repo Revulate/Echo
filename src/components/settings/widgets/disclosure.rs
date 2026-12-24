@@ -415,6 +415,7 @@ pub fn settings_editor_row<T: 'static, C: IntoElement>(
     .min_h(px(SettingsMetrics::CONTROL_MIN_HEIGHT))
     .border_1()
     .border_color(colors::border())
+    .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
     .child(if expanded { "Close" } else { action_label });
     div()
         .id(id.clone())
