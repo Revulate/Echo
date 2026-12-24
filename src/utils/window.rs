@@ -432,6 +432,118 @@ pub fn flash_main_window_taskbar() {
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn flash_main_window_taskbar() {}
 
+/// A window's rectangle: left, top, right and bottom.
+#[cfg(any(target_os = "windows", test))]
+type Edges = [i32; 4];
+
+/// The frame to ask GPUI for so that a window comes back at `outer`, the
+/// rectangle Windows keeps for it.
+///
+/// GPUI places a window by its visible frame and puts the resize border
+/// outside of it, on every side but the top: `side` pixels from the client
+/// area, of which `line` are drawn. It reads the frame of a window that cannot
+/// be resized, such as the stream overlay, back with that border counted in,
+/// so such a window would grow by it each time it is reopened.
+#[cfg(any(target_os = "windows", test))]
+fn frame_to_reopen(outer: Edges, side: i32, line: i32) -> Option<Edges> {
+    let border = (side - line).max(0);
+    let [left, top, right, bottom] = outer;
+    let frame = [left + border, top, right - border, bottom - border];
+    (frame[0] < frame[2] && frame[1] < frame[3]).then_some(frame)
+}
+
+/// Where to reopen `window`, in logical pixels: its place while neither
+/// maximized nor snapped to a part of the screen. `None` when GPUI's own
+/// bounds are the ones to use.
+#[cfg(target_os = "windows")]
+fn window_reopen_bounds(window: &gpui::Window) -> Option<(f32, f32, f32, f32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, DwmGetWindowAttribute,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetClientRect, GetWindowLongW, GetWindowPlacement, GetWindowRect, IsIconic,
+        WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
+    };
+
+    if window.is_maximized() || window.is_fullscreen() {
+        return None;
+    }
+    let hwnd = window_hwnd(window)?;
+    let scale = window.scale_factor().max(0.5);
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    let mut current = RECT::default();
+    let mut client = RECT::default();
+    let mut line = 0u32;
+    let mut monitor = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `hwnd` is a live window handle and every out-pointer is valid
+    // for the size passed or set with it.
+    let is_tool_window = unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        GetWindowPlacement(hwnd, &mut placement).ok()?;
+        GetWindowRect(hwnd, &mut current).ok()?;
+        GetClientRect(hwnd, &mut client).ok()?;
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+            (&raw mut line).cast(),
+            std::mem::size_of_val(&line) as u32,
+        )
+        .ok()?;
+        GetMonitorInfoW(
+            MonitorFromRect(&placement.rcNormalPosition, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        )
+        .ok()
+        .ok()?;
+        GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0
+    };
+    // The normal position of any but a tool window counts from the corner of
+    // the work area, which a taskbar at the top or the left moves.
+    let (x, y) = if is_tool_window {
+        (0, 0)
+    } else {
+        (
+            monitor.rcWork.left - monitor.rcMonitor.left,
+            monitor.rcWork.top - monitor.rcMonitor.top,
+        )
+    };
+    let normal = placement.rcNormalPosition;
+    let side = (current.right - current.left - client.right) / 2;
+    let [left, top, right, bottom] = frame_to_reopen(
+        [
+            normal.left + x,
+            normal.top + y,
+            normal.right + x,
+            normal.bottom + y,
+        ],
+        side,
+        line as i32,
+    )?;
+    Some((
+        left as f32 / scale,
+        top as f32 / scale,
+        (right - left) as f32 / scale,
+        (bottom - top) as f32 / scale,
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn window_reopen_bounds(_window: &gpui::Window) -> Option<(f32, f32, f32, f32)> {
+    None
+}
+
 /// Persist window position and size to settings when they change.
 ///
 /// Compares the current window bounds against the last persisted values and calls
@@ -449,54 +561,6 @@ pub fn flash_main_window_taskbar() {}
 ///     |w, h| settings::set_my_window_size(w, h),
 /// );
 /// ```
-#[cfg(target_os = "windows")]
-fn normal_window_bounds_if_snapped(window: &gpui::Window) -> Option<(f32, f32, f32, f32)> {
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowPlacement, GetWindowRect, WINDOWPLACEMENT,
-    };
-
-    let hwnd = window_hwnd(window)?;
-    let scale = window.scale_factor().max(0.5);
-    let mut placement = WINDOWPLACEMENT {
-        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-        ..Default::default()
-    };
-    let mut current_rect = RECT::default();
-    // SAFETY: `hwnd` is a live window handle and both structs are valid out-pointers.
-    unsafe {
-        GetWindowPlacement(hwnd, &mut placement).ok()?;
-        GetWindowRect(hwnd, &mut current_rect).ok()?;
-    }
-    let normal = placement.rcNormalPosition;
-    let normal_w = normal.right - normal.left;
-    let normal_h = normal.bottom - normal.top;
-    if normal_w <= 0 || normal_h <= 0 {
-        return None;
-    }
-    // When a window is Aero-snapped on Windows, GetWindowRect reports the
-    // snapped half/quarter screen rect while rcNormalPosition holds the true
-    // restored normal window bounds. Persist rcNormalPosition when they differ.
-    let is_snapped_or_different = (current_rect.left - normal.left).abs() > 2
-        || (current_rect.top - normal.top).abs() > 2
-        || (current_rect.right - normal.right).abs() > 2
-        || (current_rect.bottom - normal.bottom).abs() > 2;
-    if !is_snapped_or_different {
-        return None;
-    }
-    Some((
-        normal.left as f32 / scale,
-        normal.top as f32 / scale,
-        normal_w as f32 / scale,
-        normal_h as f32 / scale,
-    ))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn normal_window_bounds_if_snapped(_window: &gpui::Window) -> Option<(f32, f32, f32, f32)> {
-    None
-}
-
 pub fn persist_window_bounds(
     window: &gpui::Window,
     last_position: &mut Option<(f32, f32)>,
@@ -505,8 +569,8 @@ pub fn persist_window_bounds(
     on_size_changed: impl FnOnce(f32, f32),
 ) {
     let (window_x, window_y, window_width, window_height) =
-        if let Some(normal) = normal_window_bounds_if_snapped(window) {
-            normal
+        if let Some(bounds) = window_reopen_bounds(window) {
+            bounds
         } else {
             let bounds = window.window_bounds().get_bounds();
             (
@@ -530,5 +594,20 @@ pub fn persist_window_bounds(
     if size_changed {
         on_size_changed(window_width, window_height);
         *last_size = (window_width, window_height);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_to_reopen;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_window_reopens_at_the_frame_inside_its_resize_border() {
+        assert_eq!(
+            frame_to_reopen([60, 48, 1350, 748], 8, 1),
+            Some([67, 48, 1343, 741])
+        );
+        assert_eq!(frame_to_reopen([0, 0, 10, 10], 8, 1), None);
     }
 }
