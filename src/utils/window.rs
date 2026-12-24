@@ -500,7 +500,7 @@ fn window_reopen_bounds(window: &gpui::Window) -> Option<(f32, f32, f32, f32)> {
     };
     let mut current = RECT::default();
     let mut client = RECT::default();
-    let mut line = 0u32;
+    let mut frame_line = 0u32;
     let mut monitor = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -514,13 +514,18 @@ fn window_reopen_bounds(window: &gpui::Window) -> Option<(f32, f32, f32, f32)> {
         GetWindowPlacement(hwnd, &mut placement).ok()?;
         GetWindowRect(hwnd, &mut current).ok()?;
         GetClientRect(hwnd, &mut client).ok()?;
-        DwmGetWindowAttribute(
+        // Windows 10 does not know this attribute. GPUI takes the line for one
+        // pixel there too.
+        if DwmGetWindowAttribute(
             hwnd,
             DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
-            (&raw mut line).cast(),
-            std::mem::size_of_val(&line) as u32,
+            (&raw mut frame_line).cast(),
+            std::mem::size_of_val(&frame_line) as u32,
         )
-        .ok()?;
+        .is_err()
+        {
+            frame_line = 1;
+        }
         GetMonitorInfoW(
             MonitorFromRect(&placement.rcNormalPosition, MONITOR_DEFAULTTONEAREST),
             &mut monitor,
@@ -549,7 +554,7 @@ fn window_reopen_bounds(window: &gpui::Window) -> Option<(f32, f32, f32, f32)> {
             normal.bottom + y,
         ],
         side,
-        line as i32,
+        frame_line as i32,
     )?;
     Some((
         left as f32 / scale,
