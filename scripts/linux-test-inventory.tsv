@@ -212,6 +212,7 @@ core_test	crates/echo-core/src/filter_expression.rs	supports_regex_literals_and_
 core_test	crates/echo-core/src/filtered_rows.rs	a_day_divider_needs_shown_rows_on_both_sides
 core_test	crates/echo-core/src/filtered_rows.rs	a_hidden_arrival_keeps_the_shown_list
 core_test	crates/echo-core/src/filtered_rows.rs	a_long_rotation_in_one_step_keeps_the_shown_rows
+core_test	crates/echo-core/src/filtered_rows.rs	a_removal_names_the_messages_replies_quote
 core_test	crates/echo-core/src/filtered_rows.rs	changed_filters_test_every_row_again
 core_test	crates/echo-core/src/filtered_rows.rs	clearing_the_chat_clears_the_kept_rows
 core_test	crates/echo-core/src/filtered_rows.rs	moderation_and_blocks_reach_kept_rows
@@ -380,6 +381,7 @@ core_test	crates/echo-core/src/version_registry.rs	test_channel_emote_version
 core_test	crates/echo-core/src/version_registry.rs	test_channel_version_case_insensitive
 core_test	crates/echo-core/src/version_registry.rs	test_global_emote_does_not_bump_resolution
 core_test	crates/echo-core/src/workspace.rs	a_pane_keeps_its_filters_when_the_layout_around_it_changes
+core_test	crates/echo-core/src/workspace.rs	a_reopened_pane_gets_back_everything_set_on_the_closed_one
 core_test	crates/echo-core/src/workspace.rs	container_edge_insert_on_a_nested_column_joins_the_parent_row_before_it
 core_test	crates/echo-core/src/workspace.rs	container_edge_insert_on_a_nested_row_joins_the_parent_column
 core_test	crates/echo-core/src/workspace.rs	container_edge_insert_on_a_root_leaf_wraps_it_half_and_half
@@ -490,6 +492,7 @@ text_core_test	crates/echo-text-core/src/timestamp.rs	legacy_patterns_map_to_val
 text_core_test	crates/echo-text-core/src/timestamp.rs	literal_validation_rejects_empty_long_control_and_bidi_text
 text_core_test	crates/echo-text-core/src/timestamp.rs	resolution_buckets_match_rendered_precision
 text_core_test	crates/echo-text-core/src/timestamp.rs	serde_shapes_preserve_legacy_names_and_tagged_minute_token
+root_test	src/app.rs	a_channel_target_can_be_limited_to_splits_whose_filters_accept
 root_test	src/app/split_menu.rs	dividers_separate_present_sections_only
 root_test	src/app/split_menu.rs	filters_toggle_in_list_order_and_drop_deleted_ones
 root_test	src/app/split_menu.rs	the_filter_page_offers_what_applies
@@ -734,7 +737,9 @@ root_test	src/backend/irc/connection/message_rules.rs	badge_rules_match_source_b
 root_test	src/backend/irc/connection/message_rules.rs	founders_count_as_subscribers_with_their_months
 root_test	src/backend/irc/connection/message_rules.rs	the_notice_text_row_keeps_the_badges_it_does_not_show
 root_test	src/backend/irc/connection/moderation.rs	each_notice_switch_hides_its_own_rows
+root_test	src/backend/irc/connection/moderation.rs	views_hear_of_removed_messages_the_channel_does_not_hold
 root_test	src/backend/irc/connection/moderation_rows.rs	a_chat_mode_change_is_one_row_for_every_source
+root_test	src/backend/irc/connection/moderation_rows.rs	a_row_is_for_moderators_only_once_eventsub_told_of_the_action
 root_test	src/backend/irc/connection/moderation_rows.rs	a_third_timeout_joins_the_row_of_its_own_channel
 root_test	src/backend/irc/connection/moderation_rows.rs	hidden_names_and_shared_chat_sources
 root_test	src/backend/irc/connection/moderation_rows.rs	irc_and_eventsub_share_one_named_row_in_either_order
@@ -873,8 +878,11 @@ root_test	src/components/chat/canvas_renderer/layout_mode.rs	a_canvas_text_size_
 root_test	src/components/chat/canvas_renderer/painter/deleted_display.rs	a_canvas_that_hides_removed_text_also_leaves_out_the_quoting_notice
 root_test	src/components/chat/canvas_renderer/painter/deleted_display.rs	a_deletion_notice_alone_strips_the_replies_to_its_message
 root_test	src/components/chat/canvas_renderer/painter/deleted_display.rs	a_notice_is_left_out_before_its_message_is_marked
+root_test	src/components/chat/canvas_renderer/painter/deleted_display.rs	a_removal_no_row_reports_strips_the_replies_to_its_message
+root_test	src/components/chat/canvas_renderer/painter/deleted_display.rs	a_removed_parent_a_filter_hides_still_strips_its_reply
 root_test	src/components/chat/canvas_renderer/painter/deleted_display.rs	a_reply_loses_its_parent_text_once_the_parent_is_removed
 root_test	src/components/chat/canvas_renderer/painter/deleted_display.rs	expanded_and_removed_rows_share_one_projection
+root_test	src/components/chat/canvas_renderer/painter/deleted_display.rs	what_only_moderators_learn_stays_off_the_stream
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	hue_rotation_by_a_third_turns_red_to_green_to_blue
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	phases_change_exactly_when_announced
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	the_modifier_cache_stays_within_its_byte_budget
@@ -1134,6 +1142,7 @@ root_test	src/components/settings/widgets/slider.rs	pressing_the_track_seeks_to_
 root_test	src/components/splits/placeholder_pane.rs	chooser_submits_only_a_nonempty_valid_channel
 root_test	src/components/streamer_overlay/window.rs	a_press_resizes_at_every_edge_and_moves_inside
 root_test	src/components/streamer_overlay/window.rs	an_overlay_never_targets_a_layout_placeholder
+root_test	src/components/streamer_overlay/window.rs	an_overlay_shows_what_its_split_lets_through
 root_test	src/components/streamer_overlay/window.rs	only_an_overlay_opened_from_a_watching_split_follows_it
 root_test	src/components/tabs/tab_bar_renderer.rs	a_tab_wider_than_the_lane_takes_the_lane_width
 root_test	src/components/tabs/tab_bar_renderer.rs	active_tab_stays_visible_in_source_order_without_overfilling
@@ -1165,7 +1174,7 @@ root_test	src/log.rs	redact_url_hides_unparseable_input
 root_test	src/log.rs	redact_url_keeps_plain_urls
 root_test	src/log.rs	redact_url_strips_userinfo_query_and_fragment
 root_test	src/log.rs	secret_never_prints_its_value
-root_test	src/managers/animation_focus.rs	playback_is_held_only_while_no_echo_window_is_active
+root_test	src/managers/animation_focus.rs	playback_is_held_only_while_nobody_watches_echo
 root_test	src/managers/dynamic_tick_scheduler.rs	test_reset
 root_test	src/managers/dynamic_tick_scheduler.rs	test_stats
 root_test	src/managers/frame_rate_controller.rs	an_observer_drain_counts_as_activity_without_waking_the_loop
@@ -1333,7 +1342,7 @@ chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_force_
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_growth_respects_hysteresis_threshold
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_shrink_respects_hysteresis_threshold
 summary	contract_tools	38
-summary	root_tests	753
+summary	root_tests	760
 summary	cache_preload_tool_tests	1
 summary	autocomplete_core_tests	30
 summary	cache_policy_tests	20
@@ -1342,7 +1351,7 @@ summary	cosmetics_core_tests	6
 summary	emote_core_tests	15
 summary	link_core_tests	38
 summary	media_cache_tests	59
-summary	core_tests	306
+summary	core_tests	308
 summary	render_core_tests	47
 summary	text_core_tests	29
 summary	root_doctests_runnable	3
