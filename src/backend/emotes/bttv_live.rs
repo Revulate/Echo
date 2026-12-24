@@ -4,7 +4,6 @@
 //! the fallback for what the socket misses.
 
 use super::*;
-use crate::backend::models::SystemMessageType;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use std::collections::VecDeque;
 use tokio::sync::Notify;
@@ -350,11 +349,7 @@ async fn handle_live_event(event: LiveEvent) {
             trigger_open_channel_preload(&channel);
         }
         for change in applied {
-            crate::backend::irc::add_system_message(
-                &channel,
-                &change.notification(),
-                SystemMessageType::Info,
-            );
+            crate::backend::irc::add_public_system_message(&channel, &change.notification());
         }
     }
 }
