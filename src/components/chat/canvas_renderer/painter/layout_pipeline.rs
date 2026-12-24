@@ -46,18 +46,20 @@ impl CanvasMessageList {
         }
 
         let scale_bits = self.layout_scale_factor.to_bits();
-        let mod_buttons_changed =
-            self.mod_buttons_active != self.layout_store.runtime.last_layout_mod_buttons;
-        if scale_bits != self.layout_store.runtime.last_layout_scale_bits || mod_buttons_changed {
+        let mode = self.layout_mode();
+        let last_mode = self.layout_store.runtime.last_layout_mode;
+        if scale_bits != self.layout_store.runtime.last_layout_scale_bits || mode != last_mode {
             self.layout_store.runtime.last_layout_scale_bits = scale_bits;
-            self.layout_store.runtime.last_layout_mod_buttons = self.mod_buttons_active;
+            self.layout_store.runtime.last_layout_mode = mode;
             if rebuild_scroll_anchor.is_none() {
                 rebuild_scroll_anchor = self.capture_viewport_scroll_anchor();
             }
             force_layout_refresh = true;
             self.interaction_state.hitbox_manager.invalidate_cache();
-            self.note_relayout_cause(if mod_buttons_changed {
+            self.note_relayout_cause(if mode.mod_buttons != last_mode.mod_buttons {
                 "mod_mode"
+            } else if mode != last_mode {
+                "text_scale"
             } else {
                 "scale_factor"
             });

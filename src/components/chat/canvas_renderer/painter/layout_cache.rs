@@ -26,8 +26,17 @@ impl CanvasMessageList {
         }
     }
 
-    /// Build and look up layouts for this canvas's window scale and moderation
-    /// mode until the returned guards drop.
+    /// What this canvas shapes its rows for.
+    #[inline]
+    pub(super) fn layout_mode(&self) -> layout::LayoutMode {
+        layout::LayoutMode {
+            mod_buttons: self.mod_buttons_active,
+            text_scale_percent: self.text_scale_percent,
+        }
+    }
+
+    /// Build and look up layouts for this canvas's window scale and mode until
+    /// the returned guards drop.
     #[inline]
     pub(in crate::components::chat::canvas_renderer) fn enter_layout_context(
         &self,
@@ -37,7 +46,7 @@ impl CanvasMessageList {
     ) {
         (
             crate::components::chat::canvas_renderer::layout_scale::enter(self.layout_scale_factor),
-            crate::components::chat::canvas_renderer::layout_mode::enter(self.mod_buttons_active),
+            crate::components::chat::canvas_renderer::layout_mode::enter(self.layout_mode()),
         )
     }
 

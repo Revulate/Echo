@@ -31,7 +31,7 @@ pub use painter::CanvasMessageList;
 pub fn install_render_ports() {
     use crate::backend::settings;
 
-    echo_chat_render::ports::install_font_scale(settings::get_font_scale);
+    echo_chat_render::ports::install_font_scale(layout_mode::font_scale);
     echo_chat_render::ports::install_chat_density_multiplier(|| {
         settings::get_chat_density().multiplier()
     });

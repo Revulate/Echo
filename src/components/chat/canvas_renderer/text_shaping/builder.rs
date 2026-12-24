@@ -645,7 +645,7 @@ impl<'a> LayoutBuilder<'a> {
             box_height,
             bg_color,
             text_color,
-            11.0 * settings::get_font_scale(),
+            11.0 * crate::components::chat::canvas_renderer::layout_mode::font_scale(),
         );
 
         self.current_x += box_width + badge_gap();

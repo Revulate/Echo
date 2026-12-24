@@ -34,9 +34,8 @@ static OVERLAY: SingletonWindow<String> = SingletonWindow::new();
 const IDLE_FADE_DURATION: Duration = Duration::from_secs(5);
 const IDLE_FADE_TICK: Duration = Duration::from_millis(100);
 
-/// Background opacity, and what ghost mode lowers it to.
-const BACKGROUND_OPACITY: f32 = 0.5;
-const GHOST_BACKGROUND_OPACITY: f32 = 0.18;
+/// Share of the background opacity setting that ghost mode keeps.
+const GHOST_BACKGROUND_SHARE: f32 = 0.36;
 const HEADER_HEIGHT: f32 = 24.0;
 /// How close to an edge a press resizes the overlay instead of moving it.
 const RESIZE_BORDER: f32 = 8.0;
@@ -76,6 +75,9 @@ struct OverlayConfig {
     click_through: bool,
     /// Whether to render a reduced "ghost" presentation
     ghost_mode: bool,
+    /// Row size relative to chat's (percent)
+    text_scale_percent: u16,
+    background_opacity: f32,
 }
 
 impl OverlayConfig {
@@ -85,6 +87,9 @@ impl OverlayConfig {
             min_opacity: settings::get_overlay_min_opacity(),
             click_through: settings::get_overlay_click_through(),
             ghost_mode: settings::get_overlay_ghost_mode(),
+            text_scale_percent: settings::get_overlay_text_scale_percent(),
+            background_opacity: f32::from(settings::get_overlay_background_opacity_percent())
+                / 100.0,
         }
     }
 }
@@ -555,10 +560,15 @@ impl Render for StreamerOverlay {
         self.persist_window_bounds(window);
         self.sync_click_through(window);
 
+        let background_opacity = self.config.background_opacity;
         let (background_opacity, padding, header_height) = if self.config.ghost_mode {
-            (GHOST_BACKGROUND_OPACITY, Spacing::XS_PLUS, 0.0)
+            (
+                background_opacity * GHOST_BACKGROUND_SHARE,
+                Spacing::XS_PLUS,
+                0.0,
+            )
         } else {
-            (BACKGROUND_OPACITY, Spacing::SM, HEADER_HEIGHT)
+            (background_opacity, Spacing::SM, HEADER_HEIGHT)
         };
         let viewport = window.viewport_size();
         let inset = 2.0 * (padding + Spacing::HAIRLINE);
@@ -571,7 +581,11 @@ impl Render for StreamerOverlay {
             .get(self.channel.as_ref())
             .and_then(Option::as_ref)
             .is_some_and(|info| info.is_live);
+        let text_scale_percent = self.config.text_scale_percent;
         self.chat_view.update(cx, |view, cx| {
+            view.canvas_list.update(cx, |list, _| {
+                list.set_text_scale_percent(text_scale_percent)
+            });
             view.update_render_params(
                 chat_width,
                 chat_height,

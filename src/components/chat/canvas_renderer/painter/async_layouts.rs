@@ -163,7 +163,7 @@ impl CanvasMessageList {
             emote_resolution_version: versions.emote_resolution_version,
             channel_emote_version: versions.channel_emote_version,
             scale_factor: layout_scale::current(),
-            mod_buttons: layout_mode::mod_buttons(),
+            mode: layout_mode::current(),
             requested_at_eviction_seq,
         })
     }

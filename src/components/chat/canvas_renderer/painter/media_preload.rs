@@ -98,7 +98,7 @@ pub(super) fn collect_message_visible_media(
             }
             let url = crate::backend::emotes::chat_display_url_shared_for_scale(
                 &emote,
-                crate::components::chat::canvas_renderer::layout_scale::current(),
+                crate::components::chat::canvas_renderer::layout_mode::image_scale(),
             );
             let is_animated = !flags.still_image && (emote.is_animated || is_animated_url(&url));
             let request = VisibleEmoteRequest { url, emote };

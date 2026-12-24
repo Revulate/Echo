@@ -2286,6 +2286,9 @@ pub struct AppSettings {
     pub main_window_y: i32,
     pub overlay_click_through: bool,
     pub overlay_ghost_mode: bool,
+    /// Overlay text, emote and badge size relative to chat's.
+    pub overlay_text_scale_percent: u16,
+    pub overlay_background_opacity_percent: u8,
     pub overlay_window_width: u32,
     pub overlay_window_height: u32,
     pub overlay_window_has_position: bool,
@@ -3071,6 +3074,8 @@ impl Default for AppSettings {
             main_window_y: 0,
             overlay_click_through: false,
             overlay_ghost_mode: false,
+            overlay_text_scale_percent: 100,
+            overlay_background_opacity_percent: 50,
             overlay_window_width: 400,
             overlay_window_height: 500,
             overlay_window_has_position: false,
@@ -7594,6 +7599,51 @@ pub fn clear_overlay_window_position() {
         save_settings();
         broadcast_settings_event(SettingsEvent::OverlaySettingsChanged);
     }
+}
+
+/// Smallest and largest overlay text size, in percent of chat's.
+pub const OVERLAY_TEXT_SCALE_PERCENT_RANGE: std::ops::RangeInclusive<u16> = 50..=300;
+
+pub fn get_overlay_text_scale_percent() -> u16 {
+    let range = OVERLAY_TEXT_SCALE_PERCENT_RANGE;
+    SETTINGS
+        .lock_or_recover()
+        .overlay_text_scale_percent
+        .clamp(*range.start(), *range.end())
+}
+
+pub fn set_overlay_text_scale_percent(percent: u16) {
+    let range = OVERLAY_TEXT_SCALE_PERCENT_RANGE;
+    let percent = percent.clamp(*range.start(), *range.end());
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings.overlay_text_scale_percent == percent {
+            return;
+        }
+        settings.overlay_text_scale_percent = percent;
+    }
+    save_settings_debounced();
+    broadcast_settings_event(SettingsEvent::OverlaySettingsChanged);
+}
+
+pub fn get_overlay_background_opacity_percent() -> u8 {
+    SETTINGS
+        .lock_or_recover()
+        .overlay_background_opacity_percent
+        .min(100)
+}
+
+pub fn set_overlay_background_opacity_percent(percent: u8) {
+    let percent = percent.min(100);
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings.overlay_background_opacity_percent == percent {
+            return;
+        }
+        settings.overlay_background_opacity_percent = percent;
+    }
+    save_settings_debounced();
+    broadcast_settings_event(SettingsEvent::OverlaySettingsChanged);
 }
 
 pub fn get_overlay_idle_fade_secs() -> u64 {

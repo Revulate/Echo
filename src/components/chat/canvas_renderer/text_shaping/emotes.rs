@@ -171,7 +171,7 @@ pub(super) fn add_emote_render_unit(
     use echo_emote_core::emote_modifiers;
     let render_url = chat_display_url_shared_for_scale(
         base,
-        crate::components::chat::canvas_renderer::layout_scale::current(),
+        crate::components::chat::canvas_renderer::layout_mode::image_scale(),
     );
 
     let base_still = still.first().copied().unwrap_or(false);
@@ -251,7 +251,7 @@ pub(super) fn add_emote_render_unit(
     for (overlay_index, overlay) in overlays.iter().enumerate() {
         let overlay_url = chat_display_url_shared_for_scale(
             overlay,
-            crate::components::chat::canvas_renderer::layout_scale::current(),
+            crate::components::chat::canvas_renderer::layout_mode::image_scale(),
         );
         let overlay_still = still.get(overlay_index + 1).copied().unwrap_or(false);
         let overlay_is_animated = !overlay_still && emote_is_animated(overlay, &overlay_url);
@@ -409,7 +409,7 @@ pub(super) fn add_emote_code_as_text(
     push_text_segment(builder, code, color);
     let render_url = chat_display_url_shared_for_scale(
         emote,
-        crate::components::chat::canvas_renderer::layout_scale::current(),
+        crate::components::chat::canvas_renderer::layout_mode::image_scale(),
     );
     builder.add_hitbox(HitboxKind::Emote {
         name: SharedString::from(emote.name.clone()),
@@ -431,7 +431,7 @@ pub(super) fn add_cheermote(
     let emote = cheer.emote.as_ref();
     let render_url = chat_display_url_shared_for_scale(
         emote,
-        crate::components::chat::canvas_renderer::layout_scale::current(),
+        crate::components::chat::canvas_renderer::layout_mode::image_scale(),
     );
     if builder.flush_text_segment() {
         builder.last_token_type = LastTokenType::Text;

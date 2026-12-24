@@ -438,7 +438,7 @@ impl CanvasMessageList {
     #[inline]
     fn layout_mode_outdated(&self) -> bool {
         self.layout_scale_factor.to_bits() != self.layout_store.runtime.last_layout_scale_bits
-            || self.mod_buttons_active != self.layout_store.runtime.last_layout_mod_buttons
+            || self.layout_mode() != self.layout_store.runtime.last_layout_mode
     }
 
     /// A queued scroll-to-bottom or scroll ratio is applied by

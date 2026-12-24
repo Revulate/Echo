@@ -365,8 +365,8 @@ pub(super) struct LayoutRuntimeState {
     pub(super) last_layout_settings_version_seen: u64,
     /// `f32` bits of the window scale factor the stored layouts were built for.
     pub(super) last_layout_scale_bits: u32,
-    /// Moderation-button mode the stored layouts were built for.
-    pub(super) last_layout_mod_buttons: bool,
+    /// Canvas mode the stored layouts were built for.
+    pub(super) last_layout_mode: super::super::layout::LayoutMode,
     pub(super) resize_in_progress: bool,
     pub(super) active_layout_quantized_width: u32,
     pub(super) pending_layout_quantized_width: Option<u32>,
@@ -394,7 +394,7 @@ impl LayoutRuntimeState {
             last_layout_eviction_seq: global_layout_cache::layout_eviction_seq(),
             last_layout_settings_version_seen: settings::get_layout_settings_version(),
             last_layout_scale_bits: layout_scale_factor.to_bits(),
-            last_layout_mod_buttons: false,
+            last_layout_mode: Default::default(),
             resize_in_progress: false,
             active_layout_quantized_width: quantize_width(container_width),
             pending_layout_quantized_width: None,

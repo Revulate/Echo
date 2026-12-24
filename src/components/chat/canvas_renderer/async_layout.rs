@@ -3,7 +3,7 @@
 //! Shapes message layouts on a bounded pool of background workers so heavy
 //! message loads and resizes do not block the UI thread.
 
-use super::layout::{CanvasMessageLayout, message_content_fingerprint, quantize_width};
+use super::layout::{CanvasMessageLayout, LayoutMode, message_content_fingerprint, quantize_width};
 use super::text_shaping::build_message_layout;
 use crate::backend::ChatMessage;
 use crate::backend::lock_utils::{MutexExt, RwLockExt};
@@ -86,7 +86,7 @@ pub struct LayoutRequest {
     pub emote_resolution_version: u64,
     pub channel_emote_version: u64,
     pub scale_factor: f32,
-    pub mod_buttons: bool,
+    pub mode: LayoutMode,
     /// Layout eviction sequence read before `message` was captured, so an
     /// eviction that lands during the capture still fences the result.
     pub requested_at_eviction_seq: u64,
@@ -111,12 +111,12 @@ struct LayoutIdentity {
     channel_emote_version: u64,
     channel: Arc<str>,
     scale_bits: u32,
-    mod_buttons: bool,
+    mode: LayoutMode,
 }
 
 impl LayoutIdentity {
     /// Whether this identity was built for `versions` under the current
-    /// layout content epoch, display scale and mod-button mode.
+    /// layout content epoch, display scale and canvas mode.
     fn matches_current(&self, versions: &LayoutVersions) -> bool {
         self.cache_invalidation_version
             == crate::components::chat::canvas_renderer::global_layout_cache::layout_content_epoch()
@@ -126,7 +126,7 @@ impl LayoutIdentity {
             && self.emote_resolution_version == versions.emote_resolution_version
             && self.channel_emote_version == versions.channel_emote_version
             && self.scale_bits == super::layout_scale::current_bits()
-            && self.mod_buttons == super::layout_mode::mod_buttons()
+            && self.mode == super::layout_mode::current()
     }
 
     fn from_request(request: &LayoutRequest) -> Self {
@@ -142,7 +142,7 @@ impl LayoutIdentity {
             channel_emote_version: request.channel_emote_version,
             channel: Arc::clone(&request.channel),
             scale_bits: request.scale_factor.to_bits(),
-            mod_buttons: request.mod_buttons,
+            mode: request.mode,
         }
     }
 }
@@ -210,7 +210,7 @@ struct ManagerLayoutKey {
     channel_emote_version: u64,
     channel: Arc<str>,
     scale_bits: u32,
-    mod_buttons: bool,
+    mode: LayoutMode,
 }
 
 impl From<&LayoutIdentity> for ManagerLayoutKey {
@@ -224,7 +224,7 @@ impl From<&LayoutIdentity> for ManagerLayoutKey {
             channel_emote_version: identity.channel_emote_version,
             channel: Arc::clone(&identity.channel),
             scale_bits: identity.scale_bits,
-            mod_buttons: identity.mod_buttons,
+            mode: identity.mode,
         }
     }
 }
@@ -508,7 +508,7 @@ fn process_layout_job(mut job: LayoutJob) {
     job.manager_work.queue_wait.record(queue_wait_us);
 
     let _scale = super::layout_scale::enter(job.request.scale_factor);
-    let _mode = super::layout_mode::enter(job.request.mod_buttons);
+    let _mode = super::layout_mode::enter(job.request.mode);
     let mut layout = build_message_layout(
         &job.request.message,
         &job.request.channel,
@@ -934,7 +934,7 @@ mod tests {
                 channel_emote_version: channel_version,
                 channel: Arc::from("c"),
                 scale_bits: 1.0f32.to_bits(),
-                mod_buttons: false,
+                mode: LayoutMode::default(),
             },
             request_generation: 1,
             manager_epoch: 0,
@@ -1050,8 +1050,7 @@ mod tests {
         );
         entry.identity.scale_bits =
             crate::components::chat::canvas_renderer::layout_scale::current_bits();
-        entry.identity.mod_buttons =
-            crate::components::chat::canvas_renderer::layout_mode::mod_buttons();
+        entry.identity.mode = crate::components::chat::canvas_renderer::layout_mode::current();
         manager
             .statuses
             .write_or_recover()
@@ -1122,7 +1121,7 @@ mod tests {
             emote_resolution_version: crate::backend::slots::resolver::get_emote_version(),
             channel_emote_version: crate::state::VersionRegistry::channel_emote_version("channel"),
             scale_factor: 1.0,
-            mod_buttons: false,
+            mode: LayoutMode::default(),
             requested_at_eviction_seq:
                 crate::components::chat::canvas_renderer::global_layout_cache::layout_eviction_seq(),
         };

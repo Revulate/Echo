@@ -584,11 +584,11 @@ pub fn get_layout(key: &LayoutCacheKey) -> Option<Arc<CanvasMessageLayout>> {
 
 /// The cache is shared by every split and window; a layout shaped for another
 /// window's scale factor selected a different emote source tier, and one shaped
-/// for another split's moderation mode has a different row prefix.
+/// for another canvas's mode has a different row prefix or size.
 #[inline]
 fn built_for_current_canvas(layout: &Arc<CanvasMessageLayout>) -> bool {
     layout.scale_bits == super::layout_scale::current_bits()
-        && layout.mod_buttons == super::layout_mode::mod_buttons()
+        && layout.mode == super::layout_mode::current()
 }
 
 /// Peek at a cached layout without changing its recency/frequency estimate.

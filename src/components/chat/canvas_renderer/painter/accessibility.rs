@@ -185,10 +185,13 @@ fn message_label(message: &ChatMessage, show_timestamp: bool) -> String {
     label
 }
 
-/// Delegates the original list element verbatim, preserving its focus and input dispatch.
+/// Delegates the original list element verbatim, preserving its focus and input
+/// dispatch, and draws it in the canvas's layout mode: rows read the chat font
+/// size again while they paint.
 pub(super) struct AccessibleChat {
     body: Stateful<Div>,
     source: Entity<CanvasMessageList>,
+    layout_mode: super::super::layout::LayoutMode,
     stable_rows: bool,
 }
 
@@ -196,11 +199,13 @@ impl AccessibleChat {
     pub(super) fn new(
         body: Stateful<Div>,
         source: Entity<CanvasMessageList>,
+        layout_mode: super::super::layout::LayoutMode,
         stable_rows: bool,
     ) -> Self {
         Self {
             body,
             source,
+            layout_mode,
             stable_rows,
         }
     }
@@ -233,6 +238,7 @@ impl Element for AccessibleChat {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let _mode = super::super::layout_mode::enter(self.layout_mode);
         self.body.request_layout(id, inspector, window, cx)
     }
 
@@ -245,6 +251,7 @@ impl Element for AccessibleChat {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let _mode = super::super::layout_mode::enter(self.layout_mode);
         let body = self.body.prepaint(id, inspector, bounds, state, window, cx);
         let cache = if window.is_a11y_active() {
             id.map(|id| {
@@ -300,6 +307,7 @@ impl Element for AccessibleChat {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let _mode = super::super::layout_mode::enter(self.layout_mode);
         self.body
             .paint(id, inspector, bounds, layout, &mut state.0, window, cx);
     }

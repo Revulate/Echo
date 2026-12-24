@@ -97,7 +97,7 @@ const STABLE_GATE_TERM_NAMES: [&str; 18] = [
     "invalidation",
     "eviction_seq",
     "channel_emotes",
-    "scale_or_mod_mode",
+    "scale_or_canvas_mode",
     "pending_scroll",
 ];
 

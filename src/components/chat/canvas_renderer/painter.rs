@@ -171,6 +171,8 @@ pub struct CanvasMessageList {
     /// Whether this canvas draws a read-only overlay: no fill of its own and
     /// no pointer or keyboard input.
     overlay_surface: bool,
+    /// Size of this canvas's rows relative to the chat font size setting.
+    text_scale_percent: u16,
     /// Whether this split belongs to the tab currently mounted in the main window.
     ///
     /// Retained inactive-tab entities keep their layout/message caches, but must not
@@ -242,6 +244,7 @@ impl CanvasMessageList {
             mod_mode: false,
             mod_buttons_active: false,
             overlay_surface: false,
+            text_scale_percent: 100,
             is_tab_visible: true,
             focus_handle: cx.focus_handle(),
             message_state: MessageLifecycleState::initial(),
@@ -265,6 +268,12 @@ impl CanvasMessageList {
     pub fn set_overlay_surface(&mut self) {
         self.overlay_surface = true;
         self.hide_removed_text();
+    }
+
+    /// Draw rows at `percent` of the chat font size setting. Rows relayout on
+    /// the next frame.
+    pub fn set_text_scale_percent(&mut self, percent: u16) {
+        self.text_scale_percent = percent;
     }
 
     #[inline]

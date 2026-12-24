@@ -121,7 +121,7 @@ fn store_timestamp_probe(key: u64, width: f32, exact: bool) {
 #[inline]
 pub fn timestamp_width() -> f32 {
     let formatter = settings::message_timestamp_formatter();
-    let font_scale = settings::get_font_scale();
+    let font_scale = super::layout_mode::font_scale();
     let scale_factor = super::layout_scale::current();
     let key = timestamp_probe_key(formatter.generation, font_scale, scale_factor);
 
@@ -145,7 +145,7 @@ pub fn timestamp_width() -> f32 {
 /// until the formatter generation, font scale, or device pixel ratio changes.
 pub fn refresh_timestamp_width_probe(window: &mut Window) -> f32 {
     let formatter = settings::message_timestamp_formatter();
-    let font_scale = settings::get_font_scale();
+    let font_scale = super::layout_mode::font_scale();
     let scale_factor = super::layout_scale::current();
     let key = timestamp_probe_key(formatter.generation, font_scale, scale_factor);
 

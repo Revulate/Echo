@@ -423,6 +423,25 @@ pub enum LowTrustTreatment {
 // Core Layout Structures
 // ============================================================================
 
+/// What a canvas shapes its rows for beyond their content, width and scale
+/// factor. Canvases whose modes differ never share a layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutMode {
+    /// Rows carry inline moderation buttons.
+    pub mod_buttons: bool,
+    /// Size of the rows relative to the chat font size setting, in percent.
+    pub text_scale_percent: u16,
+}
+
+impl Default for LayoutMode {
+    fn default() -> Self {
+        Self {
+            mod_buttons: false,
+            text_scale_percent: 100,
+        }
+    }
+}
+
 /// Pre-computed layout for a single message
 ///
 /// Built once on message arrival or container resize.
@@ -539,8 +558,8 @@ pub struct CanvasMessageLayout {
     /// `f32` bits of the device scale factor the layout was built for; it
     /// selects the emote source tier, so windows at other scales rebuild.
     pub scale_bits: u32,
-    /// Whether the row was shaped with inline moderation buttons.
-    pub mod_buttons: bool,
+    /// The canvas mode the row was shaped for.
+    pub mode: LayoutMode,
 }
 
 impl CanvasMessageLayout {
@@ -578,7 +597,7 @@ impl CanvasMessageLayout {
             reserved_badge_channel: None,
             content_fingerprint: 0,
             scale_bits: 0,
-            mod_buttons: false,
+            mode: LayoutMode::default(),
         }
     }
 

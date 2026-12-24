@@ -500,7 +500,7 @@ pub fn build_message_layout(
     layout.uses_window_text_metrics = uses_window_text_metrics;
     layout.content_fingerprint = super::layout::message_content_fingerprint(msg);
     layout.scale_bits = super::layout_scale::current_bits();
-    layout.mod_buttons = super::layout_mode::mod_buttons();
+    layout.mode = super::layout_mode::current();
 
     if let Some(date_iso) = msg.day_divider_date() {
         build_day_divider_layout(&mut layout, date_iso, container_width, window);
@@ -585,7 +585,7 @@ pub fn build_message_layout(
         strike_deleted_content,
     );
 
-    if layout.mod_buttons && message_takes_mod_buttons(msg) {
+    if layout.mode.mod_buttons && message_takes_mod_buttons(msg) {
         for button in settings::get_mod_buttons() {
             let label = button.label.trim();
             if label.is_empty() || button.command.trim().is_empty() {

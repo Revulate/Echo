@@ -393,7 +393,9 @@ scroll map or any pointer, wheel or keyboard input
 canvas hides removed rows and the deletion notices that quote them
 (`ChatMessage::is_deletion_notice`), whatever the deleted-message setting is.
 `AppState::set_overlay_channel` keeps the channel joined and at full retention
-while no tab shows it. The idle fade is one opacity on the window's root
+while no tab shows it. Its text size is a `LayoutMode` value
+(`canvas_renderer/layout_mode.rs`), entered while the canvas shapes and paints,
+so its layouts and a split's never mix. The idle fade is one opacity on the window's root
 element, and the window reads settings events itself, because nothing else
 redraws it in a quiet channel. A press moves the window, or
 resizes it within 8 px of an edge; it reopens on the display it was left on

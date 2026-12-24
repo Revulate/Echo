@@ -25,9 +25,9 @@ impl Render for CanvasMessageList {
         self.sync_deleted_display();
         self.mod_buttons_active =
             self.mod_mode && crate::backend::irc::can_moderate_channel(&self.channel_name);
-        crate::components::chat::canvas_renderer::layout_mode::set_mod_buttons(
-            self.mod_buttons_active,
-        );
+        let layout_mode = self.layout_mode();
+        let _layout_mode =
+            crate::components::chat::canvas_renderer::layout_mode::enter(layout_mode);
         if crate::theme::colors::main_window_frame_active() {
             crate::backend::settings::set_window_scale_factor(current_window_scale);
         }
@@ -738,7 +738,12 @@ impl Render for CanvasMessageList {
 
         crate::diagnostics::fps_profiler::disable_secondary_window_gpu_timing(window);
 
-        accessibility::AccessibleChat::new(container, cx.entity(), stable_visible_row_fast_path)
+        accessibility::AccessibleChat::new(
+            container,
+            cx.entity(),
+            layout_mode,
+            stable_visible_row_fast_path,
+        )
     }
 }
 

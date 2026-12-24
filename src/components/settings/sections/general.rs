@@ -134,6 +134,22 @@ const OVERLAY_GHOST_MODE: SettingDescriptor = SettingDescriptor {
     disclosures: &["appearance-more-windows"],
 };
 
+const OVERLAY_TEXT_SIZE: SettingDescriptor = SettingDescriptor {
+    id: "appearance.overlay-text-size",
+    label: "Overlay text size",
+    aliases: &["overlay", "font", "scale", "zoom"],
+    control_id: "overlay-text-size",
+    disclosures: &["appearance-more-windows"],
+};
+
+const OVERLAY_BACKGROUND_OPACITY: SettingDescriptor = SettingDescriptor {
+    id: "appearance.overlay-background-opacity",
+    label: "Overlay background opacity",
+    aliases: &["overlay", "backdrop", "transparency", "see through"],
+    control_id: "overlay-background-opacity",
+    disclosures: &["appearance-more-windows"],
+};
+
 const OVERLAY_IDLE_FADE: SettingDescriptor = SettingDescriptor {
     id: "appearance.overlay-idle-fade",
     label: "Fade after idle",
@@ -173,6 +189,8 @@ pub const APPEARANCE_WINDOWS_OVERLAY_SETTINGS: &[SettingDescriptor] = &[
     ALWAYS_ON_TOP,
     OVERLAY_CLICK_THROUGH,
     OVERLAY_GHOST_MODE,
+    OVERLAY_TEXT_SIZE,
+    OVERLAY_BACKGROUND_OPACITY,
     OVERLAY_IDLE_FADE,
     OVERLAY_MIN_OPACITY,
     OVERLAY_SAVED_POSITION,
@@ -744,6 +762,9 @@ pub fn render_windows_overlay_block<T: 'static>(
             settings.overlay_ghost_mode,
         )
     };
+    let overlay_text_scale_percent = crate::backend::settings::get_overlay_text_scale_percent();
+    let overlay_background_opacity_percent =
+        crate::backend::settings::get_overlay_background_opacity_percent();
     let overlay_idle_fade_secs = crate::backend::settings::get_overlay_idle_fade_secs();
     let overlay_min_opacity = crate::backend::settings::get_overlay_min_opacity();
 
@@ -752,6 +773,10 @@ pub fn render_windows_overlay_block<T: 'static>(
         + usize::from(window_transparent != defaults.window_transparent)
         + usize::from(overlay_click_through != defaults.overlay_click_through)
         + usize::from(overlay_ghost_mode != defaults.overlay_ghost_mode)
+        + usize::from(overlay_text_scale_percent != defaults.overlay_text_scale_percent)
+        + usize::from(
+            overlay_background_opacity_percent != defaults.overlay_background_opacity_percent,
+        )
         + usize::from(overlay_idle_fade_secs != defaults.overlay_idle_fade_secs as u64)
         + usize::from(
             (overlay_min_opacity * 100.0).round() as u8 != defaults.overlay_min_opacity_percent,
@@ -792,6 +817,8 @@ pub fn render_windows_overlay_block<T: 'static>(
                         render_overlay_settings(
                             overlay_click_through,
                             overlay_ghost_mode,
+                            overlay_text_scale_percent,
+                            overlay_background_opacity_percent,
                             overlay_idle_fade_secs,
                             overlay_min_opacity,
                             stacked,
@@ -2563,6 +2590,8 @@ fn render_window_settings<T: 'static>(
 fn render_overlay_settings<T: 'static>(
     click_through: bool,
     ghost_mode: bool,
+    text_scale_percent: u16,
+    background_opacity_percent: u8,
     idle_fade_secs: u64,
     min_opacity: f32,
     stacked: bool,
@@ -2648,6 +2677,86 @@ fn render_overlay_settings<T: 'static>(
                         },
                     )
                 }),
+                stacked,
+            ),
+        ))
+        .child(setting_target(
+            OVERLAY_TEXT_SIZE,
+            setting_slider_row(
+                "overlay-text-size-row",
+                OVERLAY_TEXT_SIZE.label,
+                Some("Size of overlay text, emotes and badges compared with chat."),
+                slider(
+                    OVERLAY_TEXT_SIZE.control_id,
+                    f32::from(text_scale_percent),
+                    f32::from(*crate::backend::settings::OVERLAY_TEXT_SCALE_PERCENT_RANGE.start()),
+                    f32::from(*crate::backend::settings::OVERLAY_TEXT_SCALE_PERCENT_RANGE.end()),
+                    5.0,
+                    |percent| format!("{}%", percent.round()),
+                    cx,
+                    |percent, cx| {
+                        crate::backend::settings::set_overlay_text_scale_percent(
+                            percent.round() as u16
+                        );
+                        cx.notify();
+                    },
+                )
+                .aria_label(SharedString::from(OVERLAY_TEXT_SIZE.label)),
+                text_scale_percent != defaults.overlay_text_scale_percent,
+                (text_scale_percent != defaults.overlay_text_scale_percent).then(|| {
+                    let value = defaults.overlay_text_scale_percent;
+                    setting_reset(
+                        "reset-overlay-text-size",
+                        OVERLAY_TEXT_SIZE.label,
+                        cx,
+                        move |cx| {
+                            crate::backend::settings::set_overlay_text_scale_percent(value);
+                            cx.notify();
+                        },
+                    )
+                }),
+                stacked,
+            ),
+        ))
+        .child(setting_target(
+            OVERLAY_BACKGROUND_OPACITY,
+            setting_slider_row(
+                "overlay-background-opacity-row",
+                OVERLAY_BACKGROUND_OPACITY.label,
+                Some("How much it covers what is behind it. Ghost mode keeps a third."),
+                slider(
+                    OVERLAY_BACKGROUND_OPACITY.control_id,
+                    f32::from(background_opacity_percent),
+                    0.0,
+                    100.0,
+                    5.0,
+                    |percent| format!("{}%", percent.round()),
+                    cx,
+                    |percent, cx| {
+                        crate::backend::settings::set_overlay_background_opacity_percent(
+                            percent.round() as u8,
+                        );
+                        cx.notify();
+                    },
+                )
+                .aria_label(SharedString::from(OVERLAY_BACKGROUND_OPACITY.label)),
+                background_opacity_percent != defaults.overlay_background_opacity_percent,
+                (background_opacity_percent != defaults.overlay_background_opacity_percent).then(
+                    || {
+                        let value = defaults.overlay_background_opacity_percent;
+                        setting_reset(
+                            "reset-overlay-background-opacity",
+                            OVERLAY_BACKGROUND_OPACITY.label,
+                            cx,
+                            move |cx| {
+                                crate::backend::settings::set_overlay_background_opacity_percent(
+                                    value,
+                                );
+                                cx.notify();
+                            },
+                        )
+                    },
+                ),
                 stacked,
             ),
         ))
