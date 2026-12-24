@@ -131,7 +131,7 @@ impl OverlayManager {
             }
         });
         let confirmation_modal = cx.new(ConfirmationModal::new);
-        let hotkey_cheat_sheet = cx.new(|_| HotkeyCheatSheet::new());
+        let hotkey_cheat_sheet = cx.new(HotkeyCheatSheet::new);
         let quick_switcher = cx.new(QuickSwitcher::new);
         let context_menu = cx.new(|_| ContextMenu::new(ContextMenuState::default()));
         let autocomplete = cx.new(|_| Autocomplete::new(AutocompleteState::default()));
@@ -479,6 +479,7 @@ impl OverlayManager {
             || self.emote_picker.read(cx).state.is_open
             || self.confirmation_modal.read(cx).state.is_open
             || self.quick_switcher.read(cx).is_open
+            || self.hotkey_cheat_sheet.read(cx).is_open()
             || self.context_menu.read(cx).state.is_open
             || self.user_card.read(cx).is_open()
             || self.chatter_list.read(cx).state.is_open
