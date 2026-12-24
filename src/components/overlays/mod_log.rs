@@ -239,6 +239,8 @@ impl Render for ModLogViewer {
                             .border_b_1()
                             .border_color(colors::border())
                             .flex()
+                            .flex_shrink_0()
+                            .flex_wrap()
                             .gap_2()
                             .child(self.render_state_filter_button(
                                 "All",
@@ -408,7 +410,7 @@ fn render_filter_button(label: &'static str, is_active: bool, color: Hsla) -> St
         .bg(bg)
         .border_1()
         .border_color(border_color)
-        .text_size(px(FontSize::MD))
+        .text_size(px(FontSize::SM))
         .text_color(color)
         .cursor_pointer()
         .hover(|s| s.bg(colors::hover_surface()))
