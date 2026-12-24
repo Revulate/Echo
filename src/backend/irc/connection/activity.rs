@@ -152,7 +152,7 @@ pub fn record_activity_mention(channel: &str, msg: ChatMessage) {
 }
 
 /// Take a mention that just arrived in `channel` into Activity, unread, and
-/// into an open Mentions split.
+/// into an open Mentions split, whose tab is marked for it.
 pub(super) fn push_mention(channel: String, mut message: ChatMessage) {
     let evicted = {
         let mut mentions = GLOBAL_MENTIONS.write();
@@ -173,6 +173,11 @@ pub(super) fn push_mention(channel: String, mut message: ChatMessage) {
         crate::state::ui_invalidation::UiInvalidation::TopBarState,
     );
     if !crate::backend::streamer_mode::should_hide_mention_content() {
+        mark_channel_tab_activity(
+            MENTIONS_CHANNEL,
+            TAB_ACTIVITY_MESSAGE | TAB_ACTIVITY_MENTION,
+            &message,
+        );
         get_observer_registry().notify(MENTIONS_CHANNEL, ChannelEvent::NewMessage(message));
     }
 }
@@ -729,6 +734,11 @@ mod tests {
             })
             .collect();
         assert_eq!(arrived.len(), 2);
+        let tab_flags = CHANNEL_TAB_ACTIVITY
+            .lock()
+            .get(MENTIONS_CHANNEL)
+            .map(|activity| activity.flags);
+        assert_eq!(tab_flags, Some(TAB_ACTIVITY_MESSAGE | TAB_ACTIVITY_MENTION));
         let rows = shown();
         assert_eq!(rows.len(), 2);
         for (arrived, kept) in arrived.iter().zip(&rows) {
