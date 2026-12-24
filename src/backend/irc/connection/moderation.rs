@@ -386,8 +386,36 @@ pub(super) fn add_moderation_system_message_with_id(
     });
 }
 
-/// Run the channel filters over a moderation row: `None` hides it, otherwise
-/// the highlight it should carry.
+/// Whether the user's settings leave out the row for `event_action`.
+pub(crate) fn moderation_notice_is_off(event_action: &str, target_login: &str) -> bool {
+    use crate::backend::settings;
+    notice_is_off(
+        event_action,
+        target_login,
+        settings::get_username().as_deref(),
+        settings::get_show_moderation_notices(),
+        settings::get_show_deletion_notices(),
+    )
+}
+
+/// Rows about the signed-in user stay: they explain why sending stopped working.
+fn notice_is_off(
+    event_action: &str,
+    target_login: &str,
+    self_login: Option<&str>,
+    show_moderation: bool,
+    show_deletions: bool,
+) -> bool {
+    let shown = match event_action {
+        "timeout" | "ban" | "clear" | "unban" => show_moderation,
+        "delete" => show_deletions,
+        _ => true,
+    };
+    !shown && self_login.is_none_or(|login| !login.trim().eq_ignore_ascii_case(target_login.trim()))
+}
+
+/// Run the user's settings and channel filters over a moderation row: `None`
+/// hides it, otherwise the highlight it should carry.
 pub(super) fn moderation_row_filter_verdict(
     channel: &str,
     text: &str,
@@ -396,6 +424,9 @@ pub(super) fn moderation_row_filter_verdict(
     moderator_login: &str,
     event_reason: &str,
 ) -> Option<Option<HighlightType>> {
+    if moderation_notice_is_off(event_action, author_login) {
+        return None;
+    }
     let filter_ctx = TestContext {
         content: text.to_string(),
         author: author_login.to_string(),
@@ -556,5 +587,32 @@ pub(super) fn apply_deleted_message_display_for_sender(channel: &str, sender: Op
             &channel_key,
             crate::backend::observers::ChannelEvent::MessagesRetokenized,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn each_notice_switch_hides_its_own_rows() {
+        for (action, hidden_by_moderation, hidden_by_deletions) in [
+            ("timeout", true, false),
+            ("ban", true, false),
+            ("unban", true, false),
+            ("clear", true, false),
+            ("delete", false, true),
+            ("raid", false, false),
+        ] {
+            let off = |show_moderation, show_deletions| {
+                notice_is_off(action, "alice", Some("me"), show_moderation, show_deletions)
+            };
+            assert!(!off(true, true), "{action}");
+            assert_eq!(off(false, true), hidden_by_moderation, "{action}");
+            assert_eq!(off(true, false), hidden_by_deletions, "{action}");
+        }
+        assert!(!notice_is_off("timeout", "Me", Some("me"), false, false));
+        assert!(notice_is_off("clear", "", None, false, false));
     }
 }

@@ -617,6 +617,12 @@ pub fn format_twitch_event_text(event: &TwitchEvent) -> String {
 /// Insert a system message for a Twitch event (sub, raid, etc.)
 pub fn insert_event_message(event: &TwitchEvent) {
     let channel = &event.channel;
+    if crate::backend::irc::moderation_notice_is_off(
+        event_type_filter_label(&event.event_type),
+        event.user_login.as_deref().unwrap_or_default(),
+    ) {
+        return;
+    }
     let text = format_twitch_event_text(event);
     let mut highlight_type = twitch_event_highlight_type(event);
 

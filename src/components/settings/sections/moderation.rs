@@ -45,6 +45,22 @@ const SHOW_FOLLOWER_COUNT: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
+const SHOW_MODERATION_NOTICES: SettingDescriptor = SettingDescriptor {
+    id: "moderation.show-moderation-notices",
+    label: "Show moderation notices",
+    aliases: &["timeout", "ban", "clear chat", "hide moderation messages"],
+    control_id: "mod-show-moderation-notices",
+    disclosures: &[],
+};
+
+const SHOW_DELETION_NOTICES: SettingDescriptor = SettingDescriptor {
+    id: "moderation.show-deletion-notices",
+    label: "Show single-message deletion notices",
+    aliases: &["deleted message", "delete", "hide deletions"],
+    control_id: "mod-show-deletion-notices",
+    disclosures: &[],
+};
+
 const STACK_TIMEOUT_NOTICES: SettingDescriptor = SettingDescriptor {
     id: "moderation.stack-timeout-notices",
     label: "Stack repeated timeout notices",
@@ -126,6 +142,8 @@ pub const MODERATION_USER_CARD_SETTINGS: &[SettingDescriptor] = &[
     AUTOMOD_HIGHLIGHT_STYLE,
     AUTOMOD_SHOW_CONTEXT,
     AUTOMOD_SHOW_SHORTCUT_HINTS,
+    SHOW_MODERATION_NOTICES,
+    SHOW_DELETION_NOTICES,
     STACK_TIMEOUT_NOTICES,
     FORWARD_REDEMPTIONS_TO_MENTIONS,
     EDIT_STREAM_INFO_HEADER_BTN,
@@ -307,6 +325,24 @@ pub fn render_moderation_section<T: 'static>(
             .min_w_0()
             .flex()
             .flex_col()
+            .child(render_user_card_toggle(
+                SHOW_MODERATION_NOTICES,
+                "Post a row in chat when someone is timed out, banned or unbanned, or chat is cleared. Notices about you always show.",
+                backend::settings::get_show_moderation_notices(),
+                defaults.show_moderation_notices,
+                stacked,
+                cx,
+                backend::settings::set_show_moderation_notices,
+            ))
+            .child(render_user_card_toggle(
+                SHOW_DELETION_NOTICES,
+                "Post a row in chat when a moderator deletes one message.",
+                backend::settings::get_show_deletion_notices(),
+                defaults.show_deletion_notices,
+                stacked,
+                cx,
+                backend::settings::set_show_deletion_notices,
+            ))
             .child(render_user_card_toggle(
                 STACK_TIMEOUT_NOTICES,
                 "Merge repeated timeouts for the same user into a single stacked notice row.",

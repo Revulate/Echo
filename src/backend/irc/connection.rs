@@ -80,6 +80,7 @@ pub use chatters::*;
 pub(crate) use emote_loading::*;
 pub use history_load::*;
 pub(crate) use message_rules::*;
+pub(crate) use moderation::moderation_notice_is_off;
 use moderation::*;
 pub(crate) use privmsg::*;
 pub(crate) use replay::ReplayLine;

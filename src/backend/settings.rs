@@ -2342,6 +2342,12 @@ pub struct AppSettings {
     pub show_pronouns: bool,
     pub show_follow_date: bool,
     pub show_follower_count: bool,
+    /// Post a chat row for timeouts, bans, unbans and chat clears.
+    #[serde(default = "default_true")]
+    pub show_moderation_notices: bool,
+    /// Post a chat row when a single message is deleted.
+    #[serde(default = "default_true")]
+    pub show_deletion_notices: bool,
     /// Merge repeated timeout notices for the same user into one stacked row.
     #[serde(default = "default_true")]
     pub stack_timeout_notices: bool,
@@ -3105,6 +3111,8 @@ impl Default for AppSettings {
             show_pronouns: true,
             show_follow_date: true,
             show_follower_count: true,
+            show_moderation_notices: true,
+            show_deletion_notices: true,
             stack_timeout_notices: true,
             forward_redemptions_to_mentions: false,
             automod_show_reason: true,
@@ -8548,6 +8556,24 @@ pub fn get_show_follower_count() -> bool {
 /// Set whether to show follower count in user cards
 pub fn set_show_follower_count(enabled: bool) {
     SETTINGS.lock_or_recover().show_follower_count = enabled;
+    save_settings();
+}
+
+pub fn get_show_moderation_notices() -> bool {
+    SETTINGS.lock_or_recover().show_moderation_notices
+}
+
+pub fn set_show_moderation_notices(enabled: bool) {
+    SETTINGS.lock_or_recover().show_moderation_notices = enabled;
+    save_settings();
+}
+
+pub fn get_show_deletion_notices() -> bool {
+    SETTINGS.lock_or_recover().show_deletion_notices
+}
+
+pub fn set_show_deletion_notices(enabled: bool) {
+    SETTINGS.lock_or_recover().show_deletion_notices = enabled;
     save_settings();
 }
 
