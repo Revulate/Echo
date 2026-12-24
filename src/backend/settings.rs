@@ -1673,8 +1673,14 @@ impl Default for CustomTheme {
 }
 
 impl CustomTheme {
-    /// Generate the full color palette from the base color
+    /// Generate the full color palette from the base color. Muted text and
+    /// borders keep the contrast the built-in themes have, whatever the base
+    /// color and saturation.
     pub fn generate_palette(&self) -> GeneratedPalette {
+        crate::theme::colors::qualify_generated_palette(self.raw_palette())
+    }
+
+    fn raw_palette(&self) -> GeneratedPalette {
         let (h, _, _) = hex_to_hsl(&self.base_color).unwrap_or((0.65, 0.7, 0.6));
         let sat = self.saturation * 3.0;
 
@@ -1783,7 +1789,7 @@ pub(crate) fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
 }
 
 /// Convert HSL to hex (h: 0-1, s: 0-1, l: 0-1)
-fn hsl_to_hex(h: f32, s: f32, l: f32) -> String {
+pub(crate) fn hsl_to_hex(h: f32, s: f32, l: f32) -> String {
     let (r, g, b) = hsl_to_rgb(h, s, l);
     format!("#{:02x}{:02x}{:02x}", r, g, b)
 }

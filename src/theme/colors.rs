@@ -33,7 +33,7 @@ thread_local! {
         const { Cell::new(None) };
     /// Thread-local custom/theme-file palette snapshot, so custom themes do not
     /// clone the whole palette out of settings for every color lookup.
-    static PALETTE_CACHE: RefCell<Option<(ThemeCacheKey, Rc<settings::GeneratedPalette>)>> =
+    static PALETTE_CACHE: RefCell<Option<(ThemeCacheKey, Rc<CachedPalette>)>> =
         const { RefCell::new(None) };
     static SWITCH_STYLE_CACHE: Cell<Option<(ThemeCacheKey, settings::SwitchOnStyle)>> =
         const { Cell::new(None) };
@@ -232,27 +232,33 @@ fn user_color_reference(chat_background: Hsla) -> Hsla {
     }
 }
 
-/// Adjust `color`'s HSL lightness until its WCAG contrast against `surface`
-/// reaches [`CONTRAST_TEXT_MIN`].
+/// A username color on `surface`: its [`nearest_lightness`] at
+/// [`CONTRAST_TEXT_MIN`].
 ///
 /// A username is drawn at the chat body size, below WCAG's large-text
 /// threshold, and is the only label on the speaker, so it gets the AA
 /// normal-text floor rather than the 3:1 large-text one.
+fn readable_user_color(color: Hsla, surface: Hsla) -> Hsla {
+    nearest_lightness(color, surface, CONTRAST_TEXT_MIN)
+}
+
+/// Adjust `color`'s HSL lightness until its WCAG contrast against `surface`
+/// reaches `minimum`, or to black or white when nothing at its hue does.
 ///
 /// - Colors that already meet the target are returned unchanged.
 /// - Hue, saturation and alpha are always kept, so a name keeps its identity.
 /// - Lightness moves toward black when black reads better on `surface` than
 ///   white does, and toward white otherwise.
-/// - The target is always reachable: one of black and white has at least
-///   sqrt(21) ~ 4.58:1 against any surface. At fixed hue and saturation
+/// - A target up to [`CONTRAST_TEXT_MIN`] is always reachable: one of black and
+///   white has at least sqrt(21) ~ 4.58:1 against any surface. At fixed hue and saturation
 ///   luminance rises monotonically with HSL lightness, so the span between the
 ///   original lightness and that extreme has a single pass/fail boundary, and a
 ///   binary search returns the readable lightness closest to the original in
 ///   that direction, which is not necessarily the closest one overall.
 /// - Alpha on either color is ignored, like [`contrast_ratio`]; a translucent
 ///   window background is measured as its opaque theme color.
-fn readable_user_color(color: Hsla, surface: Hsla) -> Hsla {
-    if contrast_ratio(color, surface) >= CONTRAST_TEXT_MIN {
+fn nearest_lightness(color: Hsla, surface: Hsla, minimum: f32) -> Hsla {
+    if contrast_ratio(color, surface) >= minimum {
         return color;
     }
     let mut readable = text_on_aa(surface).l;
@@ -260,7 +266,7 @@ fn readable_user_color(color: Hsla, surface: Hsla) -> Hsla {
     // 16 halvings resolve lightness to 1/65536, far below one 8-bit step.
     for _ in 0..16 {
         let l = (readable + unreadable) * 0.5;
-        if contrast_ratio(Hsla { l, ..color }, surface) >= CONTRAST_TEXT_MIN {
+        if contrast_ratio(Hsla { l, ..color }, surface) >= minimum {
             readable = l;
         } else {
             unreadable = l;
@@ -272,10 +278,47 @@ fn readable_user_color(color: Hsla, surface: Hsla) -> Hsla {
     }
 }
 
+/// The resolved custom or theme-file palette, with the subtle rule a custom
+/// theme derives from it.
+struct CachedPalette {
+    entries: settings::GeneratedPalette,
+    border_subtle: Hsla,
+}
+
+/// The subtle rule for a generated palette: its hover fill moved just far
+/// enough to show on that fill, so it also shows on every surface behind it.
+fn generated_border_subtle(hover: Hsla) -> Hsla {
+    nearest_lightness(hover, hover, CONTRAST_SUBTLE_RULE_MIN)
+}
+
+/// Raise a generated palette's muted text and border to the floors the
+/// built-in themes keep on `bg_hover`, the surface closest to them, and keep
+/// secondary text a step stronger than muted text. The small margins cover
+/// rounding to 8-bit hex.
+pub fn qualify_generated_palette(
+    mut palette: settings::GeneratedPalette,
+) -> settings::GeneratedPalette {
+    const SECONDARY_OVER_MUTED: f32 = 1.2;
+    let Some(hover) = hex_to_hsla(&palette.bg_hover) else {
+        return palette;
+    };
+    // Returns the contrast the entry ends up with.
+    let raise = |entry: &mut String, minimum: f32| {
+        let color = nearest_lightness(hex_to_hsla(entry)?, hover, minimum);
+        *entry = settings::hsl_to_hex(color.h, color.s, color.l);
+        Some(contrast_ratio(color, hover))
+    };
+    if let Some(muted) = raise(&mut palette.text_muted, CONTRAST_TEXT_MIN + 0.05) {
+        raise(&mut palette.text_secondary, muted * SECONDARY_OVER_MUTED);
+    }
+    raise(&mut palette.border, CONTRAST_RULE_MIN + 0.05);
+    palette
+}
+
 /// Get the generated palette for the resolved custom theme, cached per theme
 /// cache key so a palette is generated (and cloned out of settings) at most
 /// once per theme change instead of once per color lookup.
-fn cached_palette() -> Rc<settings::GeneratedPalette> {
+fn cached_palette() -> Rc<CachedPalette> {
     let key = theme_cache_key();
     PALETTE_CACHE.with(|cache| {
         {
@@ -287,10 +330,16 @@ fn cached_palette() -> Rc<settings::GeneratedPalette> {
             }
         }
 
-        let palette = Rc::new(if current_theme() == ThemeMode::ThemeFile {
+        let entries = if current_theme() == ThemeMode::ThemeFile {
             settings::get_custom_theme_file_palette().unwrap_or_else(settings::get_custom_palette)
         } else {
             settings::get_custom_palette()
+        };
+        let palette = Rc::new(CachedPalette {
+            border_subtle: generated_border_subtle(
+                hex_to_hsla(&entries.bg_hover).unwrap_or(DARK_HOVER),
+            ),
+            entries,
         });
         *cache.borrow_mut() = Some((key, Rc::clone(&palette)));
         palette
@@ -329,7 +378,7 @@ impl PaletteSlot {
 
 /// Get a color from the generated custom theme palette
 fn custom_color(slot: PaletteSlot, fallback: Hsla) -> Hsla {
-    hex_to_hsla(slot.hex(&cached_palette())).unwrap_or(fallback)
+    hex_to_hsla(slot.hex(&cached_palette().entries)).unwrap_or(fallback)
 }
 
 /// Dispatch color based on current theme.
@@ -1313,7 +1362,8 @@ pub fn border_subtle() -> Hsla {
         ThemeMode::Dark => DARK_BORDER_SUBTLE,
         ThemeMode::Light => hsla(0.0, 0.0, 0.84, 1.0),
         ThemeMode::Midnight => hsla(240.0 / 360.0, 0.08, 0.17, 1.0),
-        ThemeMode::Custom | ThemeMode::ThemeFile => {
+        ThemeMode::Custom => cached_palette().border_subtle,
+        ThemeMode::ThemeFile => {
             if is_light_surface() {
                 hsla(0.0, 0.0, 0.84, 1.0)
             } else {
@@ -2847,6 +2897,48 @@ mod palette_tests {
         for surface in stack(&DARK_SURFACES) {
             let hovered = opaque_composite(surface, hsla(0.0, 0.0, 1.0, 0.06));
             assert!(contrast_ratio(hovered, surface) >= 1.1, "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn generated_palettes_keep_the_built_in_contrast_floors() {
+        for is_light in [false, true] {
+            for saturation in [0.0, 0.15, 1.0] {
+                for step in 0..12 {
+                    let palette = settings::CustomTheme {
+                        base_color: settings::hsl_to_hex(step as f32 / 12.0, 0.8, 0.6),
+                        is_light,
+                        saturation,
+                    }
+                    .generate_palette();
+                    let color = |hex: &str| hex_to_hsla(hex).expect("generated hex should parse");
+                    let hover = color(&palette.bg_hover);
+                    let subtle = generated_border_subtle(hover);
+                    let context = format!("light={is_light} sat={saturation} hue={step}");
+                    for surface in [
+                        color(&palette.bg_void),
+                        color(&palette.bg_plate),
+                        color(&palette.bg_surface),
+                        color(&palette.bg_elevated),
+                        hover,
+                    ] {
+                        let muted = contrast_ratio(color(&palette.text_muted), surface);
+                        assert!(muted >= CONTRAST_TEXT_MIN, "{context} muted {muted}");
+                        let secondary = contrast_ratio(color(&palette.text_secondary), surface);
+                        assert!(
+                            secondary >= muted,
+                            "{context} secondary {secondary} {muted}"
+                        );
+                        let border = contrast_ratio(color(&palette.border), surface);
+                        assert!(border >= CONTRAST_RULE_MIN, "{context} border {border}");
+                        let subtle = contrast_ratio(subtle, surface);
+                        assert!(
+                            (CONTRAST_SUBTLE_RULE_MIN..border).contains(&subtle),
+                            "{context} subtle {subtle} border {border}"
+                        );
+                    }
+                }
+            }
         }
     }
 
