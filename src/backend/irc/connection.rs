@@ -1277,11 +1277,7 @@ fn handle_session_channel_joined(channel: String, announce: bool) {
                 }
                 Err(e) => {
                     crate::log_irc!(warn, "Gap-fill failed for {}: {}", channel, e);
-                    add_history_error_message(
-                        &channel,
-                        "Recent messages could not be recovered after reconnect.",
-                        &e,
-                    );
+                    add_gap_fill_error_message(&channel, &e);
                 }
             }
             return;
@@ -1313,6 +1309,8 @@ fn handle_session_channel_joined(channel: String, announce: bool) {
                         "Showing cached history because recent messages could not be loaded.",
                         error,
                     );
+                } else {
+                    remove_history_error_message(&channel);
                 }
 
                 crate::log_irc!(

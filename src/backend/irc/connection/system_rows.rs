@@ -375,15 +375,64 @@ pub(super) fn add_connection_status_message(channel: &str, text: &str, status: &
     );
 }
 
+/// Row id for a channel's failed history load. It names the channel because
+/// shaped layouts are cached by row id across channels.
+fn history_error_row_id(channel: &str) -> String {
+    format!("history_error_{channel}")
+}
+
+/// Report a failed history load. The channel keeps one such row: startup and
+/// the first join can both fail, and the second report says nothing new.
 pub(super) fn add_history_error_message(channel: &str, prefix: &str, error: &str) {
+    add_history_error_row(channel, prefix, error, Some(history_error_row_id(channel)));
+}
+
+/// Report messages missed during an outage that could not be recovered. Each
+/// outage is its own event, so each gets a row.
+pub(super) fn add_gap_fill_error_message(channel: &str, error: &str) {
+    add_history_error_row(
+        channel,
+        "Recent messages could not be recovered after reconnect.",
+        error,
+        None,
+    );
+}
+
+fn add_history_error_row(channel: &str, prefix: &str, error: &str, id: Option<String>) {
     let detail = crate::backend::bridge::trim_error_detail(error, 180, "Unknown network error");
     let text = format!("{prefix} {detail}");
-    add_system_message(
+    let kind = SystemMessageType::Error {
+        message: text.clone(),
+    };
+    let Some(highlight) = generic_system_message_filter_highlight(channel, &text, &kind) else {
+        return;
+    };
+    add_system_row(SystemRow {
+        highlight,
+        id,
+        ..SystemRow::new(channel, &text, kind)
+    });
+}
+
+/// Take the failed-load row away once the channel's history has loaded.
+pub(super) fn remove_history_error_message(channel: &str) {
+    let row_id = history_error_row_id(channel);
+    let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
+    let removed = CHAT_MESSAGES
+        .get_mut(channel)
+        .is_some_and(|mut buffer| buffer.remove_by_id(&row_id));
+    drop(visibility_commit);
+    if !removed {
+        return;
+    }
+    // A later failure reuses the id with other text.
+    crate::components::chat::canvas_renderer::global_layout_cache::clear_layouts_for_messages(
+        &HashSet::from([Arc::<str>::from(row_id)]),
+    );
+    bump_chat_version();
+    crate::backend::observers::get_observer_registry().notify(
         channel,
-        &text,
-        SystemMessageType::Error {
-            message: text.clone(),
-        },
+        crate::backend::observers::ChannelEvent::MessagesRetokenized,
     );
 }
 
@@ -434,7 +483,7 @@ pub fn insert_local_message(channel: &str, mut message: ChatMessage) {
 
 #[cfg(test)]
 mod tests {
-    use super::{take_pending_monitored_notice, unify_monitored_user_message};
+    use super::*;
     use core::prelude::v1::test;
 
     #[test]
@@ -444,5 +493,36 @@ mod tests {
         assert!(take_pending_monitored_notice("Early_Notice", "msg-1"));
         assert!(!take_pending_monitored_notice("early_notice", "msg-1"));
         assert!(!unify_monitored_user_message("early_notice", " "));
+    }
+
+    #[test]
+    fn a_channel_shows_one_history_error_until_its_history_loads() {
+        let channel = "history_error_rows";
+        let rows = || {
+            CHAT_MESSAGES.get(channel).map_or_else(Vec::new, |buffer| {
+                buffer
+                    .iter()
+                    .map(|row| row.content.to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let fail = |error: &str| {
+            add_history_error_message(channel, "Recent messages could not be loaded.", error);
+        };
+
+        fail("timed out");
+        fail("refused");
+        assert_eq!(rows(), ["Recent messages could not be loaded. timed out"]);
+
+        add_gap_fill_error_message(channel, "timed out");
+        add_gap_fill_error_message(channel, "timed out");
+        assert_eq!(rows().len(), 3, "each outage is reported");
+
+        remove_history_error_message(channel);
+        assert!(rows().iter().all(|row| row.contains("after reconnect")));
+
+        fail("refused");
+        assert_eq!(rows().len(), 3, "a later failure is reported again");
+        CHAT_MESSAGES.remove(channel);
     }
 }

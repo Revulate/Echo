@@ -505,6 +505,8 @@ pub(super) async fn load_channel_history_async(channel: &str) {
                         "Showing cached history because recent messages could not be loaded.",
                         error,
                     );
+                } else {
+                    remove_history_error_message(channel);
                 }
 
                 crate::log_irc!(
