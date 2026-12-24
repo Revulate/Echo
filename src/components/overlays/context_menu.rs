@@ -211,6 +211,8 @@ pub enum ContextMenuType {
         embed_id: u32,
         resource_key: crate::backend::link_types::ResourceKey,
         preview_visible: bool,
+        /// The split a linked Twitch channel opens next to.
+        source_split_id: Option<SplitId>,
     },
     Selection {
         text: String,
@@ -227,8 +229,8 @@ pub enum ContextMenuType {
         display_name: String,
         user_id: Option<String>,
         channel: String,
-        /// The split "Mention user" types into; without one, any tab that
-        /// shows the channel.
+        /// The split "Mention user" types into and the user's own chat opens
+        /// next to; without one, any tab that shows the channel.
         source_split_id: Option<SplitId>,
         show_user_card: bool,
     },
@@ -336,6 +338,7 @@ impl ContextMenuState {
                 embed_id,
                 resource_key,
                 preview_visible,
+                source_split_id: None,
             },
             ..Self::default()
         }
@@ -400,9 +403,12 @@ impl ContextMenuState {
         }
     }
 
-    /// Type a user menu's mention into this split.
-    pub fn mentioning_in(mut self, split_id: SplitId) -> Self {
+    /// Let a user or link menu act on, or next to, this split.
+    pub fn in_split(mut self, split_id: SplitId) -> Self {
         if let ContextMenuType::Chatter {
+            source_split_id, ..
+        }
+        | ContextMenuType::Link {
             source_split_id, ..
         } = &mut self.menu_type
         {
@@ -929,7 +935,15 @@ impl ContextMenu {
                 embed_id,
                 resource_key,
                 preview_visible,
-            } => self.build_link_menu(url, message_id, *embed_id, resource_key, *preview_visible),
+                source_split_id,
+            } => self.build_link_menu(
+                url,
+                message_id,
+                *embed_id,
+                resource_key,
+                *preview_visible,
+                *source_split_id,
+            ),
             ContextMenuType::Selection { text } => self.build_selection_menu(text),
             ContextMenuType::Composer {
                 split_id,
@@ -1301,6 +1315,7 @@ impl ContextMenu {
         embed_id: u32,
         resource_key: &crate::backend::link_types::ResourceKey,
         preview_visible: bool,
+        source_split_id: Option<SplitId>,
     ) -> Vec<ContextMenuItem> {
         let url = url.to_string();
         let message_id = message_id.to_string();
@@ -1339,14 +1354,19 @@ impl ContextMenu {
                     }),
                 ],
             ),
-            ContextMenuItem::divider(),
-            ContextMenuItem::action("Copy link", {
-                let url = url.clone();
-                move || {
-                    utils::copy_text(&url);
-                }
-            }),
         ];
+        if let Some(login) = utils::channel_input::twitch_channel_from_url(&url) {
+            let mut places = open_channel_items(&login, source_split_id);
+            places.extend(player_items(&login));
+            items.push(ContextMenuItem::submenu("Open channel in", places));
+        }
+        items.push(ContextMenuItem::divider());
+        items.push(ContextMenuItem::action("Copy link", {
+            let url = url.clone();
+            move || {
+                utils::copy_text(&url);
+            }
+        }));
 
         if embed_id == crate::backend::upload_history::UPLOAD_LINK_NO_PREVIEW
             || crate::backend::upload_history::is_known_upload_deletion_url(&url)
@@ -1901,6 +1921,49 @@ fn emote_url_action(label: String, url: String, action: EmoteLinkAction) -> Cont
             utils::copy_text(&url);
         }),
     }
+}
+
+/// The places in Echo `login`'s chat can open.
+fn open_channel_items(login: &str, source_split_id: Option<SplitId>) -> Vec<ContextMenuItem> {
+    use backend::ui_actions::{ChannelPlacement, push_pending_channel_open};
+
+    let open_at = |label, placement| {
+        let login = login.to_string();
+        ContextMenuItem::action(label, move || {
+            push_pending_channel_open(login.clone(), placement);
+        })
+    };
+    let popup_login = login.to_string();
+    vec![
+        open_at("New tab", ChannelPlacement::Tab { fill_split: None }),
+        open_at("New split", ChannelPlacement::SplitBeside(source_split_id)),
+        ContextMenuItem::action("New window", move || {
+            backend::push_ui_action(backend::UiAction::OpenChannelPopup {
+                channel: popup_login.clone(),
+            });
+        }),
+    ]
+}
+
+/// The external players `login`'s stream can open in.
+fn player_items(login: &str) -> Vec<ContextMenuItem> {
+    let streamlink_login = login.to_string();
+    let mut items = vec![
+        ContextMenuItem::divider(),
+        ContextMenuItem::action("Streamlink", move || {
+            backend::commands::launch_streamlink_with_toast(&streamlink_login);
+        }),
+    ];
+    if let Some(player_path) = backend::settings::get_enabled_custom_player_path() {
+        let login = login.to_string();
+        items.push(ContextMenuItem::action("Custom player", move || {
+            backend::commands::launch_stream_player(
+                &login,
+                backend::commands::StreamPlayer::Custom(player_path.clone()),
+            );
+        }));
+    }
+    items
 }
 
 fn queue_confirm_open_link(url: String) {

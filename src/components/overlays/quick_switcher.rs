@@ -78,7 +78,10 @@ impl QuickSwitchSelection {
                 split_path,
             } => crate::backend::push_pending_quick_switch(tab_index, split_path),
             Self::FollowedLive { login, fill_split } => {
-                crate::backend::ui_actions::push_pending_followed_channel_open(login, fill_split);
+                crate::backend::ui_actions::push_pending_channel_open(
+                    login,
+                    crate::backend::ui_actions::ChannelPlacement::Tab { fill_split },
+                );
             }
         }
     }

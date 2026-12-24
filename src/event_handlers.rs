@@ -425,7 +425,7 @@ pub fn register_event_handlers(element: Stateful<Div>, cx: &mut Context<EchoApp>
                                 crate::components::overlays::QuickSwitchSelection::FollowedLive {
                                     login,
                                     fill_split,
-                                } => this.open_followed_channel(login, fill_split, cx),
+                                } => this.open_channel_in_tab(login, fill_split, cx),
                             }
                         }
                         cx.notify();
@@ -1498,11 +1498,7 @@ fn open_custom_player_for_active_channel(app: &mut EchoApp, cx: &mut Context<Ech
         warn_no_active_channel(app, cx, "Open channel in custom player");
         return;
     };
-    let Some(player_path) = backend::settings::get_use_custom_player()
-        .then(backend::settings::get_custom_player_path)
-        .flatten()
-        .filter(|path| !path.trim().is_empty())
-    else {
+    let Some(player_path) = backend::settings::get_enabled_custom_player_path() else {
         app.overlay_manager.update(cx, |manager, cx| {
             manager.push_toast(
                 crate::components::overlays::Toast::warning("Custom player is not configured")

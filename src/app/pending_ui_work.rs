@@ -49,7 +49,7 @@ impl EchoApp {
         processed |= self.drain_uploaded_links(cx);
         processed |= self.drain_mentions(cx);
         processed |= self.drain_open_new_tab_request(cx);
-        processed |= self.drain_followed_channel_opens(cx);
+        processed |= self.drain_channel_opens(cx);
         processed |= self.process_pending_chatterino_import(cx);
         processed |= self.drain_bulk_tab_closes(cx);
         processed |= self.offer_closed_tab_undo(cx);
@@ -581,12 +581,21 @@ impl EchoApp {
         processed
     }
 
-    /// Open channels picked from the followed-live list.
-    fn drain_followed_channel_opens(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Open channels picked from the followed-live list or a context menu.
+    fn drain_channel_opens(&mut self, cx: &mut Context<Self>) -> bool {
+        use backend::ui_actions::ChannelPlacement;
+
         let mut processed = false;
-        for open in backend::ui_actions::drain_pending_followed_channel_opens() {
+        for open in backend::ui_actions::drain_pending_channel_opens() {
             processed = true;
-            self.open_followed_channel(open.login, open.fill_split, cx);
+            match open.placement {
+                ChannelPlacement::Tab { fill_split } => {
+                    self.open_channel_in_tab(open.login, fill_split, cx);
+                }
+                ChannelPlacement::SplitBeside(split_id) => {
+                    self.open_channel_in_new_split(open.login, split_id, cx);
+                }
+            }
         }
 
         processed

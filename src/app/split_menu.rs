@@ -355,12 +355,7 @@ impl EchoApp {
             .header_collapsed_at_path(path_key.as_slice())
             .unwrap_or(false);
 
-        let custom_player_path = crate::backend::settings::get_use_custom_player()
-            .then(|| {
-                crate::backend::settings::get_custom_player_path()
-                    .filter(|path| !path.trim().is_empty())
-            })
-            .flatten();
+        let custom_player_path = backend::settings::get_enabled_custom_player_path();
         let shortcut_for = |action: crate::backend::hotkeys::HotkeyAction| {
             crate::backend::hotkeys::get_binding(action)
                 .map(|binding| SharedString::from(binding.to_display()))
@@ -815,19 +810,7 @@ impl EchoApp {
                                         }
                                     }
                                     SplitMenuAction::OpenStreamlink => {
-                                        if let Some(quality) =
-                                            backend::commands::launch_stream_player(
-                                                &ch,
-                                                backend::commands::StreamPlayer::Streamlink,
-                                            )
-                                        {
-                                            backend::push_ui_action(backend::UiAction::ShowSuccessToast {
-                                                message: format!(
-                                                    "Launching Streamlink for #{ch} ({quality})"
-                                                ),
-                                                detail: None,
-                                            });
-                                        }
+                                        backend::commands::launch_streamlink_with_toast(&ch);
                                     }
                                     SplitMenuAction::CloseSplit => {
                                         this.overlay_manager

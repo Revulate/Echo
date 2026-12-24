@@ -6,6 +6,7 @@ const CHANNEL_PATH_PREFIXES: &[&str] = &["popout/", "moderator/", "embed/", "sub
 /// First twitch.tv path segments that are site pages, not channels.
 const NON_CHANNEL_PATHS: &[&str] = &[
     "bits",
+    "collections",
     "directory",
     "downloads",
     "drops",
@@ -17,11 +18,14 @@ const NON_CHANNEL_PATHS: &[&str] = &[
     "messages",
     "p",
     "prime",
+    "products",
+    "redeem",
     "search",
     "settings",
     "signup",
     "store",
     "subscriptions",
+    "team",
     "turbo",
     "videos",
     "wallet",
@@ -100,6 +104,21 @@ pub fn normalize_channel_input(raw: &str) -> Result<String, ChannelInputError> {
     }
 }
 
+/// The channel a Twitch web address belongs to, or `None` for other sites and
+/// for Twitch pages that are not about one channel.
+pub fn twitch_channel_from_url(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    let is_twitch = matches!(parsed.scheme(), "http" | "https")
+        && matches!(
+            parsed.host_str()?,
+            "twitch.tv" | "www.twitch.tv" | "m.twitch.tv" | "go.twitch.tv"
+        );
+    if !is_twitch {
+        return None;
+    }
+    normalize_channel_input(&format!("https://twitch.tv{}", parsed.path())).ok()
+}
+
 /// Twitch login charset: 1-25 of `[a-z0-9_]`. Safe as a file name or a URL
 /// path segment as-is.
 pub fn is_valid_twitch_login(login: &str) -> bool {
@@ -154,6 +173,30 @@ mod tests {
                 Err(ChannelInputError::Invalid),
                 "{input}"
             );
+        }
+    }
+
+    #[test]
+    fn channel_links_name_their_channel() {
+        for (url, channel) in [
+            ("https://www.twitch.tv/xqc", Some("xqc")),
+            ("https://twitch.tv/XQC/", Some("xqc")),
+            ("http://m.twitch.tv/xqc?tt_medium=share#chat", Some("xqc")),
+            ("https://go.twitch.tv/xqc", Some("xqc")),
+            ("https://WWW.Twitch.TV/xqc/videos?filter=all", Some("xqc")),
+            ("https://www.twitch.tv/popout/xqc/chat", Some("xqc")),
+            ("https://www.twitch.tv/", None),
+            ("https://www.twitch.tv/videos/123456", None),
+            ("https://www.twitch.tv/directory/category/chess", None),
+            ("https://www.twitch.tv/team/some_team", None),
+            ("https://clips.twitch.tv/SomeClip", None),
+            ("https://dashboard.twitch.tv/u/xqc", None),
+            ("https://twitch.tv.example.com/xqc", None),
+            ("https://example.com/twitch.tv/xqc", None),
+            ("ftp://twitch.tv/xqc", None),
+            ("xqc", None),
+        ] {
+            assert_eq!(twitch_channel_from_url(url).as_deref(), channel, "{url}");
         }
     }
 

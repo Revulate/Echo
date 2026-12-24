@@ -604,16 +604,26 @@ static PENDING_OPEN_NEW_TAB: AtomicUsize = AtomicUsize::new(0);
 /// Global queue for pending quick-switch requests.
 static PENDING_QUICK_SWITCHES: LazyLock<RwLock<Vec<PendingQuickSwitch>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
-/// Followed live channels picked in the quick switcher.
-static PENDING_FOLLOWED_CHANNEL_OPENS: LazyLock<RwLock<Vec<PendingFollowedChannelOpen>>> =
+/// Channels picked in the quick switcher, a context menu or a live alert.
+static PENDING_CHANNEL_OPENS: LazyLock<RwLock<Vec<PendingChannelOpen>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// A followed live channel to open: in `fill_split` while that split is still
-/// empty, otherwise in a new tab (or where it is already open).
+/// Where a channel opens in the main window.
+#[derive(Clone, Copy, Debug)]
+pub enum ChannelPlacement {
+    /// In `fill_split` while that split is still empty, otherwise where the
+    /// channel is already open, otherwise in a new tab.
+    Tab { fill_split: Option<SplitId> },
+    /// In a new split next to this one, or next to the active split when the
+    /// active tab does not have it.
+    SplitBeside(Option<SplitId>),
+}
+
+/// A channel to open and focus.
 #[derive(Clone, Debug)]
-pub struct PendingFollowedChannelOpen {
+pub struct PendingChannelOpen {
     pub login: String,
-    pub fill_split: Option<SplitId>,
+    pub placement: ChannelPlacement,
 }
 static PENDING_COMPOSER_EDITS: LazyLock<RwLock<Vec<PendingComposerEdit>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
@@ -992,19 +1002,18 @@ pub fn drain_pending_quick_switches() -> Vec<PendingQuickSwitch> {
     drain(&PENDING_QUICK_SWITCHES)
 }
 
-/// Ask the app to open a live channel and focus it: a followed one, or one
-/// that raised a live alert.
-pub fn push_pending_followed_channel_open(login: String, fill_split: Option<SplitId>) {
+/// Ask the app to open a channel and focus it.
+pub fn push_pending_channel_open(login: String, placement: ChannelPlacement) {
     enqueue_bounded(
-        &PENDING_FOLLOWED_CHANNEL_OPENS,
-        PendingFollowedChannelOpen { login, fill_split },
+        &PENDING_CHANNEL_OPENS,
+        PendingChannelOpen { login, placement },
         8,
     );
     crate::managers::frame_rate_controller::record_activity();
 }
 
-pub fn drain_pending_followed_channel_opens() -> Vec<PendingFollowedChannelOpen> {
-    drain(&PENDING_FOLLOWED_CHANNEL_OPENS)
+pub fn drain_pending_channel_opens() -> Vec<PendingChannelOpen> {
+    drain(&PENDING_CHANNEL_OPENS)
 }
 
 #[cfg(test)]

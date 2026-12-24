@@ -533,7 +533,7 @@ impl CanvasMessageList {
                             self.channel_name.clone(),
                             false,
                         )
-                        .mentioning_in(self.source_split_id),
+                        .in_split(self.source_split_id),
                     );
                     return;
                 }
@@ -548,7 +548,7 @@ impl CanvasMessageList {
                             self.channel_name.clone(),
                             false,
                         )
-                        .mentioning_in(self.source_split_id),
+                        .in_split(self.source_split_id),
                     );
                     return;
                 }
@@ -584,13 +584,16 @@ impl CanvasMessageList {
                 HitboxKind::Url { url, embed_id, .. }
                 | HitboxKind::EmbedPreview { url, embed_id, .. }
                 | HitboxKind::MediaInspector { url, embed_id, .. } => {
-                    object_menu = Some(ContextMenuState::open_link(
-                        x,
-                        y,
-                        url.to_string(),
-                        hitbox.message_id.to_string(),
-                        *embed_id,
-                    ));
+                    object_menu = Some(
+                        ContextMenuState::open_link(
+                            x,
+                            y,
+                            url.to_string(),
+                            hitbox.message_id.to_string(),
+                            *embed_id,
+                        )
+                        .in_split(self.source_split_id),
+                    );
                 }
                 _ => {}
             }

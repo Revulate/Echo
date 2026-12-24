@@ -9356,6 +9356,16 @@ pub fn get_custom_player_path() -> Option<String> {
     SETTINGS.lock_or_recover().custom_player_path.clone()
 }
 
+/// The custom player to offer: its path while it is switched on and set.
+pub fn get_enabled_custom_player_path() -> Option<String> {
+    let settings = SETTINGS.lock_or_recover();
+    settings
+        .use_custom_player
+        .then(|| settings.custom_player_path.clone())
+        .flatten()
+        .filter(|path| !path.trim().is_empty())
+}
+
 /// Set custom player path
 pub fn set_custom_player_path(path: Option<String>) {
     if let Err(err) = set_custom_player_path_checked(path) {

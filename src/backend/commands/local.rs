@@ -492,6 +492,16 @@ pub fn launch_stream_player(channel: &str, player: StreamPlayer) -> Option<Strin
     Some(quality)
 }
 
+/// Launch `channel` in Streamlink from a menu and say so in a toast.
+pub fn launch_streamlink_with_toast(channel: &str) {
+    if let Some(quality) = launch_stream_player(channel, StreamPlayer::Streamlink) {
+        crate::backend::push_ui_action(crate::backend::UiAction::ShowSuccessToast {
+            message: format!("Launching Streamlink for #{channel} ({quality})"),
+            detail: None,
+        });
+    }
+}
+
 fn report_player_failure(message: &str, channel: &str, error: String) {
     crate::log_ui!(warn, "{message} for #{channel}: {error}");
     crate::backend::push_ui_action(crate::backend::UiAction::ShowWarningToast {

@@ -597,7 +597,7 @@ fn open_notification_target(
     app_state: &Entity<AppState>,
     cx: &mut AsyncApp,
 ) {
-    use backend::ui_actions::{NotificationTarget, push_pending_followed_channel_open};
+    use backend::ui_actions::{ChannelPlacement, NotificationTarget, push_pending_channel_open};
 
     let (channel, message_id) = match target {
         NotificationTarget::App => {
@@ -628,7 +628,7 @@ fn open_notification_target(
     cx.update(crate::components::ui::bring_main_window_forward);
     match message_id {
         Some(message_id) if in_tab => backend::push_pending_search_jump(channel, message_id),
-        _ => push_pending_followed_channel_open(channel, None),
+        _ => push_pending_channel_open(channel, ChannelPlacement::Tab { fill_split: None }),
     }
 }
 

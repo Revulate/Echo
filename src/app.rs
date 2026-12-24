@@ -2414,10 +2414,10 @@ impl EchoApp {
         true
     }
 
-    /// Open a followed live channel picked in the quick switcher: in
-    /// `fill_split` while that split is still empty, otherwise where it is
-    /// already open, otherwise in a new tab. The opened split takes focus.
-    pub(crate) fn open_followed_channel(
+    /// Open a channel in `fill_split` while that split is still empty,
+    /// otherwise where it is already open, otherwise in a new tab. The opened
+    /// split takes focus.
+    pub(crate) fn open_channel_in_tab(
         &mut self,
         login: String,
         fill_split: Option<SplitId>,
@@ -2445,6 +2445,34 @@ impl EchoApp {
             .active_tab()
             .valid_active_split_path();
         self.set_channel_for_path(path, login, cx);
+    }
+
+    /// Open a channel in a new split to the right of `source`, or of the
+    /// active split when the active tab does not hold `source`.
+    fn open_channel_in_new_split(
+        &mut self,
+        login: String,
+        source: Option<SplitId>,
+        cx: &mut Context<Self>,
+    ) {
+        let source = source.filter(|split_id| {
+            self.app_state
+                .read(cx)
+                .active_tab()
+                .split_path_for_id(*split_id)
+                .is_some()
+        });
+        let path = match source {
+            Some(split_id) => self.create_placeholder_split_adjacent_to_split(
+                split_id,
+                AddSplitDirection::Right,
+                cx,
+            ),
+            None => self.create_placeholder_split_adjacent_to_active(AddSplitDirection::Right, cx),
+        };
+        if let Some(path) = path {
+            self.set_channel_for_path(path, login, cx);
+        }
     }
 
     /// Keep visible Live now lists current. A new list version re-reads an
