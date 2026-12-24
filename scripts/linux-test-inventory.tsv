@@ -222,6 +222,7 @@ core_test	crates/echo-core/src/filtered_rows.rs	clearing_the_chat_clears_the_kep
 core_test	crates/echo-core/src/filtered_rows.rs	moderation_and_blocks_reach_kept_rows
 core_test	crates/echo-core/src/filtered_rows.rs	older_history_is_filtered_in_place
 core_test	crates/echo-core/src/filtered_rows.rs	removed_and_replaced_rows_follow_the_channel
+core_test	crates/echo-core/src/filtered_rows.rs	rows_that_came_after_a_removal_are_not_marked
 core_test	crates/echo-core/src/filtered_rows.rs	shown_rows_alternate_their_stripe
 core_test	crates/echo-core/src/filtered_rows.rs	shown_rows_outlive_the_channel_buffer
 core_test	crates/echo-core/src/followed_live.rs	followed_live_carry_selection_follows_the_row
@@ -508,6 +509,7 @@ text_core_test	crates/echo-text-core/src/timestamp.rs	serde_shapes_preserve_lega
 root_test	src/app.rs	a_channel_named_like_a_special_split_is_not_that_split
 root_test	src/app.rs	a_channel_target_can_be_limited_to_splits_whose_filters_accept
 root_test	src/app.rs	a_watching_split_is_a_target_for_the_channel_it_follows
+root_test	src/app/pending_ui_work.rs	a_closed_channel_is_named_as_its_split_was
 root_test	src/app/split_menu.rs	dividers_separate_present_sections_only
 root_test	src/app/split_menu.rs	filters_toggle_in_list_order_and_drop_deleted_ones
 root_test	src/app/split_menu.rs	the_filter_page_offers_what_applies
@@ -832,6 +834,7 @@ root_test	src/backend/settings.rs	export_scrubs_uploader_headers_and_proxy_crede
 root_test	src/backend/settings.rs	future_switch_on_style_falls_back_to_neutral
 root_test	src/backend/settings.rs	import_keeps_current_launch_settings
 root_test	src/backend/settings.rs	import_keeps_current_paths_uploader_and_proxy
+root_test	src/backend/settings.rs	import_never_turns_the_history_services_back_on
 root_test	src/backend/settings.rs	imported_display_options_change_the_defaults_once
 root_test	src/backend/settings.rs	launch_setting_keys_match_serialized_fields
 root_test	src/backend/settings.rs	placeholder_uploader_key_is_disabled_during_runtime_normalization
@@ -995,6 +998,7 @@ root_test	src/components/chat/canvas_renderer/tooltip.rs	a_localized_display_nam
 root_test	src/components/chat/canvas_renderer/tooltip.rs	every_hitbox_with_a_tooltip_renders_one
 root_test	src/components/chat/canvas_renderer/tooltip.rs	hitboxes_without_tooltip_content_count_as_no_tooltip
 root_test	src/components/chat/channel_popup.rs	requests_route_by_split_id_and_by_channel_only_without_one
+root_test	src/components/chat/chat_header_renderer.rs	a_feed_shows_no_moderation_chip
 root_test	src/components/chat/chat_header_renderer.rs	header_row_fits_with_the_pin_at_every_split_width
 root_test	src/components/chat/chat_header_renderer.rs	live_header_metadata_hides_with_streamer_mode_stats
 root_test	src/components/chat/chat_header_renderer.rs	offline_header_metadata_has_content_only_with_a_category
@@ -1280,6 +1284,8 @@ root_test	src/managers/tab_manager.rs	drop_zones_follow_the_axis_the_tabs_run_in
 root_test	src/managers/tab_manager.rs	middle_click_closes_only_without_travel
 root_test	src/managers/tab_manager.rs	released_pending_drag_cannot_promote_on_a_later_hover
 root_test	src/state/app_state.rs	a_tab_is_marked_for_what_its_filtered_splits_show
+root_test	src/state/chat_backend.rs	a_removal_leaves_out_the_rows_that_followed_it
+root_test	src/state/chat_backend.rs	a_wave_of_bans_is_one_append
 root_test	src/state/chat_observer.rs	dropped_decoration_event_is_reported
 root_test	src/state/chat_observer.rs	event_notifies_after_it_is_queued
 root_test	src/state/chat_observer.rs	test_backpressure_reports_dropped_events
@@ -1420,7 +1426,7 @@ chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_force_
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_growth_respects_hysteresis_threshold
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_shrink_respects_hysteresis_threshold
 summary	contract_tools	38
-summary	root_tests	825
+summary	root_tests	830
 summary	cache_preload_tool_tests	1
 summary	autocomplete_core_tests	30
 summary	cache_policy_tests	20
@@ -1429,7 +1435,7 @@ summary	cosmetics_core_tests	6
 summary	emote_core_tests	15
 summary	link_core_tests	38
 summary	media_cache_tests	59
-summary	core_tests	317
+summary	core_tests	318
 summary	render_core_tests	47
 summary	text_core_tests	33
 summary	root_doctests_runnable	3
