@@ -10,10 +10,11 @@
 //! The pacer only decides how many leading rows of the current message list
 //! are visible. It never reorders, drops or edits rows; the caller shows that
 //! prefix of its list. A steady stream releases immediately because its rows
-//! accrue release allowance as fast as they arrive. No row is held longer
-//! than [`MAX_HOLD`], and rows the caller marks urgent (the user's own
-//! messages, moderation notices) release at once together with every row
-//! before them, so order is kept.
+//! accrue release allowance as fast as they arrive, and a row that lands up to
+//! [`RELEASE_TOLERANCE`] before its allowance is complete is not held for the
+//! difference. No row is held longer than [`MAX_HOLD`], and rows the caller
+//! marks urgent (the user's own messages, moderation notices) release at once
+//! together with every row before them, so order is kept.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -29,6 +30,12 @@ pub const RATE_WINDOW: Duration = Duration::from_secs(6);
 /// reaches the view in a few pieces milliseconds apart; counting the earlier
 /// pieces as past traffic would inflate the rate.
 pub const BATCH_GAP: Duration = Duration::from_millis(50);
+/// A row arriving while nothing is held shows at once when its allowance is
+/// at most this far from complete: about one frame at 60 Hz. Ordinary network
+/// jitter would otherwise hold most rows of a steady stream, and every held
+/// row costs a wake and a draw of its own. Rows already held keep the exact
+/// pace, so a burst plays out unchanged.
+pub const RELEASE_TOLERANCE: Duration = Duration::from_millis(16);
 /// Shortest wake interval the pacer asks for, about one frame at 120-144 Hz.
 pub const MIN_WAKE: Duration = Duration::from_millis(6);
 /// Longest wake interval while rows are held, so a stale rate estimate is
@@ -170,6 +177,12 @@ impl RevealPacer {
             .take_while(|&&at| now.saturating_duration_since(at) >= MAX_HOLD)
             .count();
         release = release.max(overdue);
+        if release == 0
+            && !was_holding
+            && (1.0 - self.allowance) / rate <= RELEASE_TOLERANCE.as_secs_f64()
+        {
+            release = 1;
+        }
         self.allowance = (self.allowance - release as f64).max(0.0);
         self.release(release);
         visible += release;
@@ -277,6 +290,45 @@ mod tests {
         }
         // About two arrival groups (~200 ms): the cost of evening them out.
         assert!(max_held <= 4, "held {max_held} rows of a steady stream");
+    }
+
+    /// Feed one row every 50 ms, up to 15 ms late, through a list of at most
+    /// `capacity` rows for 60 s, following the pacer's wakes in between.
+    /// Returns how many rows were held on arrival after the first 10 s.
+    fn held_arrivals_of_a_jittery_stream(capacity: usize) -> usize {
+        let mut pacer = RevealPacer::new();
+        let t0 = Instant::now();
+        pace(&mut pacer, &rows(0..100), t0);
+        let mut held_arrivals = 0;
+        let mut wake_at: Option<Instant> = None;
+        let mut list = rows(0..100);
+        for step in 1..=1_200u64 {
+            let jitter = (step * 7_919) % 16;
+            let now = t0 + Duration::from_millis(50 * step + jitter);
+            while let Some(wake) = wake_at.filter(|&wake| wake < now) {
+                wake_at = pace(&mut pacer, &list, wake)
+                    .next_wake
+                    .map(|wait| wake + wait);
+            }
+            let total = 100 + step as usize;
+            list = rows(total.saturating_sub(capacity)..total);
+            let outcome = pace(&mut pacer, &list, now);
+            wake_at = outcome.next_wake.map(|wait| now + wait);
+            if step > 200 && outcome.visible < list.len() {
+                held_arrivals += 1;
+            }
+        }
+        held_arrivals
+    }
+
+    #[test]
+    fn arrival_jitter_does_not_hold_a_steady_stream() {
+        // 1,000 arrivals are counted, in a growing list and in a full one
+        // where every arrival evicts the oldest row.
+        for capacity in [usize::MAX, 120] {
+            let held = held_arrivals_of_a_jittery_stream(capacity);
+            assert!(held <= 20, "held {held} of 1000 (capacity {capacity})");
+        }
     }
 
     #[test]
