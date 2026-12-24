@@ -26,6 +26,7 @@ pub mod components;
 pub mod constants;
 pub mod cosmetics;
 pub mod cosmetics_core;
+pub mod crash_restart;
 pub mod deduplicator;
 pub mod deleted_message_display;
 pub mod embed_thumbnails;

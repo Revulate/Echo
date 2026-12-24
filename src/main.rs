@@ -151,7 +151,10 @@ fn main() {
 
     #[cfg(windows)]
     if !echo_gpui::bench::ui_fixture::single_instance_bypass_enabled()
-        && !windows_activation::acquire_single_instance(&activation)
+        && !windows_activation::acquire_single_instance(
+            &activation,
+            backend::crash_restart::is_recovery_start(&args),
+        )
     {
         return;
     }
@@ -274,6 +277,7 @@ fn main() {
             #[cfg(unix)]
             quit_on_termination_signals(cx);
             backend::initialize();
+            backend::crash_restart::start(&args);
             echo_gpui::diagnostics::startup_metrics::record(
                 echo_gpui::diagnostics::startup_metrics::StartupMarker::BackendInitialized,
             );

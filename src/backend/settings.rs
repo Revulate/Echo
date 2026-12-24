@@ -2278,6 +2278,8 @@ pub struct AppSettings {
     pub window_transparent: bool,
     pub minimize_to_tray: bool,
     pub close_to_tray: bool,
+    /// Let Windows start Echo again after a crash.
+    pub restart_after_crash: bool,
     pub main_window_width: u32,
     pub main_window_height: u32,
     pub main_window_maximized: bool,
@@ -3071,6 +3073,7 @@ impl Default for AppSettings {
             window_transparent: false,
             minimize_to_tray: false,
             close_to_tray: false,
+            restart_after_crash: false,
             main_window_width: 1280,
             main_window_height: 800,
             main_window_maximized: false,
@@ -3710,6 +3713,7 @@ fn publish_cached_settings_snapshot(settings: &AppSettings) {
     CACHED_WINDOW_TRANSPARENT.store(settings.window_transparent, Ordering::Release);
     CACHED_MINIMIZE_TO_TRAY.store(settings.minimize_to_tray, Ordering::Release);
     CACHED_CLOSE_TO_TRAY.store(settings.close_to_tray, Ordering::Release);
+    crate::backend::crash_restart::apply(settings.restart_after_crash);
     CACHED_ANONYMOUS_MODE.store(settings.anonymous_mode, Ordering::Release);
     CACHED_ENABLE_TWITCH_BLOCKED_USERS
         .store(settings.enable_twitch_blocked_users, Ordering::Release);
@@ -7404,6 +7408,22 @@ pub fn set_close_to_tray(enabled: bool) {
         settings.close_to_tray = enabled;
     }
     CACHED_CLOSE_TO_TRAY.store(enabled, Ordering::Release);
+    save_settings();
+}
+
+pub fn get_restart_after_crash() -> bool {
+    SETTINGS.lock_or_recover().restart_after_crash
+}
+
+pub fn set_restart_after_crash(enabled: bool) {
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings.restart_after_crash == enabled {
+            return;
+        }
+        settings.restart_after_crash = enabled;
+    }
+    crate::backend::crash_restart::apply(enabled);
     save_settings();
 }
 

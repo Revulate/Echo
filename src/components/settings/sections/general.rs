@@ -185,6 +185,8 @@ pub const GENERAL_SETTINGS_WINDOW_SETTINGS: &[SettingDescriptor] = &[
     MINIMIZE_TO_TRAY,
     #[cfg(target_os = "windows")]
     CLOSE_TO_TRAY,
+    #[cfg(target_os = "windows")]
+    startup::RESTART_AFTER_CRASH,
 ];
 
 /// Appearance › Windows & overlay.
@@ -2511,7 +2513,7 @@ pub fn render_settings_window_section<T: 'static>(
             .when(cfg!(target_os = "windows"), |content| {
                 #[cfg(windows)]
                 let content = content.child(startup::render_start_with_windows(ui.stacked, cx));
-                content
+                let content = content
                     .child(setting_target(
                         MINIMIZE_TO_TRAY,
                         crate::components::settings::widgets::setting_compact_row(
@@ -2575,7 +2577,10 @@ pub fn render_settings_window_section<T: 'static>(
                             }),
                             ui.stacked,
                         ),
-                    ))
+                    ));
+                #[cfg(windows)]
+                let content = content.child(startup::render_restart_after_crash(ui.stacked, cx));
+                content
             }),
     )
 }

@@ -79,7 +79,8 @@ Echo is an independent project and is not affiliated with or endorsed by Twitch.
 
 - Twitch account login with multiple accounts, plus anonymous read-only mode
 - Screen reader support and right-to-left text
-- Windows: signed in-app updates and an optional notification-area icon
+- Windows: signed in-app updates, an optional notification-area icon, and options
+  to start with Windows and to restart after a crash
 - Linux: Wayland and X11, with a desktop launcher installed by `make install`
 
 ## Building

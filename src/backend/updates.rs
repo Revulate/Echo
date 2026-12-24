@@ -412,7 +412,10 @@ pub fn download_available_update() {
 pub fn launch_installer() -> Result<(), String> {
     let result = start_installer();
     match &result {
-        Ok(()) => crate::log_update!(info, "Update installer launched; Echo will restart"),
+        Ok(()) => {
+            crate::backend::crash_restart::stop();
+            crate::log_update!(info, "Update installer launched; Echo will restart");
+        }
         Err(error) => log_update_failure("Update install", error),
     }
     result

@@ -1793,6 +1793,16 @@ fn collect_modified_settings() -> Vec<ModifiedSettingEntry> {
         });
     }
 
+    let restart_after_crash = s::get_restart_after_crash();
+    if restart_after_crash != defaults.restart_after_crash {
+        entries.push(ModifiedSettingEntry {
+            label: "Restart after a crash",
+            section_label: "General",
+            setting_id: "general.restart-after-crash",
+            value: if restart_after_crash { "On" } else { "Off" }.to_string(),
+        });
+    }
+
     let developer = s::get_developer_mode();
     if developer != defaults.developer_mode {
         entries.push(ModifiedSettingEntry {

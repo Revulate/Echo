@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const SAFE_MODE_FLAG: &str = "--safe-mode";
+pub(super) const SAFE_MODE_FLAG: &str = "--safe-mode";
 const RUN_MARKER_FILE: &str = "runtime-active.marker";
 const LAST_PANIC_FILE: &str = "last-panic.txt";
 const CRASH_DIR: &str = "crashes";

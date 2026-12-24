@@ -10,6 +10,7 @@ pub fn shutdown_once(reason: &'static str) {
         return;
     }
 
+    crate::backend::crash_restart::stop();
     crate::state::ui_invalidation::request(crate::state::ui_invalidation::UiInvalidation::Shutdown);
     crate::log_ui!(info, reason, "Shutdown requested");
     crate::backend::bridge::shutdown();

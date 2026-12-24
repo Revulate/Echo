@@ -1,4 +1,4 @@
-//! General › Window & startup: starting Echo when Windows signs in.
+//! General › Window & startup: starting Echo at sign-in and after a crash.
 
 use super::*;
 use crate::backend::autostart::{self, AutostartState};
@@ -9,6 +9,14 @@ pub(super) const START_WITH_WINDOWS: SettingDescriptor = SettingDescriptor {
     label: "Start with Windows",
     aliases: &["autostart", "startup", "sign in", "boot", "login", "launch"],
     control_id: "toggle-start-with-windows",
+    disclosures: &[],
+};
+
+pub(super) const RESTART_AFTER_CRASH: SettingDescriptor = SettingDescriptor {
+    id: "general.restart-after-crash",
+    label: "Restart after a crash",
+    aliases: &["reopen", "relaunch", "recover", "crashed"],
+    control_id: "toggle-restart-after-crash",
     disclosures: &[],
 };
 
@@ -134,6 +142,48 @@ pub(super) fn render_start_with_windows<T: 'static>(
             .aria_label(START_WITH_WINDOWS.label),
             false,
             None,
+            stacked,
+        ),
+    )
+}
+
+pub(super) fn render_restart_after_crash<T: 'static>(
+    stacked: bool,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    let is_on = crate::backend::settings::get_restart_after_crash();
+    let default = settings_defaults().restart_after_crash;
+    setting_target(
+        RESTART_AFTER_CRASH,
+        crate::components::settings::widgets::setting_compact_row(
+            "restart-after-crash-row",
+            RESTART_AFTER_CRASH.label,
+            Some(
+                "Open Echo again when it stops unexpectedly. Works once Echo has run for a \
+                 minute, up to three times an hour.",
+            ),
+            labelled_toggle(
+                RESTART_AFTER_CRASH.control_id,
+                RESTART_AFTER_CRASH.label,
+                is_on,
+                cx,
+                |enabled, cx| {
+                    crate::backend::settings::set_restart_after_crash(enabled);
+                    cx.notify();
+                },
+            ),
+            is_on != default,
+            (is_on != default).then(|| {
+                setting_reset(
+                    "reset-restart-after-crash",
+                    RESTART_AFTER_CRASH.label,
+                    cx,
+                    move |cx| {
+                        crate::backend::settings::set_restart_after_crash(default);
+                        cx.notify();
+                    },
+                )
+            }),
             stacked,
         ),
     )
