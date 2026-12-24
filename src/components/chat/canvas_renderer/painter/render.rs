@@ -23,8 +23,7 @@ impl Render for CanvasMessageList {
         crate::components::chat::canvas_renderer::layout_scale::set_current(current_window_scale);
         self.layout_scale_factor = current_window_scale;
         self.sync_deleted_display();
-        self.mod_buttons_active =
-            self.mod_mode && crate::backend::irc::can_moderate_channel(&self.channel_name);
+        self.mod_buttons_active = self.wants_mod_buttons();
         let layout_mode = self.layout_mode();
         let _layout_mode =
             crate::components::chat::canvas_renderer::layout_mode::enter(layout_mode);

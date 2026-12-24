@@ -181,8 +181,17 @@ impl CanvasMessageList {
         changed
     }
 
-    pub fn mod_mode(&self) -> bool {
-        self.mod_mode
+    /// Whether rows get inline moderation buttons: the mode is on and the
+    /// account may moderate the channel.
+    pub(super) fn wants_mod_buttons(&self) -> bool {
+        self.mod_mode && crate::backend::irc::can_moderate_channel(&self.channel_name)
+    }
+
+    /// Whether the last render of this shown split laid its rows out for the
+    /// other answer to [`Self::wants_mod_buttons`]. A hidden split renders
+    /// afresh when its tab is shown.
+    pub fn mod_buttons_outdated(&self) -> bool {
+        self.is_tab_visible && self.mod_buttons_active != self.wants_mod_buttons()
     }
 
     /// Remember the newest message as read; called on tab switch and window

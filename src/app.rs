@@ -2886,6 +2886,9 @@ impl EchoApp {
         needs_notify |= self.apply_initial_focus_if_needed(cx);
         needs_notify |= self.sync_current_window_chrome(cx);
         needs_notify |= self.prewarm_hovered_tab(cx);
+        for chat_view in self.chat_views.values() {
+            chat_view.update(cx, |view, cx| view.sync_mod_permission(cx));
+        }
 
         needs_notify
     }
@@ -5619,7 +5622,6 @@ impl EchoApp {
                     is_active,
                     cx,
                 );
-                view.sync_mod_permission(cx);
             });
             Some(chat_view)
         } else {
