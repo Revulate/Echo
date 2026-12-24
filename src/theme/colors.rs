@@ -1400,17 +1400,21 @@ pub fn accent() -> Hsla {
 /// Accent for text and glyphs drawn directly on the app surfaces.
 ///
 /// Accents range from near black to pastel (the default is only about 3.1:1 on
-/// white, a deep purple about 3:1 on Dark), so the accent's lightness is walked
-/// away from the surface until it clears WCAG AA against `bg_hover`, the
-/// surface text sits on that is closest to it. An accent that already clears it,
-/// as the default does on Dark and Midnight, is returned unchanged.
+/// white, a deep purple about 3:1 on Dark), so this is the accent's
+/// [`nearest_lightness`] at WCAG AA against `bg_hover`, the surface text sits
+/// on that is closest to it. An accent that already clears it, as the default
+/// does on Dark and Midnight, is returned unchanged.
 pub fn accent_text() -> Hsla {
+    accent_text_on(accent(), bg_hover())
+}
+
+fn accent_text_on(accent: Hsla, hover: Hsla) -> Hsla {
     contrast_token(
         ContrastRole::AccentText,
-        bg_hover(),
-        accent(),
+        hover,
+        accent,
         CONTRAST_TEXT_MIN,
-        qualify_by_lightness,
+        nearest_lightness,
     )
 }
 
@@ -2942,18 +2946,18 @@ mod palette_tests {
 
     #[test]
     fn accent_text_reads_on_dark_themes_and_leaves_the_default_accent_alone() {
-        let resolve = |accent, hover| qualify_by_lightness(accent, hover, CONTRAST_TEXT_MIN);
         let default = hex_to_hsla(settings::DEFAULT_ACCENT_COLOR).expect("default accent");
         for hover in [DARK_HOVER, MIDNIGHT_HOVER] {
-            assert_eq!(resolve(default, hover), default);
-            assert_eq!(resolve(DEFAULT_ACCENT, hover), DEFAULT_ACCENT);
-            // The quick accents, then a navy only a custom accent can be.
+            assert_eq!(accent_text_on(default, hover), default);
+            assert_eq!(accent_text_on(DEFAULT_ACCENT, hover), DEFAULT_ACCENT);
+            // The quick accents, then a navy and near-black blues only a custom
+            // accent can be.
             for hex in [
                 "#ff0066", "#9146ff", "#3b82f6", "#10b981", "#f59e0b", "#06b6d4", "#ec4899",
-                "#1e3a8a",
+                "#1e3a8a", "#000033", "#00001a",
             ] {
                 let accent = hex_to_hsla(hex).expect("accent preset");
-                let text = resolve(accent, hover);
+                let text = accent_text_on(accent, hover);
                 let ratio = contrast_ratio(text, hover);
                 assert!(ratio >= CONTRAST_TEXT_MIN, "{hex} on {hover:?} is {ratio}");
                 assert_eq!(
@@ -3037,6 +3041,7 @@ mod palette_tests {
         settings::set_primary_accent_color("#123456".to_string());
         settings::set_highlight_color(HighlightColorKind::Mention, "#80A1B2C3".to_string());
         let first_accent = accent();
+        let accent_text_ratio = contrast_ratio(accent_text(), bg_hover());
         let first_mention = (mention_bg(), mention_border());
 
         settings::set_primary_accent_color("#654321".to_string());
@@ -3046,6 +3051,10 @@ mod palette_tests {
 
         drop(restore);
 
+        assert!(
+            accent_text_ratio >= CONTRAST_TEXT_MIN,
+            "a navy accent's text is {accent_text_ratio}"
+        );
         assert!(highlight_render_key() > highlight_version);
         if current_theme() != ThemeMode::ThemeFile {
             assert_eq!(first_accent, hex_to_hsla("#123456").unwrap());
