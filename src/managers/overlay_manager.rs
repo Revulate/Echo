@@ -69,6 +69,8 @@ pub enum SplitMenuPage {
     Actions,
     /// The split filters, to attach to the split or detach from it.
     Filters,
+    /// The tabs the split can move to.
+    Tabs,
 }
 
 /// Manager entity for overlay and modal state

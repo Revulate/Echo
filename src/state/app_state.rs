@@ -7,6 +7,7 @@ use crate::backend::lock_utils::MutexExt;
 use crate::backend::{self, ChatMessage, ConnectionStatus, StreamInfo, WhisperThread};
 use crate::config;
 use echo_core::tab_history::TabHistory;
+use echo_core::tab_state::move_split_between_tabs;
 use gpui::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -215,6 +216,14 @@ pub struct AppState {
     closed_tab_generation: u64,
     /// Order the tabs were visited in this session.
     tab_history: TabHistory,
+}
+
+/// Where a split moved out of its tab goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SplitMoveTarget {
+    /// The tab with this id.
+    Tab(String),
+    NewTab,
 }
 
 const MAX_CLOSED_TAB_BATCHES: usize = 10;
@@ -720,7 +729,7 @@ impl AppState {
             return false;
         };
         drop(tabs);
-        self.show_tab(idx, cx);
+        self.show_tab(idx, true, cx);
         true
     }
 
@@ -730,12 +739,12 @@ impl AppState {
             let left = self.active_tab().id.clone();
             self.tab_history.visit(left);
         }
-        self.show_tab(idx, cx);
+        self.show_tab(idx, idx != self.active_tab_idx, cx);
     }
 
-    fn show_tab(&mut self, idx: usize, cx: &mut gpui::Context<Self>) {
+    /// Select the tab at `idx`; `activating` when it was not the one showing.
+    fn show_tab(&mut self, idx: usize, activating: bool, cx: &mut gpui::Context<Self>) {
         let old_idx = self.active_tab_idx;
-        let activating = idx != self.active_tab_idx;
         let Some(active_channels) = self.activate_tab(idx, activating) else {
             return;
         };
@@ -1035,6 +1044,75 @@ impl AppState {
         } else if from > self.active_tab_idx && to <= self.active_tab_idx {
             self.active_tab_idx += 1;
         }
+    }
+
+    /// Move a split to another tab, or to a new one at the end, and show that
+    /// tab with the split active. Returns `false`, with nothing changed, when
+    /// either tab is locked, the target is gone, or the split already has a
+    /// tab to itself and would only get another one.
+    pub fn move_split_to_tab(
+        &mut self,
+        split_id: super::SplitId,
+        target: &SplitMoveTarget,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        let Some((source, path)) = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find_map(|(idx, tab)| Some((idx, tab.split_path_for_id(split_id)?)))
+        else {
+            return false;
+        };
+        let source_tab = &self.tabs[source];
+        if source_tab.is_locked
+            || !matches!(
+                source_tab.layout.node_at_path(&path),
+                Some(super::SplitNode::Leaf { .. })
+            )
+        {
+            return false;
+        }
+        let target = match target {
+            SplitMoveTarget::Tab(tab_id) => {
+                let Some(idx) = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.id == *tab_id && !tab.is_locked)
+                else {
+                    return false;
+                };
+                // A chooser over a joined channel is not an empty tab.
+                if let Some(root) = self.tabs[idx].layout.split_id() {
+                    self.restore_pending_channel_change(root);
+                }
+                idx
+            }
+            SplitMoveTarget::NewTab => {
+                if path.is_empty() {
+                    return false;
+                }
+                let mut tab = TabState::new();
+                tab.visibility = self.tab_visibility_mode();
+                self.tabs_mut().push(tab);
+                self.tabs.len() - 1
+            }
+        };
+        let active_id = self.active_tab().id.clone();
+        let Some(target) = move_split_between_tabs(self.tabs_mut(), source, &path, target) else {
+            return false;
+        };
+        match self.tabs.iter().position(|tab| tab.id == active_id) {
+            Some(active) => {
+                self.active_tab_idx = active;
+                if active != target {
+                    self.tab_history.visit(active_id);
+                }
+            }
+            None => self.active_tab_idx = target,
+        }
+        self.show_tab(target, true, cx);
+        true
     }
 
     /// Duplicate a tab and insert after the original

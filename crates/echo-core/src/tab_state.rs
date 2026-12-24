@@ -904,6 +904,29 @@ impl TabState {
         true
     }
 
+    /// Place a split taken from another tab along the right edge of this one
+    /// and make it the active split. A tab holding nothing but an empty
+    /// channel prompt becomes that split.
+    fn adopt_split(&mut self, split: SplitNode) {
+        let split_id = split.split_id();
+        let empty = matches!(
+            self.layout.as_ref(),
+            SplitNode::Leaf { channel, .. } if is_placeholder(channel)
+        );
+        if empty {
+            self.layout = Arc::new(split);
+        } else {
+            Arc::make_mut(&mut self.layout).insert_node_at_container_edge(
+                &[],
+                AddSplitDirection::Right,
+                split,
+            );
+        }
+        self.active_split_path = split_id
+            .and_then(|id| self.split_path_for_id(id))
+            .unwrap_or_default();
+    }
+
     /// Insert an empty placeholder split along one edge of the container at
     /// `container_path` (the whole layout when empty), spanning that
     /// container's full width or height, and make it the active split.
@@ -1050,6 +1073,37 @@ impl TabState {
             None
         }
     }
+}
+
+/// Move the split at `path` of tab `source` into tab `target`, with its id and
+/// everything saved on its leaf. A tab whose only split leaves goes with it.
+///
+/// Returns the target tab's index afterwards, or `None`, with nothing changed,
+/// when either tab is locked or `path` holds no single split.
+pub fn move_split_between_tabs(
+    tabs: &mut Vec<TabState>,
+    source: usize,
+    path: &[usize],
+    target: usize,
+) -> Option<usize> {
+    if source == target || tabs.get(source)?.is_locked || tabs.get(target)?.is_locked {
+        return None;
+    }
+    let split = match tabs[source].layout.node_at_path(path)? {
+        leaf @ SplitNode::Leaf { .. } => leaf.clone(),
+        SplitNode::Split { .. } => return None,
+    };
+    let mut target = target;
+    if path.is_empty() {
+        tabs.remove(source);
+        if source < target {
+            target -= 1;
+        }
+    } else {
+        tabs[source].close_pane_by_path(path);
+    }
+    tabs[target].adopt_split(split);
+    Some(target)
 }
 
 impl Default for TabState {
@@ -1336,6 +1390,80 @@ mod tests {
             tab.layout.split_id_at_path(&tab.active_split_path),
             active_id
         );
+    }
+
+    #[test]
+    fn a_split_moves_to_another_tab_with_its_state() {
+        let mut source = three_side_by_side();
+        source.set_active_split_path(vec![1]);
+        assert!(Arc::make_mut(&mut source.layout).set_mod_mode_at_path(&[1], true));
+        let moved = source.layout.split_id_at_path(&[1]).unwrap();
+        let neighbour = source.layout.split_id_at_path(&[2]);
+        let target = TabState::with_layout(SplitNode::split(
+            SplitOrientation::Horizontal,
+            vec![SplitNode::leaf("x".into()), SplitNode::leaf("y".into())],
+            vec![0.5, 0.5],
+        ));
+        let mut tabs = vec![source, target];
+
+        assert_eq!(move_split_between_tabs(&mut tabs, 0, &[1], 1), Some(1));
+
+        assert_eq!(tabs[0].channels(), vec!["a", "c"]);
+        assert_eq!(
+            tabs[0].layout.split_id_at_path(&tabs[0].active_split_path),
+            neighbour,
+            "the source keeps a live active split"
+        );
+        assert_eq!(tabs[1].channels(), vec!["x", "y", "b"]);
+        let path = tabs[1].split_path_for_id(moved).unwrap();
+        assert_eq!(path, vec![1], "the split spans the right edge");
+        assert_eq!(tabs[1].active_split_path, path);
+        assert_eq!(tabs[1].layout.mod_mode_at_path(&path), Some(true));
+        for tab in &tabs {
+            let SplitNode::Split { ratios, .. } = tab.layout.as_ref() else {
+                panic!("expected split");
+            };
+            assert_eq!(ratios.len(), 2);
+            assert!((ratios.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn moving_the_only_split_closes_its_tab() {
+        let lone = TabState::with_layout(SplitNode::leaf("a".into()));
+        let moved = lone.layout.split_id();
+        let empty = TabState::new();
+        let empty_id = empty.id.clone();
+        let mut tabs = vec![lone, three_side_by_side(), empty];
+
+        assert_eq!(move_split_between_tabs(&mut tabs, 0, &[], 2), Some(1));
+
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[1].id, empty_id);
+        assert_eq!(tabs[1].layout.split_id(), moved, "the prompt is replaced");
+        assert!(tabs[1].active_split_path.is_empty());
+    }
+
+    #[test]
+    fn locked_tabs_and_containers_refuse_a_moved_split() {
+        let tabs = || {
+            vec![
+                three_side_by_side(),
+                TabState::with_layout(SplitNode::leaf("x".into())),
+            ]
+        };
+        for locked in [0, 1] {
+            let mut tabs = tabs();
+            tabs[locked].is_locked = true;
+            assert_eq!(move_split_between_tabs(&mut tabs, 0, &[1], 1), None);
+            assert_eq!(tabs[0].channels(), vec!["a", "b", "c"]);
+            assert_eq!(tabs[1].channels(), vec!["x"]);
+        }
+        let mut tabs = tabs();
+        assert_eq!(move_split_between_tabs(&mut tabs, 0, &[1], 0), None);
+        assert_eq!(move_split_between_tabs(&mut tabs, 0, &[], 1), None);
+        assert_eq!(move_split_between_tabs(&mut tabs, 0, &[9], 1), None);
+        assert_eq!(move_split_between_tabs(&mut tabs, 0, &[1], 5), None);
     }
 
     fn three_side_by_side() -> TabState {

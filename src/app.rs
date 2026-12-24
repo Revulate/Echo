@@ -27,8 +27,8 @@ use crate::managers::{
     refresh_auth_cache,
 };
 use crate::state::{
-    ActivitySection, AddSplitDirection, AppState, DropZone, SplitId, SplitNode, SplitOrientation,
-    is_placeholder,
+    ActivitySection, AddSplitDirection, AppState, DropZone, SplitId, SplitMoveTarget, SplitNode,
+    SplitOrientation, is_placeholder,
 };
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes, Spacing};
@@ -6025,6 +6025,47 @@ impl EchoApp {
         }
         self.save_workspace_layout(cx);
         self.refocus_active_input(cx);
+    }
+
+    /// Move one of the active tab's splits to another tab or a new one, and
+    /// show it there. Its draft, scroll position and per-split settings go
+    /// with it, since they belong to the split's id or its layout leaf.
+    pub(crate) fn move_split_to_tab(
+        &mut self,
+        path: Vec<usize>,
+        target: &SplitMoveTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_locked_split_layout(cx) {
+            return;
+        }
+        // Drags hold positional paths; a structural change must not retarget them.
+        self.cancel_pointer_drags(cx);
+        let Some(split_id) = self
+            .app_state
+            .read(cx)
+            .active_tab()
+            .layout
+            .split_id_at_path(&path)
+        else {
+            return;
+        };
+        let moved = self.app_state.update(cx, |state, cx| {
+            let moved = state.move_split_to_tab(split_id, target, cx);
+            if moved {
+                cx.notify();
+            }
+            moved
+        });
+        if !moved {
+            return;
+        }
+        let key = SplitLayoutManager::path_key(&path);
+        self.split_layout
+            .update(cx, |layout, _| layout.forget_split_bounds(&key));
+        self.save_workspace_layout(cx);
+        self.refocus_active_input(cx);
+        cx.notify();
     }
 
     pub fn reopen_last_closed_split(&mut self, cx: &mut Context<Self>) -> bool {

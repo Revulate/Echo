@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::components::ui::menu::{
-    MenuRow, menu_check_icon, menu_content_height, menu_divider, menu_height_below,
+    MenuRow, menu_check_icon, menu_content_height, menu_divider, menu_header, menu_height_below,
 };
 use crate::event_handlers::{
     ChannelPage, open_channel_page, set_channel_notifications_muted, toggle_overlay_for_split,
@@ -23,11 +23,14 @@ const SPLIT_MENU_BORDER_PX: f32 = 2.0;
 
 /// Split action menu entries, kept as data so one list drives both the width
 /// measurement and the painted rows.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum SplitMenuAction {
     ToggleHeader,
     AddSplit,
     ChangeChannel,
+    ChooseTab,
+    /// Row of `SplitMenuPage::Tabs`.
+    MoveToTab(SplitMoveTarget),
     LiveFollowedChannels,
     OpenFollowedChannelsWindow,
     ResetWatching,
@@ -71,9 +74,13 @@ enum SplitMenuAction {
 impl SplitMenuAction {
     /// The divider-separated section the row belongs to. Rows are pushed in
     /// section order, and a divider goes wherever the section changes.
-    fn section(self) -> u8 {
+    fn section(&self) -> u8 {
         match self {
-            Self::ToggleHeader | Self::AddSplit | Self::ChangeChannel => 0,
+            Self::ToggleHeader
+            | Self::AddSplit
+            | Self::ChangeChannel
+            | Self::ChooseTab
+            | Self::MoveToTab(_) => 0,
             Self::LiveFollowedChannels | Self::OpenFollowedChannelsWindow | Self::ResetWatching => {
                 1
             }
@@ -102,8 +109,8 @@ impl SplitMenuAction {
     }
 
     /// Whether a row that turns something on and off is on.
-    fn checked(self) -> Option<bool> {
-        match self {
+    fn checked(&self) -> Option<bool> {
+        match *self {
             Self::ToggleFilter { attached, .. } => Some(attached),
             Self::ToggleLiveAlert { listed } => Some(listed),
             Self::ToggleLogging { logged } => Some(logged),
@@ -215,6 +222,31 @@ struct SplitMenuRow {
     action: SplitMenuAction,
     label: SharedString,
     shortcut: Option<SharedString>,
+}
+
+/// The tabs one of the active tab's splits can move to: a new one, unless it
+/// has a tab to itself already, then every other tab that is not locked. A
+/// locked tab lets none of its splits go.
+fn move_target_rows(state: &AppState) -> Vec<SplitMenuRow> {
+    let active = state.active_tab();
+    if active.is_locked {
+        return Vec::new();
+    }
+    let new_tab = matches!(active.layout.as_ref(), SplitNode::Split { .. }).then(|| SplitMenuRow {
+        action: SplitMenuAction::MoveToTab(SplitMoveTarget::NewTab),
+        label: "New tab".into(),
+        shortcut: None,
+    });
+    let others = state
+        .tabs
+        .iter()
+        .filter(|tab| tab.id != active.id && !tab.is_locked)
+        .map(|tab| SplitMenuRow {
+            action: SplitMenuAction::MoveToTab(SplitMoveTarget::Tab(tab.id.clone())),
+            label: tab.display_title().into(),
+            shortcut: None,
+        });
+    new_tab.into_iter().chain(others).collect()
 }
 
 /// Width the split action menu needs, measured rather than guessed.
@@ -420,6 +452,7 @@ impl EchoApp {
             .into(),
             shortcut: shortcut_for(crate::backend::hotkeys::HotkeyAction::PickSplitFilters),
         };
+        let tab_rows = move_target_rows(self.app_state.read(cx));
         let mut rows: Vec<SplitMenuRow> = vec![
             SplitMenuRow {
                 action: SplitMenuAction::ToggleHeader,
@@ -440,6 +473,15 @@ impl EchoApp {
                 label: "Change channel".into(),
                 shortcut: shortcut_for(crate::backend::hotkeys::HotkeyAction::ChangeChannel),
             },
+        ];
+        if !is_placeholder_split && !tab_rows.is_empty() {
+            rows.push(SplitMenuRow {
+                action: SplitMenuAction::ChooseTab,
+                label: "Move to tab…".into(),
+                shortcut: None,
+            });
+        }
+        rows.extend([
             SplitMenuRow {
                 action: SplitMenuAction::LiveFollowedChannels,
                 label: "Live followed channels…".into(),
@@ -450,7 +492,7 @@ impl EchoApp {
                 label: "Followed channels window".into(),
                 shortcut: None,
             },
-        ];
+        ]);
         if backend::browser_watching::current_channel().is_some() {
             rows.push(SplitMenuRow {
                 action: SplitMenuAction::ResetWatching,
@@ -611,21 +653,28 @@ impl EchoApp {
             label: "Close split".into(),
             shortcut: shortcut_for(crate::backend::hotkeys::HotkeyAction::CloseSplit),
         });
-        if self.overlay_manager.read(cx).split_menu_page == SplitMenuPage::Filters {
-            rows = split_filter_rows(&saved_filters, &attached_filters);
+        let mut heading = None;
+        match self.overlay_manager.read(cx).split_menu_page {
+            SplitMenuPage::Actions => {}
+            SplitMenuPage::Filters => rows = split_filter_rows(&saved_filters, &attached_filters),
+            SplitMenuPage::Tabs => {
+                heading = Some("Move to tab");
+                rows = tab_rows;
+            }
         }
         let saved_filter_ids: Vec<String> =
             saved_filters.into_iter().map(|filter| filter.id).collect();
 
         let divider_before = section_dividers(rows.iter().map(|row| row.action.section()));
-        let layout: Vec<MenuRow> = divider_before
-            .iter()
-            .flat_map(|&divider| {
+        let layout: Vec<MenuRow> = heading
+            .map(|_| MenuRow::Header)
+            .into_iter()
+            .chain(divider_before.iter().flat_map(|&divider| {
                 divider
                     .then_some(MenuRow::Divider)
                     .into_iter()
                     .chain([MenuRow::Item])
-            })
+            }))
             .collect();
         let content_height = menu_content_height(layout.iter().copied());
 
@@ -708,7 +757,7 @@ impl EchoApp {
                         let path = path_key.to_vec();
                         let ch = channel.clone();
                         let player_path = custom_player_path.clone();
-                        let action = row.action;
+                        let action = row.action.clone();
                         let filters = match action {
                             SplitMenuAction::ToggleFilter { index, .. } => {
                                 toggled_filters(&saved_filter_ids, &attached_filters, index)
@@ -718,7 +767,7 @@ impl EchoApp {
                         let app = app.clone();
                         Rc::new(move |window: &mut Window, cx: &mut App| {
                             app.update(cx, |this, cx| {
-                                match action {
+                                match &action {
                                     SplitMenuAction::ToggleHeader => {
                                         this.set_split_header_collapsed(
                                             path.clone(),
@@ -736,6 +785,13 @@ impl EchoApp {
                                     SplitMenuAction::ChangeChannel => {
                                         this.set_active_split(path.clone(), cx);
                                         let _ = this.start_change_active_split_channel(cx);
+                                    }
+                                    SplitMenuAction::ChooseTab => {
+                                        this.show_split_menu_page(SplitMenuPage::Tabs, cx);
+                                        return;
+                                    }
+                                    SplitMenuAction::MoveToTab(target) => {
+                                        this.move_split_to_tab(path.clone(), target, cx);
                                     }
                                     SplitMenuAction::LiveFollowedChannels => {
                                         this.overlay_manager
@@ -926,6 +982,7 @@ impl EchoApp {
                     })
                     .collect();
                 let mut items: Vec<AnyElement> = Vec::with_capacity(rows.len() + 5);
+                items.extend(heading.map(|heading| menu_header().child(heading).into_any_element()));
                 for (row_index, (row, action)) in rows.into_iter().zip(actions.clone()).enumerate()
                 {
                     if divider_before[row_index] {
@@ -1055,7 +1112,7 @@ mod tests {
             SplitMenuAction::OpenFollowedChannelsWindow,
             SplitMenuAction::CloseSplit,
         ];
-        let dividers = section_dividers(placeholder_menu.map(SplitMenuAction::section));
+        let dividers = section_dividers(placeholder_menu.each_ref().map(SplitMenuAction::section));
         assert_eq!(dividers, vec![false, false, false, true, false, true]);
         let rows = dividers.iter().flat_map(|&divider| {
             divider

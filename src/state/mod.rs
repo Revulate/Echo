@@ -40,7 +40,7 @@ pub fn install_domain_ports() {
     );
 }
 
-pub use app_state::{ActivitySection, AppState};
+pub use app_state::{ActivitySection, AppState, SplitMoveTarget};
 pub use chat_backend::{ChatBackend, ChatBackendEvent};
 pub use chat_observer::ChatStateObserver;
 pub use chat_state::{ChatState, ChatStateEvent, ReplyState};
