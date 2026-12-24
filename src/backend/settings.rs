@@ -1990,6 +1990,9 @@ pub struct AppSettings {
     pub theme_mode: PersistedThemeMode,
 
     pub font_scale: f32,
+    /// Font family of chat messages, read at startup; `None` is the system
+    /// default.
+    pub chat_font_family: Option<String>,
     pub emote_scale: f32,
     pub emote_image_scale: EmoteImageScale,
     pub badge_scale: f32,
@@ -2818,6 +2821,7 @@ impl Default for AppSettings {
             custom_theme_file_loaded_mtime_ms: None,
             theme_mode: PersistedThemeMode::Dark,
             font_scale: 1.0,
+            chat_font_family: None,
             emote_scale: 1.0,
             emote_image_scale: EmoteImageScale::default(),
             badge_scale: 1.0,
@@ -4220,6 +4224,26 @@ pub fn get_system_theme_status_message() -> String {
 
 pub fn is_system_theme_active() -> bool {
     theme_uses_system(SETTINGS.lock_or_recover().theme.as_deref())
+}
+
+pub fn get_chat_font_family() -> Option<String> {
+    SETTINGS.lock_or_recover().chat_font_family.clone()
+}
+
+/// Choose the chat font; `None` goes back to the system default. Applies at
+/// the next start.
+pub fn set_chat_font_family(family: Option<String>) {
+    let family = family
+        .map(|family| family.trim().to_string())
+        .filter(|family| !family.is_empty());
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings.chat_font_family == family {
+            return;
+        }
+        settings.chat_font_family = family;
+    }
+    save_settings();
 }
 
 pub fn get_emote_scale() -> f32 {

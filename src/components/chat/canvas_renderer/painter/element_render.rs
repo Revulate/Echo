@@ -123,6 +123,10 @@ pub(super) fn render_message_at_position(
         .w(px(container_width))
         .h(px(layout.height))
         .overflow_hidden()
+        .when_some(
+            echo_chat_render::text_run_intern::chosen_chat_font_family(),
+            |element, family| element.font_family(family),
+        )
         .when(is_deleted, |element| element.opacity(DELETED_ROW_OPACITY));
 
     let layout_for_canvas = Arc::clone(&layout);

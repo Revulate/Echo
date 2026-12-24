@@ -200,7 +200,9 @@ fn main() {
     gpui_platform::application()
         .with_assets(EchoAssets)
         .run(move |cx: &mut App| {
-            // Before any text exists: Linux replaces GPUI's uninstalled defaults.
+            // Before any text exists: the user's chat font, then on Linux
+            // replacements for GPUI's uninstalled defaults.
+            theme::fonts::install_chat_font_family(cx);
             theme::fonts::install_platform_font_families(cx);
             echo_gpui::utils::install_platform_clipboard(cx);
             // The prewarm steps are exactly-once lazies, so an unfinished

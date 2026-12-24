@@ -5,6 +5,7 @@
 //! those blocks inside another container collapses the `ScrollHandle` child list
 //! and breaks both anchor jumps and scroll-spy, so hosts must spread them.
 
+mod chat_font;
 mod chatterino_import;
 mod commands;
 mod debug;
@@ -183,6 +184,7 @@ pub(crate) fn release_host_editor_state(host: EntityId) {
     commands::release_command_editor_inputs_for_host(host);
     hotkeys::forget_hotkey_editor_host(host);
     uploader::clear_uploader_status(host.as_u64());
+    chat_font::clear_search();
 }
 
 /// Release the inputs of pages that are not on screen, so a hidden page does
@@ -262,7 +264,7 @@ pub fn build_settings_page<T: 'static>(
                     render_settings_window_section(ui, cx),
                 )
         }
-        SettingsSectionId::Theme => render_appearance_section(ui, cx),
+        SettingsSectionId::Theme => render_appearance_section(ui, window, cx),
         SettingsSectionId::ChatBehavior => {
             let names = render_chat_username_style(ui, cx);
             let reading = render_chat_reading(ui, cx);

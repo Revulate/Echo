@@ -1,4 +1,5 @@
-//! Font families on platforms where GPUI's defaults are not installed.
+//! The chat font the user chose, and font families on platforms where GPUI's
+//! defaults are not installed.
 //!
 //! GPUI resolves a family only by its exact name and, on Linux, maps
 //! `.SystemUIFont` to IBM Plex Sans, which Echo does not bundle. Without an
@@ -8,6 +9,36 @@
 //! startup, preferring the fonts configured in KDE Plasma.
 
 use gpui::App;
+
+/// Install the chat font from the settings, if one is chosen and installed.
+/// Runs once, before [`install_platform_font_families`]: metrics and layouts
+/// are calibrated for one chat font, so a change waits for a restart.
+pub fn install_chat_font_family(cx: &App) {
+    let Some(chosen) = crate::backend::settings::get_chat_font_family() else {
+        return;
+    };
+    let Some(family) = installed_family(&chosen, cx.text_system().all_font_names()) else {
+        crate::log_ui!(
+            warn,
+            family = %chosen,
+            "The chosen chat font is not installed; chat keeps the default font"
+        );
+        return;
+    };
+    if !echo_chat_render::text_run_intern::install_chat_font_family(family.into()) {
+        crate::log_ui!(
+            warn,
+            "The chat font was installed after text layout started; some text keeps the default"
+        );
+    }
+}
+
+/// The installed spelling of `chosen`; GPUI resolves families by exact name.
+fn installed_family(chosen: &str, installed: Vec<String>) -> Option<String> {
+    installed
+        .into_iter()
+        .find(|family| family.eq_ignore_ascii_case(chosen))
+}
 
 /// Common Linux sans-serif families, the KDE Plasma default first.
 #[cfg(target_os = "linux")]
@@ -89,3 +120,19 @@ pub fn install_platform_font_families(cx: &App) {
 
 #[cfg(not(target_os = "linux"))]
 pub fn install_platform_font_families(_cx: &App) {}
+
+#[cfg(test)]
+mod tests {
+    use super::installed_family;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_chosen_font_that_is_not_installed_keeps_the_default() {
+        let installed = || vec!["Georgia".to_string(), "Segoe UI".to_string()];
+        assert_eq!(
+            installed_family("georgia", installed()).as_deref(),
+            Some("Georgia")
+        );
+        assert_eq!(installed_family("Gone Sans", installed()), None);
+    }
+}

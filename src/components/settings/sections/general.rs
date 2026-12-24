@@ -703,6 +703,7 @@ fn render_account_body<T: 'static>(
 /// Render the Appearance page as its four scroll anchors.
 pub fn render_appearance_section<T: 'static>(
     ui: &mut SettingsPageUi,
+    window: &mut Window,
     cx: &mut Context<T>,
 ) -> SettingsPage {
     SettingsPage::new(SettingsSectionId::Theme)
@@ -716,7 +717,7 @@ pub fn render_appearance_section<T: 'static>(
         )
         .subsection(
             SettingsSubsectionId::TabsSizing,
-            super::render_appearance_tabs_sizing(ui, cx),
+            super::render_appearance_tabs_sizing(ui, window, cx),
         )
         .subsection(
             SettingsSubsectionId::AppearanceOptions,

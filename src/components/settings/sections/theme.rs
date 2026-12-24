@@ -1,5 +1,6 @@
 //! Theme settings section with interactive controls wired to backend
 
+use super::chat_font::{CHAT_FONT, render_chat_font};
 use crate::backend::settings::ChatDensity;
 use crate::backend::{self, settings};
 use crate::components::settings::settings_navigation::SettingDescriptor;
@@ -451,6 +452,7 @@ pub const APPEARANCE_TABS_SIZING_SETTINGS: &[SettingDescriptor] = &[
     TAB_PLACEMENT,
     TITLEBAR_DENSITY,
     TEXT_SIZE,
+    CHAT_FONT,
     EMOTE_SIZE,
     BADGE_SIZE,
     EMOTE_IMAGE_QUALITY,
@@ -459,8 +461,13 @@ pub const APPEARANCE_TABS_SIZING_SETTINGS: &[SettingDescriptor] = &[
 
 pub const APPEARANCE_THEME_PRIMARY_SETTINGS: &[SettingDescriptor] = &[COLOR_THEME, PRIMARY_ACCENT];
 
-pub const APPEARANCE_TABS_PRIMARY_SETTINGS: &[SettingDescriptor] =
-    &[TAB_PLACEMENT, TEXT_SIZE, EMOTE_SIZE, MESSAGE_DENSITY];
+pub const APPEARANCE_TABS_PRIMARY_SETTINGS: &[SettingDescriptor] = &[
+    TAB_PLACEMENT,
+    TEXT_SIZE,
+    EMOTE_SIZE,
+    MESSAGE_DENSITY,
+    CHAT_FONT,
+];
 
 pub const APPEARANCE_THEME_OPTIONS_SETTINGS: &[SettingDescriptor] = &[
     THEME_FILE_AUTO_RELOAD,
@@ -2288,6 +2295,7 @@ pub fn render_appearance_motion<T: 'static>(
 /// Appearance › Tabs & sizing: tab chrome plus every scale/density control.
 pub fn render_appearance_tabs_sizing<T: 'static>(
     ui: &mut SettingsPageUi,
+    window: &mut Window,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let appearance = backend::bridge::get_appearance_settings();
@@ -2457,7 +2465,8 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
                         ui.stacked,
                         280.0,
                     ),
-                )),
+                ))
+                .child(render_chat_font(ui, window, cx)),
         ))
 }
 
