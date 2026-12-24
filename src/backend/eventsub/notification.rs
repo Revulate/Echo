@@ -670,7 +670,8 @@ fn parse_automod_message_event(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        automod_level = details.level;
+        // Twitch sends level 0 when it has no level to report.
+        automod_level = details.level.filter(|level| *level > 0);
         for b in &details.boundaries {
             if b.end_pos >= b.start_pos {
                 boundaries.push((b.start_pos, b.end_pos));
@@ -687,14 +688,12 @@ fn parse_automod_message_event(
         }
     }
 
-    let resolved_reason = e
-        .reason
-        .or_else(|| match (automod_category.as_deref(), automod_level) {
-            (Some(cat), Some(lvl)) => Some(format!("{cat} (level {lvl})")),
-            (Some(cat), None) => Some(cat.to_string()),
-            _ if e.blocked_term.is_some() => Some("blocked_term".to_string()),
-            _ => None,
-        });
+    let reason = automod_reason(
+        e.reason.as_deref(),
+        automod_category.as_deref(),
+        automod_level,
+        e.blocked_term.is_some(),
+    );
 
     Ok(TwitchEvent {
         event_type,
@@ -705,13 +704,36 @@ fn parse_automod_message_event(
         message_id: (!e.message_id.is_empty()).then_some(e.message_id),
         moderator_name: e.moderator_user_name,
         message: (!e.message.text.is_empty()).then_some(e.message.text),
-        reason: resolved_reason,
+        reason,
         status: e.status,
         automod_category,
         automod_level,
         automod_boundaries: boundaries,
         ..Default::default()
     })
+}
+
+/// Why AutoMod held a message, for the row a moderator decides on. The v2
+/// payload's `kind` only names which detail object is filled in, so the
+/// details come first. A blocked term is not named: it can be private.
+fn automod_reason(
+    kind: Option<&str>,
+    category: Option<&str>,
+    level: Option<u8>,
+    has_blocked_term: bool,
+) -> Option<String> {
+    match (category, level) {
+        (Some(category), Some(level)) => return Some(format!("{category} (level {level})")),
+        (Some(category), None) => return Some(category.to_string()),
+        (None, _) => {}
+    }
+    match kind.map(str::trim) {
+        Some("blocked_link") => Some("blocked link".to_string()),
+        Some("blocked_term") => Some("blocked term".to_string()),
+        _ if has_blocked_term => Some("blocked term".to_string()),
+        None | Some("" | "automod" | "unknown") => None,
+        Some(other) => Some(other.to_string()),
+    }
 }
 
 fn parse_suspicious_user_message_event(event: &serde_json::Value) -> Result<TwitchEvent, String> {
@@ -1012,5 +1034,105 @@ fn event_mod_log_details(event: &TwitchEvent) -> Option<(ModActionType, String)>
             format!("Shield Mode was deactivated by {moderator}."),
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::event_text::{TwitchEventTextPrivacy, format_twitch_event_text};
+    use core::prelude::v1::test;
+
+    fn automod_event(sub_type: &str, details: serde_json::Value) -> TwitchEvent {
+        let mut event = serde_json::json!({
+            "broadcaster_user_login": "host",
+            "user_id": "7",
+            "user_login": "alice",
+            "user_name": "Alice",
+            "message_id": "held-1",
+            "message": { "text": "some words", "fragments": [] },
+            "automod": null,
+            "blocked_term": null,
+        });
+        let fields = event.as_object_mut().unwrap();
+        for (key, value) in details.as_object().unwrap() {
+            fields.insert(key.clone(), value.clone());
+        }
+        parse_notification(sub_type, &event)
+            .expect("handled type")
+            .expect("valid payload")
+    }
+
+    #[test]
+    fn an_automod_hold_names_what_was_held() {
+        let boundaries = serde_json::json!([{ "start_pos": 0, "end_pos": 3 }]);
+        for (details, reason, text) in [
+            (
+                serde_json::json!({
+                    "reason": "automod",
+                    "automod": { "category": "aggressive", "level": 2, "boundaries": boundaries },
+                }),
+                Some("aggressive (level 2)"),
+                "Alice had a message held by AutoMod flagged for aggressive (level 2)",
+            ),
+            (
+                serde_json::json!({
+                    "reason": "automod",
+                    "automod": { "category": "swearing", "level": 0, "boundaries": [] },
+                }),
+                Some("swearing"),
+                "Alice had a message held by AutoMod flagged for swearing",
+            ),
+            (
+                serde_json::json!({
+                    "reason": "blocked_term",
+                    "blocked_term": { "terms_found": [{ "term_id": "1", "boundary": { "start_pos": 0, "end_pos": 3 } }] },
+                }),
+                Some("blocked term"),
+                "Alice had a message held by AutoMod flagged for blocked term",
+            ),
+            (
+                serde_json::json!({
+                    "reason": "blocked_link",
+                    "blocked_term": { "terms_found": [] },
+                }),
+                Some("blocked link"),
+                "Alice had a message held by AutoMod flagged for blocked link",
+            ),
+            (
+                serde_json::json!({ "reason": "unknown" }),
+                None,
+                "Alice had a message held by AutoMod",
+            ),
+            (
+                serde_json::json!({ "reason": "automod" }),
+                None,
+                "Alice had a message held by AutoMod",
+            ),
+        ] {
+            let event = automod_event("automod.message.hold", details);
+            assert_eq!(event.reason.as_deref(), reason);
+            let row = format_twitch_event_text(&event, TwitchEventTextPrivacy::default());
+            assert!(row.starts_with(text), "{row}");
+            assert!(reason.is_some() || !row.contains("flagged for"), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_resolved_automod_message_keeps_the_category() {
+        let event = automod_event(
+            "automod.message.update",
+            serde_json::json!({
+                "reason": "automod",
+                "status": "Approved",
+                "automod": { "category": "aggressive", "level": 3, "boundaries": [] },
+            }),
+        );
+        assert_eq!(event.reason.as_deref(), Some("aggressive (level 3)"));
+        let row = format_twitch_event_text(&event, TwitchEventTextPrivacy::default());
+        assert!(
+            row.starts_with("AutoMod message from Alice was approved after aggressive (level 3)"),
+            "{row}"
+        );
     }
 }
