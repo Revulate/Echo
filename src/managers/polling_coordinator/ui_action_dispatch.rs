@@ -992,6 +992,9 @@ fn follow_watching_channel(channel: Option<&str>, app_state: &Entity<AppState>, 
         })
     });
     if let Some(channel) = channel {
+        cx.update(|cx| {
+            crate::components::streamer_overlay::follow_watching_channel(channel, app_state, cx);
+        });
         let is_consumed =
             cx.update(|cx| app_state.read(cx).all_active_channels().contains(channel));
         if is_consumed {

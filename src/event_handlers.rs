@@ -1184,7 +1184,11 @@ pub fn dispatch_hotkey_action(
             cx.notify();
         }
         HotkeyAction::ToggleStreamerOverlay => {
-            let Some(channel) = get_active_channel(app, cx) else {
+            use crate::components::streamer_overlay::OverlayTarget;
+
+            let Some(target) =
+                get_active_channel(app, cx).and_then(|stored| OverlayTarget::for_split(&stored))
+            else {
                 warn_no_active_channel(app, cx, "Toggle overlay window");
                 return;
             };
@@ -1193,7 +1197,7 @@ pub fn dispatch_hotkey_action(
             cx.spawn(async move |_this, cx| {
                 cx.update(|cx| {
                     crate::components::streamer_overlay::toggle_overlay_window(
-                        channel, app_state, cx,
+                        target, app_state, cx,
                     );
                 });
             })

@@ -5,14 +5,16 @@
 //! look as they do in a split. Closing it drops the view and its channel hold,
 //! so a closed overlay has no task, timer or subscription left.
 
+use crate::backend::browser_watching;
 use crate::backend::hotkeys::{self, HotkeyAction, HotkeyMatchContext, MatchedHotkey};
 use crate::backend::settings::{self, SettingsEvent};
 use crate::components::chat::ChatView;
 use crate::components::ui::{Button, ButtonSize, ButtonVariant, Retarget, SingletonWindow};
-use crate::state::{AppState, ChatStateEvent};
+use crate::state::{AppState, ChatStateEvent, is_placeholder};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use crate::utils::persist_window_bounds;
+use echo_core::channel_identity::normalize_channel_key;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 #[cfg(target_os = "windows")]
@@ -27,9 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOZORDER, SetWindowLongW, SetWindowPos, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
-/// Payload: the overlay's channel. The window keeps it set after applying it,
-/// so it also answers which channel the open overlay shows.
-static OVERLAY: SingletonWindow<String> = SingletonWindow::new();
+/// The window keeps its payload set after applying it, so it also answers what
+/// the open overlay shows.
+static OVERLAY: SingletonWindow<OverlayTarget> = SingletonWindow::new();
 
 const IDLE_FADE_DURATION: Duration = Duration::from_secs(5);
 const IDLE_FADE_TICK: Duration = Duration::from_millis(100);
@@ -40,20 +42,74 @@ const HEADER_HEIGHT: f32 = 24.0;
 /// How close to an edge a press resizes the overlay instead of moving it.
 const RESIZE_BORDER: f32 = 8.0;
 
-/// Open the overlay on `channel`, or close it when it already shows it.
-pub fn toggle_overlay_window(channel: String, app_state: Entity<AppState>, cx: &mut App) {
-    let channel = channel.trim_start_matches('#').to_lowercase();
-    if channel.is_empty() {
-        return;
+/// What the overlay shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayTarget {
+    /// Lowercase login, never a layout placeholder.
+    channel: String,
+    /// Opened from a Watching split, so it moves on with the watched channel.
+    follows_watching: bool,
+}
+
+impl OverlayTarget {
+    /// The target for a split whose layout value is `stored`. `None` for an
+    /// empty split and for a Watching split with nothing to show yet.
+    pub fn for_split(stored: &str) -> Option<Self> {
+        Self::resolve(stored, browser_watching::current_channel)
     }
 
-    let shows_channel = OVERLAY.with_pending(|current| current == Some(&channel));
+    fn resolve(stored: &str, watched: impl FnOnce() -> Option<String>) -> Option<Self> {
+        if is_placeholder(stored) {
+            return None;
+        }
+        let follows_watching = browser_watching::is_watching_channel(stored);
+        let channel = if follows_watching {
+            normalize_channel_key(&watched()?)
+        } else {
+            normalize_channel_key(stored)
+        };
+        (!channel.is_empty()).then_some(Self {
+            channel,
+            follows_watching,
+        })
+    }
+
+    /// The target after the watched channel became `watched`, if that moves it.
+    fn moved_to(&self, watched: &str) -> Option<Self> {
+        let channel = normalize_channel_key(watched);
+        (self.follows_watching && !channel.is_empty() && channel != self.channel).then_some(Self {
+            channel,
+            follows_watching: true,
+        })
+    }
+}
+
+/// Open the overlay on `target`, or close it when it already shows that channel.
+pub fn toggle_overlay_window(target: OverlayTarget, app_state: Entity<AppState>, cx: &mut App) {
+    let shows_channel = OVERLAY
+        .with_pending(|current| current.is_some_and(|current| current.channel == target.channel));
 
     if !(OVERLAY.is_open() && shows_channel) {
-        open_overlay_window(channel, app_state, cx);
+        open_overlay_window(target, app_state, cx);
     } else if !OVERLAY.close(cx) {
         release_overlay(&app_state, cx);
     }
+}
+
+/// Move an overlay opened from a Watching split to the newly watched channel.
+/// It stays where it is while nothing is watched, and is not activated: the
+/// user is in another window.
+pub fn follow_watching_channel(watched: &str, app_state: &Entity<AppState>, cx: &mut App) {
+    let Some(target) =
+        OVERLAY.with_pending(|current| current.and_then(|current| current.moved_to(watched)))
+    else {
+        return;
+    };
+    app_state.update(cx, |state, cx| {
+        state.set_overlay_channel(Some(target.channel.clone()), cx);
+    });
+    OVERLAY.set_pending(target);
+    OVERLAY.refresh(cx);
 }
 
 /// Turn click-through on or off, for an open overlay and the next one.
@@ -94,17 +150,17 @@ impl OverlayConfig {
     }
 }
 
-fn open_overlay_window(channel: String, app_state: Entity<AppState>, cx: &mut App) {
+fn open_overlay_window(target: OverlayTarget, app_state: Entity<AppState>, cx: &mut App) {
     app_state.update(cx, |state, cx| {
-        state.set_overlay_channel(Some(channel.clone()), cx);
+        state.set_overlay_channel(Some(target.channel.clone()), cx);
     });
 
-    let channel = match OVERLAY.retarget(channel, cx) {
+    let target = match OVERLAY.retarget(target, cx) {
         Retarget::Retargeted => return,
-        Retarget::NotOpen(channel) => channel,
-        Retarget::Stale(channel) => {
+        Retarget::NotOpen(target) => target,
+        Retarget::Stale(target) => {
             OVERLAY.mark_closed();
-            channel
+            target
         }
     };
 
@@ -120,7 +176,7 @@ fn open_overlay_window(channel: String, app_state: Entity<AppState>, cx: &mut Ap
         cx,
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some(format!("Chat - {}", channel).into()),
+                title: Some(format!("Chat - {}", target.channel).into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
@@ -146,7 +202,8 @@ fn open_overlay_window(channel: String, app_state: Entity<AppState>, cx: &mut Ap
                 }
             });
             OVERLAY.set_handle(handle);
-            OVERLAY.set_pending(channel.clone());
+            let channel = target.channel.clone();
+            OVERLAY.set_pending(target);
             OVERLAY.mark_open();
             cx.new(|cx| StreamerOverlay::new(channel, view_app_state, closed, window, cx))
         },
@@ -449,17 +506,21 @@ impl StreamerOverlay {
     }
 
     fn apply_pending_channel_switch(&mut self, cx: &mut Context<Self>) {
-        let Some(channel) = OVERLAY.take_pending() else {
+        let Some(target) = OVERLAY.take_pending() else {
             return;
         };
-        if channel != self.channel.as_ref() {
-            (self.chat_view, self._chat_activity) =
-                Self::open_chat(&channel, &self.app_state, self.last_persisted_size.0, cx);
-            self.channel = channel.clone().into();
+        if target.channel != self.channel.as_ref() {
+            (self.chat_view, self._chat_activity) = Self::open_chat(
+                &target.channel,
+                &self.app_state,
+                self.last_persisted_size.0,
+                cx,
+            );
+            self.channel = target.channel.clone().into();
             self.title_dirty = true;
             self.note_activity(cx);
         }
-        OVERLAY.set_pending(channel);
+        OVERLAY.set_pending(target);
     }
 
     /// The pointer shows the close button and brings a faded overlay back.
@@ -684,6 +745,40 @@ fn apply_overlay_click_through(_window: &Window, _enabled: bool) {}
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    fn target(channel: &str, follows_watching: bool) -> OverlayTarget {
+        OverlayTarget {
+            channel: channel.to_string(),
+            follows_watching,
+        }
+    }
+
+    #[test]
+    fn an_overlay_never_targets_a_layout_placeholder() {
+        let watching = browser_watching::WATCHING_CHANNEL;
+        let resolve = |stored: &str, watched: Option<&str>| {
+            OverlayTarget::resolve(stored, || watched.map(str::to_string))
+        };
+
+        assert_eq!(resolve("__empty_0__", Some("beta")), None);
+        assert_eq!(resolve(watching, None), None);
+        assert_eq!(resolve("#", None), None);
+        assert_eq!(resolve(watching, Some("beta")), Some(target("beta", true)));
+        assert_eq!(
+            resolve("#Alpha", Some("beta")),
+            Some(target("alpha", false))
+        );
+    }
+
+    #[test]
+    fn only_an_overlay_opened_from_a_watching_split_follows_it() {
+        assert_eq!(
+            target("alpha", true).moved_to("beta"),
+            Some(target("beta", true))
+        );
+        assert_eq!(target("alpha", true).moved_to("Alpha"), None);
+        assert_eq!(target("alpha", false).moved_to("beta"), None);
+    }
 
     #[test]
     fn a_press_resizes_at_every_edge_and_moves_inside() {

@@ -394,7 +394,8 @@ canvas hides removed rows, the deletion notices that quote them
 (`ChatMessage::reported_deletion_id`) and the parent text above a reply to a
 removed message, whatever the deleted-message setting is.
 `AppState::set_overlay_channel` keeps the channel joined and at full retention
-while no tab shows it. Its text size is a `LayoutMode` value
+while no tab shows it. Opened from a Watching split, it shows the watched
+channel and moves with it (`follow_watching_channel`). Its text size is a `LayoutMode` value
 (`canvas_renderer/layout_mode.rs`), entered while the canvas shapes and paints,
 so its layouts and a split's never mix. The idle fade is one opacity on the window's root
 element, and the window reads settings events itself, because nothing else
