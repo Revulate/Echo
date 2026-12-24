@@ -18,9 +18,9 @@ use crate::components::chat::composer_host::{
     ComposerHost, ComposerWindow, PastedImage, update_composer_host,
 };
 use crate::components::overlays::{
-    Autocomplete, AutocompleteHelper, CompletionContext, ComposerSelectionSnapshot,
-    ContextMenuState, InlineTabCompletionCandidate, InlineTabCompletionEdit,
-    InlineTabCompletionSession,
+    Autocomplete, AutocompleteHelper, CompletionContext, ComposerMenuTarget,
+    ComposerSelectionSnapshot, ContextMenuState, InlineTabCompletionCandidate,
+    InlineTabCompletionEdit, InlineTabCompletionSession,
 };
 use crate::components::ui::input::{
     CHAT_INPUT_CONTEXT, TabComplete, platform_caret_blink_interval,
@@ -43,6 +43,10 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod spelling;
+
+use spelling::{ComposerSpelling, MisspelledWord};
 
 const SEND_PULSE_DURATION: Duration = Duration::from_millis(260);
 /// Horizontal padding of the editable field. The line-count width is derived
@@ -399,6 +403,8 @@ pub struct ChatInputRenderer {
     pub(crate) multiline_sends: HashMap<SplitId, MultilineSend>,
     /// Parsed composer emotes, bounded by active split IDs and never GPUI elements.
     draft_preview_cache: HashMap<SplitId, DraftPreviewCacheEntry>,
+    /// Empty while spell checking is off.
+    spelling: HashMap<SplitId, ComposerSpelling>,
     /// Frozen inline Tab candidate sets, one per live split.
     /// The visible `:`/`@` suggestion bar remains a separate interaction.
     inline_tab_completion: HashMap<SplitId, InlineTabCompletionSession>,
@@ -487,6 +493,7 @@ impl ChatInputRenderer {
             multiline_pastes: HashMap::new(),
             multiline_sends: HashMap::new(),
             draft_preview_cache: HashMap::new(),
+            spelling: HashMap::new(),
             inline_tab_completion: HashMap::new(),
             input_surface_metrics: HashMap::new(),
             composer_text_bounds: HashMap::new(),
@@ -536,6 +543,8 @@ impl ChatInputRenderer {
         self.multiline_sends
             .retain(|split_id, _| valid_ids.contains(split_id));
         self.draft_preview_cache
+            .retain(|split_id, _| valid_ids.contains(split_id));
+        self.spelling
             .retain(|split_id, _| valid_ids.contains(split_id));
         self.inline_tab_completion
             .retain(|split_id, _| valid_ids.contains(split_id));
@@ -2167,6 +2176,14 @@ impl ChatInputRenderer {
         );
         let draft_preview =
             self.draft_preview_for_split(split_id, channel, &input_text, window.scale_factor());
+        let misspelled = self.sync_spelling(
+            split_id,
+            &input_text,
+            cursor_position,
+            &draft_preview,
+            &host,
+            cx,
+        );
         let has_animated_draft_previews = draft_preview.items.iter().any(|item| item.is_animated);
         if is_active_split {
             self.composer_animation_urls.clear();
@@ -2434,9 +2451,9 @@ impl ChatInputRenderer {
                                     this.reset_inline_tab_completion(split_id);
                                     window.focus(&input_focus, cx);
 
-                                    if let Some(offset) = this
-                                        .composer_cursor_for_position(split_id, event.position, window)
-                                    {
+                                    let offset = this
+                                        .composer_cursor_for_position(split_id, event.position, window);
+                                    if let Some(offset) = offset {
                                         let keep_selection = this
                                             .input_manager
                                             .selection_for_split(split_id)
@@ -2462,11 +2479,16 @@ impl ChatInputRenderer {
                                     let mut menu = ContextMenuState::open_composer(
                                         event.position.x.into(),
                                         event.position.y.into(),
-                                        split_id,
-                                        selection,
-                                        has_text,
-                                        this.input_manager.can_undo(split_id),
-                                        this.input_manager.can_redo(split_id),
+                                        ComposerMenuTarget {
+                                            split_id,
+                                            selection,
+                                            has_text,
+                                            can_undo: this.input_manager.can_undo(split_id),
+                                            can_redo: this.input_manager.can_redo(split_id),
+                                            misspelling: offset.and_then(|offset| {
+                                                this.misspelling_at(split_id, offset)
+                                            }),
+                                        },
                                     );
                                     menu.owner_window = Some(window.window_handle());
                                     backend::push_ui_action(backend::UiAction::ShowContextMenu(
@@ -2641,6 +2663,7 @@ impl ChatInputRenderer {
                                                 cursor_position,
                                                 input_selection.clone(),
                                                 ime_marked_range.clone(),
+                                                misspelled.clone(),
                                                 is_placeholder,
                                                 caret_active,
                                                 caret_visible,
@@ -4115,6 +4138,7 @@ impl ChatInputRenderer {
         cursor_position: usize,
         selection: Option<Range<usize>>,
         marked_range: Option<Range<usize>>,
+        misspelled: Option<Arc<[MisspelledWord]>>,
         is_placeholder: bool,
         caret_active: bool,
         caret_visible: bool,
@@ -4160,8 +4184,13 @@ impl ChatInputRenderer {
         canvas(
             move |bounds, window, cx| {
                 let font = window.text_style().font();
+                let misspelled = misspelled.as_deref().unwrap_or_default();
                 let mut boundaries = vec![0, text.len()];
-                for range in selection.iter().chain(marked_range.iter()) {
+                for range in selection
+                    .iter()
+                    .chain(marked_range.iter())
+                    .chain(misspelled.iter().map(|word| &word.range))
+                {
                     if range.start < range.end
                         && range.end <= text.len()
                         && text.is_char_boundary(range.start)
@@ -4189,6 +4218,16 @@ impl ChatInputRenderer {
                                 color: Some(colors::accent()),
                                 thickness: px(1.0),
                                 wavy: false,
+                            })
+                            .or_else(|| {
+                                misspelled
+                                    .iter()
+                                    .any(|word| word.range.contains(&range[0]))
+                                    .then(|| UnderlineStyle {
+                                        color: Some(colors::error()),
+                                        thickness: px(1.0),
+                                        wavy: true,
+                                    })
                             }),
                         strikethrough: None,
                     })

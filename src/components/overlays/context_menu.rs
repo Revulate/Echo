@@ -60,6 +60,25 @@ pub struct ComposerSelectionSnapshot {
     pub text: String,
 }
 
+/// What a composer was like when its menu opened.
+#[derive(Clone, Debug)]
+pub struct ComposerMenuTarget {
+    pub split_id: SplitId,
+    pub selection: Option<ComposerSelectionSnapshot>,
+    pub has_text: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// The misspelled word the menu was opened on.
+    pub misspelling: Option<ComposerMisspelling>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ComposerMisspelling {
+    pub range: std::ops::Range<usize>,
+    pub word: String,
+    pub suggestions: Arc<[String]>,
+}
+
 /// A context menu item
 #[derive(Clone)]
 pub enum ContextMenuItem {
@@ -222,13 +241,7 @@ pub enum ContextMenuType {
     Selection {
         text: String,
     },
-    Composer {
-        split_id: SplitId,
-        selection: Option<ComposerSelectionSnapshot>,
-        has_text: bool,
-        can_undo: bool,
-        can_redo: bool,
-    },
+    Composer(ComposerMenuTarget),
     Chatter {
         username: String,
         display_name: String,
@@ -359,26 +372,12 @@ impl ContextMenuState {
         }
     }
 
-    pub fn open_composer(
-        x: f32,
-        y: f32,
-        split_id: SplitId,
-        selection: Option<ComposerSelectionSnapshot>,
-        has_text: bool,
-        can_undo: bool,
-        can_redo: bool,
-    ) -> Self {
+    pub fn open_composer(x: f32, y: f32, composer: ComposerMenuTarget) -> Self {
         Self {
             is_open: true,
             x,
             y,
-            menu_type: ContextMenuType::Composer {
-                split_id,
-                selection,
-                has_text,
-                can_undo,
-                can_redo,
-            },
+            menu_type: ContextMenuType::Composer(composer),
             ..Self::default()
         }
     }
@@ -950,19 +949,7 @@ impl ContextMenu {
                 *source_split_id,
             ),
             ContextMenuType::Selection { text } => self.build_selection_menu(text),
-            ContextMenuType::Composer {
-                split_id,
-                selection,
-                has_text,
-                can_undo,
-                can_redo,
-            } => self.build_composer_menu(
-                *split_id,
-                selection.as_ref(),
-                *has_text,
-                *can_undo,
-                *can_redo,
-            ),
+            ContextMenuType::Composer(composer) => self.build_composer_menu(composer),
             ContextMenuType::Chatter {
                 username,
                 display_name,
@@ -1018,17 +1005,21 @@ impl ContextMenu {
         items
     }
 
-    fn build_composer_menu(
-        &self,
-        split_id: SplitId,
-        selection: Option<&ComposerSelectionSnapshot>,
-        has_text: bool,
-        can_undo: bool,
-        can_redo: bool,
-    ) -> Vec<ContextMenuItem> {
+    fn build_composer_menu(&self, composer: &ComposerMenuTarget) -> Vec<ContextMenuItem> {
         use crate::backend::ui_actions::{ComposerEditAction, push_pending_composer_edit};
 
-        let mut items = Vec::with_capacity(9);
+        let ComposerMenuTarget {
+            split_id,
+            ref selection,
+            has_text,
+            can_undo,
+            can_redo,
+            ref misspelling,
+        } = *composer;
+        let mut items = misspelling
+            .as_ref()
+            .map(|misspelling| spelling_items(split_id, misspelling))
+            .unwrap_or_default();
         items.push(if can_undo {
             ContextMenuItem::action("Undo", move || {
                 push_pending_composer_edit(split_id, ComposerEditAction::Undo);
@@ -1570,6 +1561,35 @@ impl ContextMenu {
 
         items
     }
+}
+
+/// The suggestions for a misspelled word, and the way to keep it.
+fn spelling_items(split_id: SplitId, misspelling: &ComposerMisspelling) -> Vec<ContextMenuItem> {
+    use crate::backend::ui_actions::{ComposerEditAction, push_pending_composer_edit};
+
+    let mut items: Vec<_> = misspelling
+        .suggestions
+        .iter()
+        .map(|suggestion| {
+            let edit = ComposerEditAction::CorrectSpelling {
+                range: misspelling.range.clone(),
+                word: misspelling.word.clone(),
+                replacement: suggestion.clone(),
+            };
+            ContextMenuItem::action(suggestion, move || {
+                push_pending_composer_edit(split_id, edit.clone());
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(ContextMenuItem::disabled("No suggestions"));
+    }
+    let word = misspelling.word.clone();
+    items.push(ContextMenuItem::action("Add to dictionary", move || {
+        push_pending_composer_edit(split_id, ComposerEditAction::AddToDictionary(word.clone()));
+    }));
+    items.push(ContextMenuItem::divider());
+    items
 }
 
 #[derive(Clone, Copy)]

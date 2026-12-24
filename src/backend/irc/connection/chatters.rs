@@ -115,6 +115,14 @@ pub fn get_recent_chatters(channel: &str, limit: usize) -> Vec<ObservedChatter> 
         .unwrap_or_default()
 }
 
+/// Whether someone called `login`, in any capitalization, chatted in `channel`
+/// recently.
+pub fn is_recent_chatter(channel: &str, login: &str) -> bool {
+    RECENT_CHATTERS
+        .get(&channel.to_lowercase())
+        .is_some_and(|chatters| chatters.contains(&login.to_lowercase()))
+}
+
 /// Get prefix-matching completion chatters ranked by observed message
 /// frequency, then LRU recency, then normalized login for a deterministic
 /// final fallback.

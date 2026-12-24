@@ -709,6 +709,11 @@ pub(crate) trait ComposerHost: Sized + 'static {
         let Some(channel) = self.composer_channel(split_id, cx) else {
             return false;
         };
+        if let ComposerEditAction::AddToDictionary(word) = &edit.action {
+            backend::spellcheck::learn(word);
+            self.repaint_composer(split_id, cx);
+            return true;
+        }
         let is_paste = matches!(&edit.action, ComposerEditAction::Paste(_));
         if let ComposerEditAction::Paste(text) = &edit.action {
             let offered = self.composer().update(cx, |renderer, cx| {
@@ -729,6 +734,8 @@ pub(crate) trait ComposerHost: Sized + 'static {
             }
             // Resolved into `Paste` when the edit was drained.
             ComposerEditAction::PasteClipboard => false,
+            // Needs no draft, handled above.
+            ComposerEditAction::AddToDictionary(_) => false,
             ComposerEditAction::DeleteSelection {
                 range,
                 expected_text,
@@ -744,6 +751,13 @@ pub(crate) trait ComposerHost: Sized + 'static {
                 removed.is_some()
             }
             ComposerEditAction::SelectAll => renderer.input_manager.select_all(split_id),
+            ComposerEditAction::CorrectSpelling {
+                range,
+                word,
+                replacement,
+            } => renderer
+                .input_manager
+                .replace_exact_text(split_id, range, &word, &replacement),
         });
         if let Some(copied_text) = copied_text {
             crate::utils::copy_text(&copied_text);

@@ -236,6 +236,14 @@ const CHARACTER_COUNTER: SettingDescriptor = SettingDescriptor {
     disclosures: &["chat-more-composing"],
 };
 
+const CHECK_SPELLING: SettingDescriptor = SettingDescriptor {
+    id: "chat.check-spelling",
+    label: "Check spelling",
+    aliases: &["spell check", "typo", "misspelled", "dictionary"],
+    control_id: "toggle-general-check-spelling",
+    disclosures: &["chat-more-composing"],
+};
+
 const ALLOW_DUPLICATE_MESSAGES: SettingDescriptor = SettingDescriptor {
     id: "chat.allow-duplicate-messages",
     label: "Allow duplicate messages",
@@ -251,6 +259,8 @@ pub const CHAT_INPUT_COMPOSING_SETTINGS: &[SettingDescriptor] = &[
     TAB_COMPLETE_USERNAMES,
     MENTION_COMMA,
     CHARACTER_COUNTER,
+    #[cfg(target_os = "windows")]
+    CHECK_SPELLING,
     ALLOW_DUPLICATE_MESSAGES,
 ];
 
@@ -439,6 +449,8 @@ pub const CHAT_COMPOSING_MORE_SETTINGS: &[SettingDescriptor] = &[
     TAB_COMPLETE_USERNAMES,
     MENTION_COMMA,
     CHARACTER_COUNTER,
+    #[cfg(target_os = "windows")]
+    CHECK_SPELLING,
     ALLOW_DUPLICATE_MESSAGES,
 ];
 
@@ -1585,17 +1597,23 @@ pub fn render_chat_composing_more<T: 'static>(
         )
     };
     let character_counter = crate::backend::settings::get_show_char_counter();
+    let check_spelling = crate::backend::settings::get_check_spelling();
     let allow_duplicates = crate::backend::settings::get_allow_duplicate_messages();
     let modified = usize::from(tab_complete != defaults.tab_complete_usernames)
         + usize::from(mention_comma != defaults.mention_users_with_comma)
         + usize::from(character_counter != defaults.show_char_counter)
+        + usize::from(check_spelling != defaults.check_spelling)
         + usize::from(allow_duplicates != defaults.allow_duplicate_messages);
     let disclosure = ui.disclosure("chat-more-composing", cx);
 
     settings_disclosure_with_layout(
         "chat-more-composing",
         "More composing settings",
-        Some("Autocomplete, mentions, character count, and duplicates"),
+        Some(if crate::backend::spellcheck::SUPPORTED {
+            "Autocomplete, mentions, character count, spelling, and duplicates"
+        } else {
+            "Autocomplete, mentions, character count, and duplicates"
+        }),
         modified,
         &disclosure,
         stacked,
@@ -1702,6 +1720,40 @@ pub fn render_chat_composing_more<T: 'static>(
                         stacked,
                     ),
                 ))
+                .when(crate::backend::spellcheck::SUPPORTED, |rows| {
+                    rows.child(setting_target(
+                        CHECK_SPELLING,
+                        crate::components::settings::widgets::setting_compact_row(
+                            CHECK_SPELLING.id,
+                            CHECK_SPELLING.label,
+                            Some("Underline misspelled words, using the dictionaries of your Windows languages. Right-click one for suggestions."),
+                            labelled_toggle(
+                                CHECK_SPELLING.control_id,
+                                CHECK_SPELLING.label,
+                                check_spelling,
+                                cx,
+                                |enabled, cx| {
+                                    crate::backend::settings::set_check_spelling(enabled);
+                                    cx.notify();
+                                },
+                            ),
+                            check_spelling != defaults.check_spelling,
+                            (check_spelling != defaults.check_spelling).then(|| {
+                                let value = defaults.check_spelling;
+                                setting_reset(
+                                    "reset-check-spelling",
+                                    CHECK_SPELLING.label,
+                                    cx,
+                                    move |cx| {
+                                        crate::backend::settings::set_check_spelling(value);
+                                        cx.notify();
+                                    },
+                                )
+                            }),
+                            stacked,
+                        ),
+                    ))
+                })
                 .child(setting_target(
                     ALLOW_DUPLICATE_MESSAGES,
                     crate::components::settings::widgets::setting_compact_row(

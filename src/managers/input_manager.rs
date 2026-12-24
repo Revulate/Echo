@@ -418,6 +418,21 @@ impl InputManager {
         Some(inserted_range)
     }
 
+    /// Replace `expected` at `range`, leaving a draft that no longer has it
+    /// there untouched. Returns whether the draft changed.
+    pub fn replace_exact_text(
+        &mut self,
+        split_id: SplitId,
+        range: Range<usize>,
+        expected: &str,
+        replacement: &str,
+    ) -> bool {
+        self.text_for_split(split_id).get(range.clone()) == Some(expected)
+            && self
+                .replace_text_range(split_id, Some(range), replacement, true)
+                .is_some()
+    }
+
     /// Replace an exact draft fragment and ensure a trailing token delimiter.
     ///
     /// The edit is atomic: stale or invalid ranges leave both text and cursor
@@ -1288,6 +1303,24 @@ mod tests {
             manager.history_up("long", split_id).as_deref(),
             Some("four")
         );
+    }
+
+    #[test]
+    fn a_correction_replaces_only_the_word_it_was_offered_for() {
+        let mut manager = InputManager::new();
+        let split = SplitId::new();
+        manager.set_draft_text(split, "i recieve it".to_string());
+
+        assert!(manager.replace_exact_text(split, 2..9, "recieve", "receive"));
+        assert_eq!(manager.text_for_split(split), "i receive it");
+        assert_eq!(manager.cursor_for_split(split), 9);
+
+        assert!(!manager.replace_exact_text(split, 2..9, "recieve", "receive"));
+        assert!(!manager.replace_exact_text(split, 40..47, "recieve", "receive"));
+        assert_eq!(manager.text_for_split(split), "i receive it");
+
+        assert!(manager.undo(split));
+        assert_eq!(manager.text_for_split(split), "i recieve it");
     }
 
     #[test]

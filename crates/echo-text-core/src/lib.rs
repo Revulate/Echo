@@ -1,8 +1,10 @@
 //! GPUI-free text logic shared by Echo and verification tools: emoji detection
-//! and image URLs, message similarity, and timestamp formatting.
+//! and image URLs, message similarity, the words of a draft to spell-check, and
+//! timestamp formatting.
 
 pub mod emoji;
 pub mod similarity;
+pub mod spelling;
 mod style;
 pub mod timestamp;
 

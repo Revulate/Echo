@@ -73,6 +73,7 @@ pub mod similarity;
 pub mod slots;
 pub mod sound_events;
 pub mod sounds;
+pub mod spellcheck;
 pub mod split_filters;
 pub mod streamer_mode;
 pub mod subage;

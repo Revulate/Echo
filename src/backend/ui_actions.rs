@@ -80,6 +80,14 @@ pub enum ComposerEditAction {
         copy: bool,
     },
     SelectAll,
+    /// Replace a misspelled word, unless the draft changed since the menu
+    /// opened.
+    CorrectSpelling {
+        range: std::ops::Range<usize>,
+        word: String,
+        replacement: String,
+    },
+    AddToDictionary(String),
 }
 
 #[derive(Clone, Debug)]

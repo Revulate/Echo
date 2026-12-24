@@ -88,6 +88,10 @@ flowchart TD
   - Some one-line modules (for example `models.rs`, `deduplicator.rs`,
     `link_types.rs`, `cosmetics_core.rs`) only re-export an extracted crate
     (see Workspace members), so the `crate::backend::...` paths resolve.
+  - `spellcheck.rs` judges the words of a draft with the system's spell checker
+    (Windows only) on its own thread, which exists only while words are asked
+    about. The UI reads verdicts from its bounded cache. The words worth asking
+    about come from `echo_text_core::spelling`.
   - Functions that publish chat, history or whisper rows take a
     `&blocked_users::VisibilityCommit`, so they can only run while the
     visibility commit gate is held; `lock_utils.rs` documents the lock order.
@@ -132,7 +136,8 @@ flowchart TD
     `chat_input_renderer.rs` draws composers and holds their drafts;
     `composer_host.rs` is what a composer does through its window (sending,
     pasted batches, uploads, completions, reply targets), which is the main
-    window or a channel popup.
+    window or a channel popup. `chat_input_renderer/spelling.rs` decides which
+    draft words are underlined as misspelled.
   - `overlays/`: in-window overlays and the popouts that host them. The emote
     picker is `overlays/emote_picker/`: one grid core (`core.rs`, `grid.rs`,
     `rows.rs`, `signals.rs`, prefetch and stability tracking) shared by the

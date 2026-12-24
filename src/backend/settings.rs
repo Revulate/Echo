@@ -2332,6 +2332,10 @@ pub struct AppSettings {
 
     pub show_char_counter: bool,
 
+    /// Underline misspelled words in the composer. Read through
+    /// [`get_check_spelling`], which knows whether the platform can.
+    pub check_spelling: bool,
+
     /// Vary a message that repeats the previous one so Twitch accepts it.
     pub allow_duplicate_messages: bool,
 
@@ -3115,6 +3119,7 @@ impl Default for AppSettings {
             show_pause_indicator: true,
             mouse_scroll_multiplier: 1.0,
             show_char_counter: false,
+            check_spelling: false,
             allow_duplicate_messages: true,
             ask_before_paste_upload: true,
             collapse_ascii_art: true,
@@ -8442,6 +8447,17 @@ pub fn get_show_char_counter() -> bool {
 
 pub fn set_show_char_counter(show: bool) {
     SETTINGS.lock_or_recover().show_char_counter = show;
+    save_settings();
+}
+
+/// Whether composers underline misspelled words. Always off on a platform
+/// without a checker, whatever a copied settings file says.
+pub fn get_check_spelling() -> bool {
+    crate::backend::spellcheck::SUPPORTED && SETTINGS.lock_or_recover().check_spelling
+}
+
+pub fn set_check_spelling(check: bool) {
+    SETTINGS.lock_or_recover().check_spelling = check;
     save_settings();
 }
 
