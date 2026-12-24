@@ -382,6 +382,9 @@ pub struct SettingsSurface {
     type_ahead: String,
     type_ahead_at: Option<Instant>,
     page_scroll: HashMap<SettingsSectionId, SettingsPageScroll>,
+    /// Horizontal scroll of the subsection pills, and what they last showed.
+    pills_scroll: ScrollHandle,
+    pills_shown: Option<(SettingsSectionId, Option<usize>)>,
     page_ui: HashMap<SettingsSectionId, SettingsPageUi>,
     selected_setting: Option<&'static str>,
     pending_setting: Option<&'static str>,
@@ -452,6 +455,8 @@ impl SettingsSurface {
             type_ahead: String::new(),
             type_ahead_at: None,
             page_scroll: HashMap::new(),
+            pills_scroll: ScrollHandle::new(),
+            pills_shown: None,
             page_ui: HashMap::new(),
             selected_setting: None,
             pending_setting: None,
@@ -479,6 +484,21 @@ impl SettingsSurface {
 
     pub fn chrome(&self) -> SettingsChrome {
         self.chrome
+    }
+
+    /// The scroll of the subsection pills, moved so that the lit one is in
+    /// view when another lights up. A new page starts at its first pill.
+    fn show_pill(&mut self, section: SettingsSectionId, active: Option<usize>) -> ScrollHandle {
+        let shown = self.pills_shown.replace((section, active));
+        if shown.is_none_or(|(shown, _)| shown != section) {
+            self.pills_scroll.set_offset(Point::default());
+        }
+        if shown != Some((section, active))
+            && let Some(active) = active
+        {
+            self.pills_scroll.scroll_to_item(active);
+        }
+        self.pills_scroll.clone()
     }
 
     pub fn location(&self) -> SettingsLocation {
@@ -2702,11 +2722,15 @@ fn render_content<T: SettingsSurfaceHost>(
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let active_pill = subsections
+            .iter()
+            .position(|sub| active_subsection == Some(sub.id));
         let jump_pills = div()
             .id("settings-subsection-pills")
             .flex_1()
             .min_w_0()
             .overflow_x_scroll()
+            .track_scroll(&host.surface_mut().show_pill(active_section, active_pill))
             .flex()
             .items_center()
             .gap(px(Spacing::XS))
