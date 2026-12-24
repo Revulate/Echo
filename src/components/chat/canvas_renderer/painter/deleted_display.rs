@@ -25,9 +25,10 @@ const REMEMBERED_REMOVALS: usize = 512;
 
 pub(super) struct DeletedDisplayState {
     mode_override: Option<DeletedMessageMode>,
-    /// Leave out everything that quotes a deleted message: the notice about it
-    /// and the parent text above a reply to it.
-    hide_quotes: bool,
+    /// Leave out what must not appear on a stream: everything that quotes a
+    /// deleted message (the notice about it and the parent text above a reply
+    /// to it), and whatever Twitch tells only moderators.
+    for_stream: bool,
     /// Deleted messages the shown rows reply to. Kept from one snapshot to the
     /// next, because the deleted row leaves the buffer before its replies do.
     removed_parents: FxHashSet<Arc<str>>,
@@ -72,6 +73,8 @@ struct RowDisplay {
     height_expanded: bool,
     /// A reply without the text of its deleted parent.
     without_parent_text: bool,
+    /// Without the mark of a chatter the moderators watch.
+    without_watch_mark: bool,
 }
 
 impl RowDisplay {
@@ -79,6 +82,7 @@ impl RowDisplay {
         self.removal == RemovalDisplay::AsStored
             && !self.height_expanded
             && !self.without_parent_text
+            && !self.without_watch_mark
     }
 }
 
@@ -97,7 +101,7 @@ impl DeletedDisplayState {
     pub(super) fn initial() -> Self {
         Self {
             mode_override: None,
-            hide_quotes: false,
+            for_stream: false,
             removed_parents: FxHashSet::default(),
             reported_removals: VecDeque::new(),
             channel_rows: None,
@@ -122,8 +126,9 @@ impl DeletedDisplayState {
         self.collect_removed_parents();
         let presents_differently = |msg: &Arc<ChatMessage>| {
             (mode != DeletedMessageMode::Dim && msg.flags.is_deleted)
-                || self.leaves_out_notice(msg)
+                || self.leaves_out(msg)
                 || self.replies_to_removed(msg)
+                || self.hides_watch_mark(msg)
         };
         let shows_rows_as_stored =
             self.height_expanded.is_empty() && !self.source.iter().any(presents_differently);
@@ -142,8 +147,12 @@ impl DeletedDisplayState {
         output
     }
 
-    fn leaves_out_notice(&self, msg: &ChatMessage) -> bool {
-        self.hide_quotes && msg.reported_deletion_id().is_some()
+    fn leaves_out(&self, msg: &ChatMessage) -> bool {
+        self.for_stream && (msg.flags.is_moderators_only || msg.reported_deletion_id().is_some())
+    }
+
+    fn hides_watch_mark(&self, msg: &ChatMessage) -> bool {
+        self.for_stream && is_marked_as_watched(msg)
     }
 
     fn replies_to_removed(&self, msg: &ChatMessage) -> bool {
@@ -155,7 +164,7 @@ impl DeletedDisplayState {
     }
 
     fn collect_removed_parents(&mut self) {
-        if !self.hide_quotes {
+        if !self.for_stream {
             return;
         }
         let channel_rows = self.channel_rows.iter().flat_map(|rows| rows.iter());
@@ -209,7 +218,7 @@ impl DeletedDisplayState {
     }
 
     fn removal_display(&self, mode: DeletedMessageMode, msg: &ChatMessage) -> RemovalDisplay {
-        if self.leaves_out_notice(msg) {
+        if self.leaves_out(msg) {
             return RemovalDisplay::Hidden;
         }
         if !msg.flags.is_deleted {
@@ -242,6 +251,7 @@ impl DeletedDisplayState {
                 removal: self.removal_display(mode, msg),
                 height_expanded,
                 without_parent_text: self.replies_to_removed(msg),
+                without_watch_mark: self.hides_watch_mark(msg),
             };
             if display.removal == RemovalDisplay::Hidden {
                 continue;
@@ -267,6 +277,10 @@ impl DeletedDisplayState {
     }
 }
 
+fn is_marked_as_watched(msg: &ChatMessage) -> bool {
+    msg.flags.is_suspicious_user || msg.flags.is_monitored || msg.flags.is_restricted
+}
+
 /// The row a split paints for `msg` under `display`.
 fn derive_row(msg: &ChatMessage, display: RowDisplay) -> ChatMessage {
     let mut row = msg.clone();
@@ -275,6 +289,11 @@ fn derive_row(msg: &ChatMessage, display: RowDisplay) -> ChatMessage {
         && let Some(reply) = &mut row.reply
     {
         reply.parent_msg_body = None;
+    }
+    if display.without_watch_mark {
+        row.flags.is_suspicious_user = false;
+        row.flags.is_monitored = false;
+        row.flags.is_restricted = false;
     }
     match display.removal {
         RemovalDisplay::AsStored | RemovalDisplay::Hidden => {}
@@ -325,11 +344,12 @@ impl CanvasMessageList {
         before != self.effective_deleted_mode()
     }
 
-    /// Keep every trace of removed text out of this canvas, whatever the
-    /// global mode is: the removed rows, the notices that quote them and the
-    /// parent text above replies to them.
-    pub(super) fn hide_removed_text(&mut self) {
-        self.deleted_display.hide_quotes = true;
+    /// Keep out of this canvas what must not appear on a stream, whatever the
+    /// settings are: every trace of removed text (the removed rows, the notices
+    /// that quote them and the parent text above replies to them) and what
+    /// Twitch tells only moderators.
+    pub(super) fn show_for_stream(&mut self) {
+        self.deleted_display.for_stream = true;
         self.set_deleted_mode_override(Some(DeletedMessageMode::Hide));
     }
 
@@ -516,7 +536,7 @@ mod tests {
         );
 
         let mut overlay = DeletedDisplayState::initial();
-        overlay.hide_quotes = true;
+        overlay.for_stream = true;
         overlay.source = source;
         assert_eq!(
             shown(&mut overlay, DeletedMessageMode::Hide),
@@ -528,12 +548,44 @@ mod tests {
     fn a_notice_is_left_out_before_its_message_is_marked() {
         let notice = deletion_notice_id("removed");
         let mut overlay = DeletedDisplayState::initial();
-        overlay.hide_quotes = true;
+        overlay.for_stream = true;
         overlay.source = Arc::new(vec![
             row("removed", |_| {}),
             row(&notice, |message| message.flags.is_system = true),
         ]);
         assert_eq!(shown(&mut overlay, DeletedMessageMode::Hide), ["removed"]);
+    }
+
+    #[test]
+    fn what_only_moderators_learn_stays_off_the_stream() {
+        let source = Arc::new(vec![
+            row("ban", |message| {
+                message.flags.is_system = true;
+                message.flags.is_moderators_only = true;
+            }),
+            row("connected", |message| message.flags.is_system = true),
+            row("watched", |message| {
+                message.flags.is_suspicious_user = true;
+                message.flags.is_monitored = true;
+            }),
+        ]);
+
+        let mut split = DeletedDisplayState::initial();
+        split.source = Arc::clone(&source);
+        assert!(Arc::ptr_eq(
+            &split.project(DeletedMessageMode::Hide),
+            &source
+        ));
+
+        let mut overlay = DeletedDisplayState::initial();
+        overlay.for_stream = true;
+        overlay.source = source;
+        let rows = overlay.project(DeletedMessageMode::Hide);
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_ref()).collect::<Vec<_>>(),
+            ["connected", "watched"]
+        );
+        assert!(!is_marked_as_watched(&rows[1]));
     }
 
     #[test]
@@ -609,7 +661,7 @@ mod tests {
         ));
 
         let mut overlay = DeletedDisplayState::initial();
-        overlay.hide_quotes = true;
+        overlay.for_stream = true;
         overlay.source = Arc::new(vec![
             kept.clone(),
             row("removed", |_| {}),
@@ -642,7 +694,7 @@ mod tests {
     #[test]
     fn a_deletion_notice_alone_strips_the_replies_to_its_message() {
         let mut overlay = DeletedDisplayState::initial();
-        overlay.hide_quotes = true;
+        overlay.for_stream = true;
         overlay.source = Arc::new(vec![
             reply("to-removed", "removed"),
             row(&deletion_notice_id("removed"), |message| {
@@ -657,7 +709,7 @@ mod tests {
     #[test]
     fn a_removal_no_row_reports_strips_the_replies_to_its_message() {
         let mut overlay = DeletedDisplayState::initial();
-        overlay.hide_quotes = true;
+        overlay.for_stream = true;
         overlay.source = Arc::new(vec![reply("to-removed", "removed"), reply("other", "kept")]);
         assert!(quotes_parent(
             &overlay.project(DeletedMessageMode::Hide),
@@ -693,7 +745,7 @@ mod tests {
     #[test]
     fn a_removed_parent_a_filter_hides_still_strips_its_reply() {
         let mut overlay = DeletedDisplayState::initial();
-        overlay.hide_quotes = true;
+        overlay.for_stream = true;
         let to_removed = reply("to-removed", "removed");
         overlay.source = Arc::new(vec![Arc::clone(&to_removed)]);
         assert!(quotes_parent(

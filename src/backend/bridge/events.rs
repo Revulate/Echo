@@ -753,6 +753,44 @@ fn event_message_flag_overrides(
         is_restricted: status.eq_ignore_ascii_case("restricted"),
         is_monitored: status.eq_ignore_ascii_case("active_monitoring")
             || status.eq_ignore_ascii_case("monitored"),
+        is_moderators_only: only_moderators_learn(&event.event_type),
+    }
+}
+
+/// Whether Twitch keeps an event of this type from ordinary chatters.
+fn only_moderators_learn(event_type: &TwitchEventType) -> bool {
+    match event_type {
+        TwitchEventType::Ban
+        | TwitchEventType::Unban
+        | TwitchEventType::AutomodMessageHold
+        | TwitchEventType::AutomodMessageUpdate
+        | TwitchEventType::SuspiciousUserMessage
+        | TwitchEventType::SuspiciousUserUpdate
+        | TwitchEventType::VipAdd
+        | TwitchEventType::VipRemove
+        | TwitchEventType::ModeratorAdd
+        | TwitchEventType::ModeratorRemove
+        | TwitchEventType::WarningAcknowledge
+        | TwitchEventType::WarningSend
+        | TwitchEventType::ShieldModeBegin
+        | TwitchEventType::ShieldModeEnd => true,
+        TwitchEventType::Subscribe
+        | TwitchEventType::Resubscribe
+        | TwitchEventType::GiftSub
+        | TwitchEventType::Raid
+        | TwitchEventType::ChannelPointRedemption
+        | TwitchEventType::StreamOnline
+        | TwitchEventType::StreamOffline
+        | TwitchEventType::PollBegin
+        | TwitchEventType::PollProgress
+        | TwitchEventType::PollEnd
+        | TwitchEventType::PredictionBegin
+        | TwitchEventType::PredictionProgress
+        | TwitchEventType::PredictionLock
+        | TwitchEventType::PredictionEnd
+        | TwitchEventType::HypeTrainBegin
+        | TwitchEventType::HypeTrainProgress
+        | TwitchEventType::HypeTrainEnd => false,
     }
 }
 

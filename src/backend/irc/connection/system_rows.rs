@@ -22,6 +22,8 @@ pub struct SystemMessageFlagOverrides {
     pub is_suspicious_user: bool,
     pub is_restricted: bool,
     pub is_monitored: bool,
+    /// See [`crate::backend::models::MessageFlags::is_moderators_only`].
+    pub is_moderators_only: bool,
 }
 
 /// A system row for [`add_system_row`]. Start from [`SystemRow::new`] and set
@@ -114,6 +116,7 @@ pub fn add_system_row(row: SystemRow<'_>) {
             is_suspicious_user: flag_overrides.is_suspicious_user,
             is_restricted: flag_overrides.is_restricted,
             is_monitored: flag_overrides.is_monitored,
+            is_moderators_only: flag_overrides.is_moderators_only,
             target_user: target_user
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
@@ -255,6 +258,7 @@ pub fn resolve_automod_message(
                 msg.flags.is_suspicious_user = flag_overrides.is_suspicious_user;
                 msg.flags.is_restricted = flag_overrides.is_restricted;
                 msg.flags.is_monitored = flag_overrides.is_monitored;
+                msg.flags.is_moderators_only = flag_overrides.is_moderators_only;
             })
         })
         .unwrap_or(false);

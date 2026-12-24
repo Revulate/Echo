@@ -185,9 +185,16 @@ struct ActionRow {
     deed: String,
     announcement: String,
     source_channel: Option<String>,
-    /// The row's text and highlight while it is in the buffer; `None` while a
-    /// filter or setting hides it.
-    shown: Option<(String, Option<HighlightType>)>,
+    /// The row as it is in the buffer; `None` while a filter or setting hides
+    /// it.
+    shown: Option<ShownRow>,
+}
+
+#[derive(PartialEq)]
+struct ShownRow {
+    text: String,
+    highlight: Option<HighlightType>,
+    is_moderators_only: bool,
 }
 
 impl ActionRow {
@@ -471,35 +478,45 @@ fn show_action_row(channel: &str, row: &mut ActionRow) {
             &row.reason,
         ),
     };
-    let next = verdict.map(|highlight| (text, highlight));
+    let next = verdict.map(|highlight| ShownRow {
+        text,
+        highlight,
+        // Also when streamer mode masks the row now: it may name more later.
+        is_moderators_only: row.reported(ModActionSource::EventSub),
+    });
     if row.shown == next {
         return;
     }
     match (&row.shown, &next) {
-        (None, Some((text, highlight))) => add_system_row(SystemRow {
-            highlight: highlight.clone(),
+        (None, Some(next)) => add_system_row(SystemRow {
+            highlight: next.highlight.clone(),
+            flags: SystemMessageFlagOverrides {
+                is_moderators_only: next.is_moderators_only,
+                ..Default::default()
+            },
             id: Some(row.id.clone()),
             target_user: (!row.target_login.is_empty()).then_some(row.target_login.as_str()),
-            ..SystemRow::new(channel, text, SystemMessageType::Info)
+            ..SystemRow::new(channel, &next.text, SystemMessageType::Info)
         }),
         (_, next) => replace_system_row(channel, &row.id, next.as_ref()),
     }
     row.shown = next;
 }
 
-/// Change a buffered system row's text and highlight, or remove it.
-fn replace_system_row(channel: &str, row_id: &str, next: Option<&(String, Option<HighlightType>)>) {
+/// Change a buffered system row, or remove it.
+fn replace_system_row(channel: &str, row_id: &str, next: Option<&ShownRow>) {
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     let changed = CHAT_MESSAGES
         .get_mut(channel)
         .is_some_and(|mut buffer| match next {
             None => buffer.remove_by_id(row_id),
-            Some((text, highlight)) => buffer.update_by_id(row_id, |message| {
-                let slots = vec![MessageSlot::text(text.as_str())];
+            Some(next) => buffer.update_by_id(row_id, |message| {
+                let slots = vec![MessageSlot::text(next.text.as_str())];
                 message.structure_hash = compute_structure_hash(&slots);
                 message.slots = slots.into();
-                message.content = Arc::from(text.as_str());
-                message.flags.highlight_type = highlight.clone();
+                message.content = Arc::from(next.text.as_str());
+                message.flags.highlight_type = next.highlight.clone();
+                message.flags.is_moderators_only = next.is_moderators_only;
             }),
         });
     drop(visibility_commit);
@@ -714,6 +731,33 @@ mod tests {
                 assert_eq!(shown, [text], "{name}");
                 assert_eq!(logged, text, "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn a_row_is_for_moderators_only_once_eventsub_told_of_the_action() {
+        show_names();
+        for (index, (order, expected)) in [
+            (vec![Irc], vec![false]),
+            (vec![Irc, EventSub], vec![false, true]),
+            (vec![EventSub, Irc], vec![true, true]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let channel = format!("mod_rows_audience_{index}");
+            for (source, expected) in order.into_iter().zip(expected) {
+                let moderator = if source == EventSub { "Bob" } else { "" };
+                report_moderation_action(&timeout(&channel, 60, moderator), source);
+                let flags: Vec<bool> = CHAT_MESSAGES
+                    .get(&channel)
+                    .expect("a row was added")
+                    .iter()
+                    .map(|row| row.flags.is_moderators_only)
+                    .collect();
+                assert_eq!(flags, [expected], "{index}");
+            }
+            CHAT_MESSAGES.remove(&channel);
         }
     }
 

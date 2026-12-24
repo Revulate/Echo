@@ -263,11 +263,12 @@ impl CanvasMessageList {
         }
     }
 
-    /// Draw as a see-through, read-only overlay that never shows removed text.
+    /// Draw as a see-through, read-only overlay without anything that must not
+    /// appear on a stream, such as removed text.
     /// Call it before the canvas receives messages.
     pub fn set_overlay_surface(&mut self) {
         self.overlay_surface = true;
-        self.hide_removed_text();
+        self.show_for_stream();
     }
 
     /// Draw rows at `percent` of the chat font size setting. Rows relayout on

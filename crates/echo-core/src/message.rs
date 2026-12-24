@@ -305,6 +305,9 @@ pub struct MessageFlags {
     pub is_restricted: bool,
     /// Monitored suspicious-user state.
     pub is_monitored: bool,
+    /// System row with something Twitch tells only moderators: who acted and
+    /// why, a held message, a term. The stream overlay leaves such rows out.
+    pub is_moderators_only: bool,
     /// Similarity detector flagged this message as repeating recent chat.
     /// Such rows are dimmed (shaded toward the background) instead of
     /// highlighted; set only when no stronger highlight applies and the
