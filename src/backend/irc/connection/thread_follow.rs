@@ -13,9 +13,12 @@ pub enum ThreadState {
 /// Threads remembered per channel; the least recently active one goes first.
 const MAX_THREADS_PER_CHANNEL: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
-/// Channel login to thread root id. A thread missing here is followed when the
+/// State by thread root id.
+type ChannelThreads = LruCache<Arc<str>, ThreadState>;
+
+/// Threads by channel login. A thread missing here is followed when the
 /// account shows up in it (see [`thread_reply_is_followed`]).
-static THREAD_STATES: LazyLock<Mutex<HashMap<String, LruCache<Arc<str>, ThreadState>>>> =
+static THREAD_STATES: LazyLock<Mutex<HashMap<String, ChannelThreads>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn channel_key(channel: &str) -> String {
