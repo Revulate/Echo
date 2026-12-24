@@ -33,7 +33,9 @@ const ANIMATION_PHASES: u8 = 16;
 struct ModifierCacheKey {
     source_id: gpui::ImageId,
     flags: u32,
-    phase: u8,
+    /// `None` is the still image. It is not the first pose of the animation:
+    /// that one is transparent for `APPEAR` and not tinted for `RAINBOW`.
+    phase: Option<u8>,
 }
 
 struct OwnedModifiedImage(Arc<RenderImage>);
@@ -148,16 +150,16 @@ pub(super) fn phase_and_next_change(flags: u32, time_ms: u64) -> (u8, u64) {
     (phase as u8, next_start - position)
 }
 
-/// Phase of `flags` on the clock animated frames use; 0 while nothing animates.
-fn current_phase(flags: u32) -> u8 {
-    if !modifier_is_animated(flags) {
-        return 0;
-    }
-    phase_and_next_change(
-        flags,
-        crate::cache::frame_layer::current_animation_time_ms(),
-    )
-    .0
+/// Phase of `flags` on the clock animated frames use; `None` while nothing
+/// animates.
+fn current_phase(flags: u32) -> Option<u8> {
+    modifier_is_animated(flags).then(|| {
+        phase_and_next_change(
+            flags,
+            crate::cache::frame_layer::current_animation_time_ms(),
+        )
+        .0
+    })
 }
 
 /// Return a cached transformed `RenderImage` for `source` with `flags`.
@@ -195,7 +197,13 @@ pub(super) fn resolve_modified_image(
     Some(rendered)
 }
 
-fn transform_render_image(source: &RenderImage, flags: u32, phase: u8) -> Option<Arc<RenderImage>> {
+/// Draw `source` under `flags` in one pose: `phase` of the animation, or the
+/// still image for `None`.
+fn transform_render_image(
+    source: &RenderImage,
+    flags: u32,
+    phase: Option<u8>,
+) -> Option<Arc<RenderImage>> {
     let size = source.size(0);
     let src_w = usize::try_from(size.width.0).ok()?;
     let src_h = usize::try_from(size.height.0).ok()?;
@@ -242,8 +250,8 @@ fn transform_render_image(source: &RenderImage, flags: u32, phase: u8) -> Option
     }
 
     // Step 2: Animated spatial transforms (spin, slide, appear/leave, shake, bounce, jam).
-    let animated = modifier_is_animated(flags);
-    let t = phase as f32 / ANIMATION_PHASES as f32;
+    let animated = phase.is_some();
+    let t = f32::from(phase.unwrap_or(0)) / f32::from(ANIMATION_PHASES);
     let needs_spatial_anim = animated
         && (flags
             & (emote_modifiers::SPIN
@@ -454,7 +462,7 @@ mod tests {
         ModifierCacheKey {
             source_id: source.id,
             flags: emote_modifiers::SPIN,
-            phase,
+            phase: Some(phase),
         }
     }
 
@@ -505,6 +513,35 @@ mod tests {
         assert_eq!((cache.bytes, cache.entries.len()), (1600, 1));
         cache.insert(key(&source, 6), image(10, 10));
         assert_eq!((cache.bytes, cache.order.len()), (400, 1));
+    }
+
+    #[test]
+    fn the_still_image_is_not_the_first_animated_pose() {
+        const RED: [u8; 4] = [0, 0, 255, 255]; // BGRA
+        let source = RenderImage::new(vec![Frame::new(RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba(RED),
+        ))]);
+        let mut cache = ModifierCache::new(MAX_MODIFIER_CACHE_BYTES);
+        let mut first_pixel = |flags, phase| {
+            let key = ModifierCacheKey {
+                source_id: source.id,
+                flags,
+                phase,
+            };
+            assert!(cache.get(&key).is_none());
+            cache.insert(key, transform_render_image(&source, flags, phase).unwrap());
+            cache.get(&key).unwrap().as_bytes(0).unwrap()[..4].to_vec()
+        };
+
+        let arriving = first_pixel(emote_modifiers::APPEAR, Some(0));
+        assert_eq!(arriving[3], 0);
+        assert_eq!(first_pixel(emote_modifiers::APPEAR, None), RED);
+
+        const GREEN: [u8; 4] = [0, 255, 0, 255];
+        assert_eq!(first_pixel(emote_modifiers::RAINBOW, Some(0)), RED);
+        assert_eq!(first_pixel(emote_modifiers::RAINBOW, None), GREEN);
     }
 
     #[test]
