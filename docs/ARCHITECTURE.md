@@ -59,8 +59,8 @@ flowchart TD
   - History: `history.rs` (the recent-messages API) and the per-channel disk
     store in `history_cache.rs`. History rows get the filters and highlights
     of live chat, silently; mentions among them join Activity
-    (`irc/connection/activity.rs`) only when they are newer than its last
-    save or clear. Rows
+    (`irc/connection/activity.rs`) unless the user cleared or removed them;
+    what was dismissed is saved with Activity, not how far it reaches. Rows
     from the disk store take over the highlight just decided for the same
     message when the API returns it. Readable per-day text logs are in
     `history_cache/readable_logs.rs`, decoders for older cache formats in

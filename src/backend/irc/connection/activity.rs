@@ -160,23 +160,32 @@ pub fn record_activity_mention(channel: &str, msg: ChatMessage) {
     );
 }
 
-/// Decides which mentions found in message history join Activity: only those it
-/// cannot have held yet, so one the user cleared or removed stays gone.
+/// What the user dismissed from Activity, which message history would
+/// otherwise bring back. Saved with the account's Activity. It never says how
+/// far Activity reaches: a mention missed while disconnected, or while a
+/// channel's history could not be loaded, still joins on a later run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DismissedMentions {
+    /// When Activity was last cleared (ms). Mentions up to then stay gone.
+    pub(crate) cleared_at_ms: i64,
+    /// `(channel, message id)` of entries removed one by one, oldest first.
+    pub(crate) removed: Vec<(String, String)>,
+}
+
+/// Mentions found in message history on their way into Activity.
 struct HistoryMentions {
-    /// Activity already took in every mention up to this time (ms): when it was
-    /// last saved before this run, or cleared since. `None` until the account's
-    /// saved Activity is restored.
-    complete_until: Option<i64>,
+    /// [`DismissedMentions::cleared_at_ms`]. `None` until the account's saved
+    /// Activity is restored.
+    cleared_at_ms: Option<i64>,
     /// Mentions waiting for that, newest last, with the account they are for.
     waiting: VecDeque<(String, String, ChatMessage)>,
-    /// Entries the user removed since, which reopening their channel would
-    /// find again.
+    /// [`DismissedMentions::removed`].
     removed: LruCache<(String, String), ()>,
 }
 
 static HISTORY_MENTIONS: LazyLock<Mutex<HistoryMentions>> = LazyLock::new(|| {
     Mutex::new(HistoryMentions {
-        complete_until: None,
+        cleared_at_ms: None,
         waiting: VecDeque::new(),
         removed: LruCache::new(
             NonZeroUsize::new(MAX_ACTIVITY_MENTIONS).expect("a non-zero capacity"),
@@ -184,23 +193,23 @@ static HISTORY_MENTIONS: LazyLock<Mutex<HistoryMentions>> = LazyLock::new(|| {
     })
 });
 
-/// Take in the mentions among history rows that just reached the channel's
-/// buffer. They are added as read, without a sound or a notification.
+/// Take in the mentions of `account` among history rows that reached the
+/// channel's buffer. They are added as read, without a sound or a notification.
 pub(super) fn record_history_mentions_visibility_commit_held(
     commit: &crate::backend::blocked_users::VisibilityCommit,
+    account: &str,
     channel: &str,
     rows: Vec<ChatMessage>,
 ) {
     if rows.is_empty() {
         return;
     }
-    let username = get_username_lowercase();
     let channel = channel.trim().trim_start_matches('#').to_lowercase();
     {
         let mut history = HISTORY_MENTIONS.lock();
         history.waiting.extend(
             rows.into_iter()
-                .map(|row| (username.clone(), channel.clone(), row)),
+                .map(|row| (account.to_string(), channel.clone(), row)),
         );
         let excess = history.waiting.len().saturating_sub(MAX_ACTIVITY_MENTIONS);
         history.waiting.drain(..excess);
@@ -208,14 +217,43 @@ pub(super) fn record_history_mentions_visibility_commit_held(
     admit_history_mentions_visibility_commit_held(commit);
 }
 
-/// The account's saved Activity, last saved at `saved_at_ms`, is in place:
-/// newer mentions from history may join it. Without a saved Activity all may.
+/// The account's saved Activity is in place: mentions from history may join it,
+/// except those `dismissed` in an earlier run.
 pub(crate) fn accept_history_mentions_visibility_commit_held(
     commit: &crate::backend::blocked_users::VisibilityCommit,
-    saved_at_ms: Option<i64>,
+    dismissed: DismissedMentions,
 ) {
-    HISTORY_MENTIONS.lock().complete_until = Some(saved_at_ms.unwrap_or(i64::MIN));
+    {
+        let mut history = HISTORY_MENTIONS.lock();
+        history.cleared_at_ms = Some(dismissed.cleared_at_ms);
+        // Entries removed while the saved Activity was loading are the newest.
+        let removed_since: Vec<_> = history
+            .removed
+            .iter()
+            .rev()
+            .map(|(key, ())| key.clone())
+            .collect();
+        for key in dismissed.removed.into_iter().chain(removed_since) {
+            history.removed.put(key, ());
+        }
+    }
     admit_history_mentions_visibility_commit_held(commit);
+}
+
+/// What to save with the account's Activity.
+pub(crate) fn dismissed_mentions_visibility_commit_held(
+    _commit: &crate::backend::blocked_users::VisibilityCommit,
+) -> DismissedMentions {
+    let history = HISTORY_MENTIONS.lock();
+    DismissedMentions {
+        cleared_at_ms: history.cleared_at_ms.unwrap_or_default(),
+        removed: history
+            .removed
+            .iter()
+            .rev()
+            .map(|(key, ())| key.clone())
+            .collect(),
+    }
 }
 
 /// Move the waiting mentions into Activity once it is restored and the block
@@ -229,7 +267,7 @@ pub(crate) fn admit_history_mentions_visibility_commit_held(
     let username = get_username_lowercase();
     let rows: Vec<(String, ChatMessage)> = {
         let mut history = HISTORY_MENTIONS.lock();
-        let Some(complete_until) = history.complete_until else {
+        let Some(cleared_at_ms) = history.cleared_at_ms else {
             return;
         };
         let waiting = std::mem::take(&mut history.waiting);
@@ -237,7 +275,7 @@ pub(crate) fn admit_history_mentions_visibility_commit_held(
             .into_iter()
             .filter(|(account, channel, row)| {
                 *account == username
-                    && row.timestamp > complete_until
+                    && row.timestamp > cleared_at_ms
                     && !history
                         .removed
                         .contains(&global_mention_key(channel, row.id.as_ref()))
@@ -303,12 +341,19 @@ fn merge_history_mentions(
     (true, evicted)
 }
 
-/// The user cleared Activity: nothing sent before now comes back.
+/// The user is clearing Activity: nothing sent before now comes back, nor
+/// anything it holds that Twitch's clock puts later than this one's.
 pub(crate) fn forget_history_mentions() {
+    let newest_held = GLOBAL_MENTIONS
+        .read()
+        .iter()
+        .map(|(_, row)| row.timestamp)
+        .max()
+        .unwrap_or_default();
     let mut history = HISTORY_MENTIONS.lock();
     history.waiting.clear();
-    if history.complete_until.is_some() {
-        history.complete_until = Some(Utc::now().timestamp_millis());
+    if history.cleared_at_ms.is_some() {
+        history.cleared_at_ms = Some(Utc::now().timestamp_millis().max(newest_held));
     }
 }
 
@@ -401,7 +446,11 @@ pub(crate) fn clear_activity_mentions_visibility_commit_held(
     GLOBAL_UNREAD_MENTIONS.write().clear();
     // Mentions still waiting are kept: they name their account, and the same
     // one may be authenticating again.
-    HISTORY_MENTIONS.lock().complete_until = None;
+    {
+        let mut history = HISTORY_MENTIONS.lock();
+        history.cleared_at_ms = None;
+        history.removed.clear();
+    }
     crate::state::ui_invalidation::request(
         crate::state::ui_invalidation::UiInvalidation::TopBarState,
     );
@@ -531,8 +580,9 @@ mod tests {
     fn cleared_and_removed_mentions_do_not_come_back_from_history() {
         const CHANNEL: &str = "history_mentions_test";
         let commit = crate::backend::blocked_users::visibility_commit_guard();
+        let account = get_username_lowercase();
         let record = |rows: Vec<ChatMessage>| {
-            record_history_mentions_visibility_commit_held(&commit, CHANNEL, rows);
+            record_history_mentions_visibility_commit_held(&commit, &account, CHANNEL, rows);
         };
         let held = || {
             GLOBAL_MENTIONS
@@ -549,9 +599,21 @@ mod tests {
         };
 
         // The saved Activity is not restored yet, so the rows wait for it.
-        record(vec![row("old", 100), row("missed", 300)]);
+        // Before it was saved the user cleared it at 200 and removed an entry.
+        record(vec![
+            row("old", 100),
+            row("dismissed", 250),
+            row("missed", 300),
+        ]);
         assert!(held().is_empty());
-        accept_history_mentions_visibility_commit_held(&commit, Some(200));
+        let removed = |id: &str| global_mention_key(CHANNEL, id);
+        accept_history_mentions_visibility_commit_held(
+            &commit,
+            DismissedMentions {
+                cleared_at_ms: 200,
+                removed: vec![removed("dismissed")],
+            },
+        );
         assert_eq!(held(), ["missed"]);
         assert!(
             !GLOBAL_UNREAD_MENTIONS
@@ -562,11 +624,40 @@ mod tests {
         record(vec![row("missed", 300), row("removed", 310)]);
         assert_eq!(held(), ["missed", "removed"]);
 
+        // Decided for an account that is no longer the signed-in one.
+        record_history_mentions_visibility_commit_held(
+            &commit,
+            "history_mentions_other_account",
+            CHANNEL,
+            vec![row("not-yours", 320)],
+        );
+        assert_eq!(held(), ["missed", "removed"]);
+
         // Removed by the user, then the channel is closed and opened again.
         forget_history_mention(CHANNEL, "removed");
         forget_rows();
         record(vec![row("missed", 300), row("removed", 310)]);
         assert_eq!(held(), ["missed"]);
+
+        // Saving says what was dismissed, not that Activity is complete: a
+        // mention from before the save that was never seen still joins.
+        let dismissed = dismissed_mentions_visibility_commit_held(&commit);
+        assert_eq!(
+            dismissed,
+            DismissedMentions {
+                cleared_at_ms: 200,
+                removed: vec![removed("dismissed"), removed("removed")],
+            }
+        );
+        HISTORY_MENTIONS.lock().cleared_at_ms = None;
+        HISTORY_MENTIONS.lock().removed.clear();
+        accept_history_mentions_visibility_commit_held(&commit, dismissed);
+        record(vec![
+            row("while-disconnected", 260),
+            row("dismissed", 250),
+            row("removed", 310),
+        ]);
+        assert_eq!(held(), ["while-disconnected", "missed"]);
 
         forget_rows();
         forget_history_mentions();
@@ -576,13 +667,14 @@ mod tests {
         assert_eq!(held(), ["later"]);
 
         // Another account signs in; rows wait again and a closed channel's go.
-        HISTORY_MENTIONS.lock().complete_until = None;
+        HISTORY_MENTIONS.lock().cleared_at_ms = None;
         record(vec![row("waiting", i64::MAX)]);
         drop_waiting_history_mentions(CHANNEL);
-        accept_history_mentions_visibility_commit_held(&commit, None);
+        accept_history_mentions_visibility_commit_held(&commit, DismissedMentions::default());
         assert_eq!(held(), ["later"]);
         forget_rows();
-        HISTORY_MENTIONS.lock().complete_until = None;
+        HISTORY_MENTIONS.lock().cleared_at_ms = None;
+        HISTORY_MENTIONS.lock().removed.clear();
         drop(commit);
     }
 }

@@ -189,7 +189,7 @@ fn adopt_history_decisions(
 
 /// Merge history rows into the channel's buffer and return how many joined it.
 /// Rows it already holds from the disk cache take over what was decided about
-/// them now. The mentions among those that joined are offered to Activity.
+/// them now. The mentions among the batch are offered to Activity.
 pub(super) async fn merge_visible_history_messages(channel: &str, rows: HistoryRows) -> usize {
     if READ_SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
         return 0;
@@ -299,11 +299,18 @@ pub(super) async fn merge_visible_history_messages(channel: &str, rows: HistoryR
             track_visible_history_chatter(channel, message);
         }
     }
-    let mentions: Vec<ChatMessage> = messages
-        .iter()
-        .filter(|message| mention_ids.contains(&message.id))
-        .cloned()
-        .collect();
+    // Including those already buffered: a row may have come from the disk
+    // cache, saved by a run that ended before Activity took it in.
+    let mentions: Vec<ChatMessage> = if mention_ids.is_empty() {
+        Vec::new()
+    } else {
+        buffer
+            .iter()
+            .chain(&messages)
+            .filter(|message| mention_ids.contains(&message.id))
+            .cloned()
+            .collect()
+    };
     buffer.merge_history(messages);
     if defer_visibility {
         inserted_ids.retain(|id| buffer.contains_id(id.as_ref()));
@@ -312,7 +319,12 @@ pub(super) async fn merge_visible_history_messages(channel: &str, rows: HistoryR
     for message_id in inserted_ids {
         defer_buffered_row_visibility_commit_held(&visibility_commit, channel, message_id.as_ref());
     }
-    record_history_mentions_visibility_commit_held(&visibility_commit, channel, mentions);
+    record_history_mentions_visibility_commit_held(
+        &visibility_commit,
+        decided_for.as_deref().unwrap_or_default(),
+        channel,
+        mentions,
+    );
     drop(visibility_commit);
     if !changed_ids.is_empty() {
         crate::components::chat::canvas_renderer::global_layout_cache::clear_layouts_for_messages(

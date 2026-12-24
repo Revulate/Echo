@@ -4,6 +4,7 @@
 //! owner from settings and never writes diagnostic payloads.  The visibility
 //! transaction captures immutable rows; a dedicated worker owns disk I/O.
 
+use crate::backend::irc::DismissedMentions;
 use crate::backend::lock_utils::MutexExt;
 use crate::backend::models::{
     ChatMessage, HighlightType, MessageFlags, ReplyInfo, SystemMessageType,
@@ -49,9 +50,7 @@ struct State {
 #[derive(Clone)]
 struct RawSnapshot {
     owner_user_id: String,
-    /// When these rows were captured (ms). Mentions of that time or older that
-    /// turn up in history later are not missing ones.
-    saved_at_ms: Option<i64>,
+    dismissed: DismissedMentions,
     mentions: Vec<(String, ChatMessage, bool)>,
     whisper_threads: Vec<ActivityWhisperThread>,
     last_received_sender: Option<String>,
@@ -136,7 +135,7 @@ pub(crate) fn retire_account_visibility_commit_held(
                 crate::backend::whispers::snapshot_activity_visibility_commit_held(commit);
             RawSnapshot {
                 owner_user_id,
-                saved_at_ms: Some(chrono::Utc::now().timestamp_millis()),
+                dismissed: crate::backend::irc::dismissed_mentions_visibility_commit_held(commit),
                 mentions: crate::backend::irc::activity_mentions_snapshot_visibility_commit_held(
                     commit,
                 ),
@@ -233,7 +232,10 @@ pub(crate) fn hydrate_current_account() {
     });
     crate::backend::irc::accept_history_mentions_visibility_commit_held(
         &visibility_commit,
-        snapshot.as_ref().and_then(|snapshot| snapshot.saved_at_ms),
+        snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.dismissed.clone())
+            .unwrap_or_default(),
     );
     drop(visibility_commit);
 
@@ -303,7 +305,9 @@ fn capture_live_snapshot() -> Option<Arc<RawSnapshot>> {
             crate::backend::whispers::snapshot_activity_visibility_commit_held(&visibility_commit);
         Some(Arc::new(RawSnapshot {
             owner_user_id,
-            saved_at_ms: Some(chrono::Utc::now().timestamp_millis()),
+            dismissed: crate::backend::irc::dismissed_mentions_visibility_commit_held(
+                &visibility_commit,
+            ),
             mentions,
             whisper_threads,
             last_received_sender,
@@ -500,7 +504,8 @@ fn read_snapshot(owner_user_id: &str) -> Result<Option<Arc<RawSnapshot>>, String
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}", error.kind())),
     };
-    // Files written before the save time was stored in them.
+    // A file from a version that did not note when Activity was cleared may
+    // miss entries the user cleared any time before it was written.
     let modified_ms = file
         .metadata()
         .and_then(|metadata| metadata.modified())
@@ -514,7 +519,7 @@ fn read_snapshot(owner_user_id: &str) -> Result<Option<Arc<RawSnapshot>>, String
     if bytes.len() > MAX_FILE_BYTES {
         return failed_load(&path, owner_user_id, "Activity snapshot is too large");
     }
-    let stored: StoredSnapshot = serde_json::from_slice(&bytes).map_err(|error| {
+    let mut stored: StoredSnapshot = serde_json::from_slice(&bytes).map_err(|error| {
         let detail = crate::utils::json_error_summary(&error);
         preserve_failed_snapshot(&path, owner_user_id);
         detail
@@ -529,9 +534,8 @@ fn read_snapshot(owner_user_id: &str) -> Result<Option<Arc<RawSnapshot>>, String
             "Activity snapshot does not belong to this account",
         );
     }
-    let mut snapshot = stored.into_raw();
-    snapshot.saved_at_ms = snapshot.saved_at_ms.or(modified_ms);
-    Ok(Some(Arc::new(snapshot)))
+    stored.mentions_cleared_at_ms = stored.mentions_cleared_at_ms.or(modified_ms);
+    Ok(Some(Arc::new(stored.into_raw())))
 }
 
 fn failed_load<T>(path: &Path, owner_user_id: &str, detail: &str) -> Result<T, String> {
@@ -755,7 +759,10 @@ struct StoredSnapshot {
     version: u32,
     owner_user_id: String,
     #[serde(default)]
-    saved_at_ms: Option<i64>,
+    mentions_cleared_at_ms: Option<i64>,
+    /// Channel and message id of each entry the user removed, oldest first.
+    #[serde(default)]
+    removed_mentions: Vec<(String, String)>,
     mentions: Vec<StoredMention>,
     whisper_threads: Vec<StoredWhisperThread>,
     last_received_sender: Option<String>,
@@ -855,7 +862,18 @@ impl StoredSnapshot {
         Self {
             version: VERSION,
             owner_user_id: snapshot.owner_user_id.clone(),
-            saved_at_ms: snapshot.saved_at_ms,
+            mentions_cleared_at_ms: Some(snapshot.dismissed.cleared_at_ms),
+            removed_mentions: snapshot
+                .dismissed
+                .removed
+                .iter()
+                .map(|(channel, id)| {
+                    (
+                        cap_text(channel, MAX_FIELD_BYTES),
+                        cap_text(id, MAX_FIELD_BYTES),
+                    )
+                })
+                .collect(),
             mentions,
             whisper_threads,
             last_received_sender: cap_optional(
@@ -868,7 +886,10 @@ impl StoredSnapshot {
     fn into_raw(self) -> RawSnapshot {
         RawSnapshot {
             owner_user_id: self.owner_user_id,
-            saved_at_ms: self.saved_at_ms,
+            dismissed: DismissedMentions {
+                cleared_at_ms: self.mentions_cleared_at_ms.unwrap_or_default(),
+                removed: self.removed_mentions,
+            },
             mentions: self
                 .mentions
                 .into_iter()
@@ -1110,11 +1131,15 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn a_saved_snapshot_tells_how_far_it_reaches() {
+    fn a_saved_snapshot_keeps_what_was_dismissed() {
         let owner = "990000001";
+        let dismissed = DismissedMentions {
+            cleared_at_ms: 1_700_000_000_000,
+            removed: vec![("luna".to_string(), "removed-1".to_string())],
+        };
         let snapshot = RawSnapshot {
             owner_user_id: owner.to_string(),
-            saved_at_ms: Some(1_700_000_000_000),
+            dismissed: dismissed.clone(),
             mentions: Vec::new(),
             whisper_threads: Vec::new(),
             last_received_sender: None,
@@ -1124,12 +1149,12 @@ mod tests {
             read_snapshot(owner)
                 .expect("snapshot should load")
                 .expect("a saved snapshot")
-                .saved_at_ms
+                .dismissed
+                .clone()
         };
-        assert_eq!(read(), Some(1_700_000_000_000));
+        assert_eq!(read(), dismissed);
 
-        // A file from a version that did not store the time counts as saved
-        // when it was written.
+        // Without the time in it, a file counts as cleared when written.
         let path = activity_path(owner).expect("a storage root");
         let older = format!(
             r#"{{"version":{VERSION},"owner_user_id":"{owner}","mentions":[],
@@ -1137,8 +1162,11 @@ mod tests {
         );
         let before = chrono::Utc::now().timestamp_millis();
         fs::write(&path, older).expect("older snapshot should write");
-        let saved_at = read().expect("the file's time");
-        assert!((saved_at - before).abs() < 60_000, "{saved_at} vs {before}");
+        let cleared_at = read().cleared_at_ms;
+        assert!(
+            (cleared_at - before).abs() < 60_000,
+            "{cleared_at} vs {before}"
+        );
         fs::remove_file(path).expect("fixture should be removable");
     }
 }
