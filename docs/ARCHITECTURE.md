@@ -232,10 +232,11 @@ flowchart TD
   marks or drops those itself when a moderator removes them
   (`ChannelEvent::RowsRemoved`) or their sender is blocked. It does not mark
   its channel's mentions read, a tab that shows a channel only through filters
-  is marked unread only for rows they match, the docked search bar searches the
-  rows the split shows (the search dialog searches whole channels), and a
-  message jump prefers a split that shows the message. `EchoApp::sync_split_filters` applies edited rules
-  and detaches deleted ones.
+  is marked unread only for rows they match, the docked search bar and picking a
+  reply target with the keyboard go through the rows the split shows (the search
+  dialog searches whole channels), and a message jump prefers a split that shows
+  the message. `EchoApp::sync_split_filters` applies edited rules and detaches
+  deleted ones.
 - **Wake loops are per canvas** (`canvas_renderer/painter/wake.rs`): an
   animation waker that sleeps until that split's next visible frame change or
   emote-modifier step and skips the notify when the visible-frame signature is

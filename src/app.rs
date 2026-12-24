@@ -2265,15 +2265,26 @@ impl EchoApp {
         let Some(pane) = self.split_panes.get(&split_id).cloned() else {
             return;
         };
-        let replyable: Vec<backend::ChatMessage> = backend::get_messages(&channel, 250)
-            .into_iter()
-            .filter(|msg| {
-                !msg.id.is_empty()
-                    && !msg.flags.is_system
-                    && !msg.flags.is_deleted
-                    && !msg.sender.is_empty()
-            })
-            .collect();
+        // A split with filters of its own offers the rows it shows.
+        let filtered = self
+            .chat_views
+            .get(&split_id)
+            .map(|view| view.read(cx))
+            .filter(|view| view.channel.eq_ignore_ascii_case(&channel))
+            .and_then(|view| view.filtered_rows());
+        let mut replyable: Vec<std::sync::Arc<backend::ChatMessage>> = match filtered {
+            Some(rows) => rows.to_vec(),
+            None => backend::get_messages(&channel, 250)
+                .into_iter()
+                .map(std::sync::Arc::new)
+                .collect(),
+        };
+        replyable.retain(|msg| {
+            !msg.id.is_empty()
+                && !msg.flags.is_system
+                && !msg.flags.is_deleted
+                && !msg.sender.is_empty()
+        });
         if replyable.is_empty() {
             return;
         }
