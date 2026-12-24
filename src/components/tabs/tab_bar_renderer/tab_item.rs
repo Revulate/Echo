@@ -11,7 +11,7 @@ use crate::backend;
 use crate::components::overlays::{
     clear_global_tooltip_if_source_in_window, show_text_tooltip, text_tooltip_on_hover,
 };
-use crate::components::ui::input::{Input, InputState};
+use crate::components::ui::input::Input;
 use crate::config;
 use crate::icons::CLOSE_GLYPH;
 use crate::managers::tab_manager::{
@@ -34,7 +34,7 @@ pub(super) struct TabItem<'a> {
 }
 
 /// The visual parameters of a tab shell for one appearance.
-struct TabThemeStyle {
+pub(super) struct TabThemeStyle {
     active_bg: Hsla,
     inactive_bg: Hsla,
     hover_bg: Hsla,
@@ -58,7 +58,7 @@ struct TabThemeStyle {
 }
 
 impl TabThemeStyle {
-    fn for_theme(theme: &backend::TabTheme) -> Self {
+    pub(super) fn for_theme(theme: &backend::TabTheme) -> Self {
         match theme {
             backend::TabTheme::Chrome => Self {
                 active_bg: colors::bg_elevated(),
@@ -212,88 +212,104 @@ impl TabThemeStyle {
     }
 }
 
+/// How a tab's current state is painted, whatever the layout that places it.
+pub(super) struct TabVisuals {
+    pub(super) text_color: Hsla,
+    pub(super) unread_dot_color: Hsla,
+    pub(super) has_unread: bool,
+    pub(super) is_live: bool,
+    pub(super) is_renaming: bool,
+    pub(super) show_close_button: bool,
+    /// The minimal appearance's state line.
+    pub(super) state_line_color: Hsla,
+    pub(super) drop_zone: Option<TabDropZone>,
+    highlight: TabHighlightState,
+}
+
 impl TabBarRenderer {
-    /// Render a single tab; each tab has its own layout.
-    pub(super) fn render_tab_item(
-        &self,
-        item: TabItem<'_>,
-        tab_theme: &backend::TabTheme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn tab_visuals(&self, item: &TabItem<'_>, style: &TabThemeStyle) -> TabVisuals {
         let TabItem {
             idx,
             tab,
             model,
             is_active,
-            assigned_width_px,
-        } = item;
-        let style = TabThemeStyle::for_theme(tab_theme);
-        let minimal_style = style.minimal;
-
-        let tab_highlight = if is_active {
+            ..
+        } = *item;
+        let highlight = if is_active {
             TabHighlightState::None
         } else {
             tab.highlight_state
         };
         let minimal_visual_state = Self::minimal_visual_state(tab, is_active);
-        let bg = if is_active {
-            style.active_bg
-        } else {
-            style.inactive_bg
-        };
-        let text_color = if is_active || minimal_visual_state != TabHighlightState::None {
-            colors::text_primary()
-        } else {
-            colors::text_tertiary()
-        };
-        let unread_dot_color = match tab_highlight {
-            TabHighlightState::Highlighted => colors::mention_border(),
-            _ => colors::accent(),
-        };
-        let has_unread = (tab.has_unread || tab_highlight != TabHighlightState::None) && !is_active;
-        let is_live = model.live.live_channel_count > 0;
-
         let is_renaming = self.tab_manager.rename_state.is_active
             && self.tab_manager.rename_state.tab_id == tab.id;
-        let rename_input = is_renaming.then(|| self.rename_input.clone()).flatten();
-        let rename_min_width = is_renaming.then(|| {
-            assigned_width_px.unwrap_or_else(|| {
-                self.measured_tab_width(tab, tab_theme, NATURAL_TAB_MIN_WIDTH_PX)
-            })
-        });
+        let drag = &self.tab_manager.drag_state;
+        let is_hovered = self.tab_manager.hovered_idx == Some(idx);
+        TabVisuals {
+            text_color: if is_active || minimal_visual_state != TabHighlightState::None {
+                colors::text_primary()
+            } else {
+                colors::text_tertiary()
+            },
+            unread_dot_color: match highlight {
+                TabHighlightState::Highlighted => colors::mention_border(),
+                _ => colors::accent(),
+            },
+            has_unread: (tab.has_unread || highlight != TabHighlightState::None) && !is_active,
+            is_live: model.live.live_channel_count > 0,
+            is_renaming,
+            show_close_button: (is_hovered || (style.minimal && is_active))
+                && !is_renaming
+                && !drag.is_dragging,
+            state_line_color: if is_active {
+                colors::accent()
+            } else {
+                match minimal_visual_state {
+                    TabHighlightState::Highlighted => colors::mention_border(),
+                    TabHighlightState::NewMessage => colors::text_muted(),
+                    TabHighlightState::None if is_hovered => colors::border(),
+                    TabHighlightState::None => transparent_black(),
+                }
+            },
+            drop_zone: drag
+                .drop_target
+                .as_ref()
+                .filter(|target| target.target_idx == idx)
+                .map(|target| target.zone),
+            highlight,
+        }
+    }
 
+    /// The part of a tab every layout shares: its role and accessible state,
+    /// background, and the pointer handlers that switch, drag, close and open
+    /// menus. The caller sizes and shapes it and adds the content.
+    pub(super) fn tab_shell(
+        &self,
+        item: &TabItem<'_>,
+        style: &TabThemeStyle,
+        visuals: &TabVisuals,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let TabItem {
+            idx,
+            tab,
+            model,
+            is_active,
+            ..
+        } = *item;
+        let is_renaming = visuals.is_renaming;
         let is_dragging = self.tab_manager.drag_state.is_dragging;
         let is_source = is_dragging && self.tab_manager.drag_state.source_idx == idx;
-        let drop_zone = self
-            .tab_manager
-            .drag_state
-            .drop_target
-            .as_ref()
-            .filter(|target| target.target_idx == idx)
-            .map(|target| target.zone);
+        let hover_bg = style.hover_bg;
 
-        let is_hovered = self.tab_manager.hovered_idx == Some(idx);
-        let show_close_button =
-            (is_hovered || (minimal_style && is_active)) && !is_renaming && !is_dragging;
-        let minimal_line_color = if is_active {
-            colors::accent()
-        } else {
-            match minimal_visual_state {
-                TabHighlightState::Highlighted => colors::mention_border(),
-                TabHighlightState::NewMessage => colors::text_muted(),
-                TabHighlightState::None if is_hovered => colors::border(),
-                TabHighlightState::None => transparent_black(),
-            }
-        };
-        let constrain_title = assigned_width_px
-            .is_some_and(|width| width + 0.5 < self.natural_tab_width(tab, tab_theme));
-
-        let entity = cx.entity().clone();
-
-        let mut tab_el = div()
+        div()
             .id(("tab", idx))
             .role(Role::Tab)
-            .aria_label(tab_accessible_name(model, has_unread, tab_highlight))
+            .aria_label(tab_accessible_name(
+                model,
+                visuals.has_unread,
+                visuals.highlight,
+            ))
             .aria_description(tab_accessible_description(model, tab.is_locked))
             .aria_selected(is_active)
             .aria_position_in_set(model.position_in_set)
@@ -313,58 +329,27 @@ impl TabBarRenderer {
             .flex()
             .items_center()
             .gap(px(style.content_gap()))
-            .bg(bg)
+            .bg(if is_active {
+                style.active_bg
+            } else {
+                style.inactive_bg
+            })
             .relative()
-            .when_some(assigned_width_px, |tab, width| tab.w(px(width)))
             .when(
-                !is_renaming && !is_dragging && (!minimal_style || !is_active),
-                |s| s.hover(|s| s.bg(style.hover_bg)),
+                !is_renaming && !is_dragging && (!style.minimal || !is_active),
+                |s| s.hover(|s| s.bg(hover_bg)),
             )
             .cursor_default()
             .opacity(if is_source { 0.5 } else { 1.0 })
-            .when(drop_zone == Some(TabDropZone::SwapWith), |s| {
+            .when(visuals.drop_zone == Some(TabDropZone::SwapWith), |s| {
                 s.border_2().border_color(colors::accent())
             })
-            .when(minimal_style, |tab| {
-                tab.min_w(px(MINIMAL_TAB_MIN_WIDTH_PX))
-                    .max_w(px(MINIMAL_TAB_MAX_WIDTH_PX))
-                    .overflow_hidden()
-            })
-            // The rename field has no intrinsic width, so an intrinsically sized
-            // tab collapses around it; hold the tab at its pre-rename width.
-            .when_some(rename_min_width, |tab, width| tab.min_w(px(width)))
-            .map(|tab| style.apply_shape(tab, is_active));
-        if minimal_style {
-            tab_el = tab_el.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(if is_active { 3.0 } else { 2.0 }))
-                    .bg(minimal_line_color),
-            );
-        }
-
-        tab_el
-            .on_hover(tab_tooltip_hover_handler(idx, model, entity.clone()))
+            .on_hover(tab_tooltip_hover_handler(idx, model, cx.entity()))
             .on_mouse_move(
                 cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
                     this.track_tab_pointer(idx, event, cx);
                 }),
             )
-            .when(has_unread && !minimal_style, |s| {
-                s.child(unread_dot(unread_dot_color))
-            })
-            .when(is_live, |s| {
-                s.child(live_indicator(
-                    idx,
-                    is_active,
-                    minimal_style,
-                    model,
-                    entity.clone(),
-                ))
-            })
             .when(!is_renaming, |el| {
                 let tab_id = tab.id.clone();
                 el.on_mouse_down(
@@ -382,17 +367,86 @@ impl TabBarRenderer {
                     this.open_tab_context_menu(idx, &tab_id, event.position, cx);
                 })
             })
+    }
+
+    /// Render a single tab of the horizontal strip; each tab has its own width.
+    pub(super) fn render_tab_item(
+        &self,
+        item: TabItem<'_>,
+        tab_theme: &backend::TabTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let style = TabThemeStyle::for_theme(tab_theme);
+        let minimal_style = style.minimal;
+        let visuals = self.tab_visuals(&item, &style);
+        let shell = self.tab_shell(&item, &style, &visuals, cx);
+        let TabItem {
+            idx,
+            tab,
+            model,
+            is_active,
+            assigned_width_px,
+        } = item;
+        let is_renaming = visuals.is_renaming;
+        let rename_min_width = is_renaming.then(|| {
+            assigned_width_px.unwrap_or_else(|| {
+                self.measured_tab_width(tab, tab_theme, NATURAL_TAB_MIN_WIDTH_PX)
+            })
+        });
+        let constrain_title = assigned_width_px
+            .is_some_and(|width| width + 0.5 < self.natural_tab_width(tab, tab_theme));
+        let entity = cx.entity();
+
+        let mut tab_el = shell
+            .when_some(assigned_width_px, |tab, width| tab.w(px(width)))
+            .when(minimal_style, |tab| {
+                tab.min_w(px(MINIMAL_TAB_MIN_WIDTH_PX))
+                    .max_w(px(MINIMAL_TAB_MAX_WIDTH_PX))
+                    .overflow_hidden()
+            })
+            // The rename field has no intrinsic width, so an intrinsically sized
+            // tab collapses around it; hold the tab at its pre-rename width.
+            .when_some(rename_min_width, |tab, width| tab.min_w(px(width)))
+            .map(|tab| style.apply_shape(tab, is_active));
+        if minimal_style {
+            tab_el = tab_el.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(if is_active { 3.0 } else { 2.0 }))
+                    .bg(visuals.state_line_color),
+            );
+        }
+
+        tab_el
+            .when(visuals.has_unread && !minimal_style, |s| {
+                s.child(unread_dot(visuals.unread_dot_color))
+            })
+            .when(visuals.is_live, |s| {
+                s.child(
+                    live_indicator(idx, minimal_style, model, entity.clone()).when(
+                        minimal_style,
+                        |indicator| {
+                            indicator
+                                .absolute()
+                                .top(px(if is_active { 4.0 } else { 5.0 }))
+                                .right(px(3.0))
+                        },
+                    ),
+                )
+            })
             .when(tab.is_locked && !is_renaming, |el| {
-                el.child(render_tab_lock_glyph(text_color))
+                el.child(render_tab_lock_glyph(visuals.text_color))
             })
             .child(if is_renaming {
-                let rename_input = rename_input.expect("active rename has an input state");
-                Self::render_rename_field(idx, &rename_input, cx)
+                self.render_rename_field(idx, cx)
             } else {
                 div()
                     .relative()
                     .text_size(px(TAB_TITLE_FONT_SIZE_PX))
-                    .text_color(text_color)
+                    .text_color(visuals.text_color)
                     .when(minimal_style, |title| {
                         title
                             .flex_1()
@@ -417,7 +471,7 @@ impl TabBarRenderer {
                     .into_any_element()
             })
             .when(
-                show_close_button
+                visuals.show_close_button
                     || minimal_style
                     || assigned_width_px.is_none()
                     || constrain_title,
@@ -425,13 +479,13 @@ impl TabBarRenderer {
                     el.child(Self::render_close_slot(
                         idx,
                         &tab.id,
-                        show_close_button,
+                        visuals.show_close_button,
                         minimal_style,
                         cx,
                     ))
                 },
             )
-            .children(drop_zone.and_then(drop_insert_marker))
+            .children(visuals.drop_zone.and_then(drop_insert_marker))
             .child(hit_area_probe(idx, entity))
     }
 
@@ -590,7 +644,7 @@ impl TabBarRenderer {
     }
 
     /// The fixed 16 px close slot, holding the close button when it is shown.
-    fn render_close_slot(
+    pub(super) fn render_close_slot(
         idx: usize,
         tab_id: &str,
         show_button: bool,
@@ -685,11 +739,11 @@ impl TabBarRenderer {
         )
     }
 
-    fn render_rename_field(
-        idx: usize,
-        rename_input: &Entity<InputState>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_rename_field(&self, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+        let rename_input = self
+            .rename_input
+            .as_ref()
+            .expect("active rename has an input state");
         div()
             .id(("tab-rename-input", idx))
             .flex()
@@ -807,16 +861,15 @@ fn tab_tooltip_hover_handler(
     }
 }
 
-fn unread_dot(color: Hsla) -> Div {
+pub(super) fn unread_dot(color: Hsla) -> Div {
     div().w(px(6.0)).h(px(6.0)).rounded(Radii::full()).bg(color)
 }
 
 /// The live dot. Its tooltip replaces the tab's own while hovered and hands
 /// back to the tab's tooltip when the pointer leaves the dot but stays on the
 /// tab.
-fn live_indicator(
+pub(super) fn live_indicator(
     idx: usize,
-    is_active: bool,
     minimal_style: bool,
     model: &TabRenderModel,
     entity: Entity<TabBarRenderer>,
@@ -837,12 +890,6 @@ fn live_indicator(
         .h(px(if minimal_style { 4.0 } else { 6.0 }))
         .rounded(Radii::full())
         .bg(indicator_color)
-        .when(minimal_style, |indicator| {
-            indicator
-                .absolute()
-                .top(px(if is_active { 4.0 } else { 5.0 }))
-                .right(px(3.0))
-        })
         .on_hover(move |hovered, window, app| {
             if *hovered {
                 clear_global_tooltip_if_source_in_window(
@@ -901,7 +948,7 @@ fn drop_insert_marker(zone: TabDropZone) -> Option<Div> {
 
 /// Records whether the painted title is clipped, which decides whether the
 /// tab's tooltip repeats the full title.
-fn title_clip_probe(
+pub(super) fn title_clip_probe(
     idx: usize,
     title_width: f32,
     entity: Entity<TabBarRenderer>,
@@ -924,7 +971,7 @@ fn title_clip_probe(
 }
 
 /// Records the tab's laid-out bounds for hover, drag and menu placement.
-fn hit_area_probe(idx: usize, entity: Entity<TabBarRenderer>) -> impl IntoElement {
+pub(super) fn hit_area_probe(idx: usize, entity: Entity<TabBarRenderer>) -> impl IntoElement {
     canvas(
         move |bounds, _window, cx| {
             entity.update(cx, |renderer, _| {
@@ -938,7 +985,7 @@ fn hit_area_probe(idx: usize, entity: Entity<TabBarRenderer>) -> impl IntoElemen
 }
 
 /// The padlock marking a tab whose split layout is locked.
-fn render_tab_lock_glyph(color: Hsla) -> impl IntoElement {
+pub(super) fn render_tab_lock_glyph(color: Hsla) -> impl IntoElement {
     svg()
         .path("icons/lock.svg")
         .size(px(TAB_LOCK_GLYPH_WIDTH_PX))
