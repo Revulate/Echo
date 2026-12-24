@@ -46,7 +46,12 @@ impl LiveTracker {
     fn went_live(&mut self, login: &str, stream_id: Option<&str>) -> bool {
         let state = self.channels.entry(login.to_string()).or_default();
         let same_stream = stream_id.is_some() && state.stream_id.as_deref() == stream_id;
-        let started = !state.live && !same_stream;
+        if same_stream && !state.live {
+            // Still listed after it ended. Counting it as live would swallow
+            // the alert for the stream that comes next.
+            return false;
+        }
+        let started = !state.live;
         state.live = true;
         state.missed_polls = 0;
         if let Some(stream_id) = stream_id
@@ -253,8 +258,13 @@ mod tests {
         // The stream ends, and Helix goes on listing it for a while.
         tracker.went_offline("both");
         assert!(!tracker.polled_live("both", Some("1")));
+        assert!(tracker.went_live("both", Some("2")));
+        assert!(!tracker.polled_live("both", Some("2")));
+
+        // The same with the poll first to see the next stream.
         tracker.went_offline("both");
-        assert!(tracker.polled_live("both", Some("2")));
-        assert!(!tracker.went_live("both", Some("2")));
+        assert!(!tracker.polled_live("both", Some("2")));
+        assert!(tracker.polled_live("both", Some("3")));
+        assert!(!tracker.went_live("both", Some("3")));
     }
 }
