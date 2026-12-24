@@ -390,8 +390,9 @@ The stream overlay (`src/components/streamer_overlay/window.rs`) hosts
 `ChatView::new_overlay`: the same rows as a split, drawn without a fill, a
 scroll map or any pointer, wheel or keyboard input
 (`CanvasMessageList::set_overlay_surface`), always following live chat. That
-canvas hides removed rows and the deletion notices that quote them
-(`ChatMessage::is_deletion_notice`), whatever the deleted-message setting is.
+canvas hides removed rows, the deletion notices that quote them
+(`ChatMessage::reported_deletion_id`) and the parent text above a reply to a
+removed message, whatever the deleted-message setting is.
 `AppState::set_overlay_channel` keeps the channel joined and at full retention
 while no tab shows it. Its text size is a `LayoutMode` value
 (`canvas_renderer/layout_mode.rs`), entered while the canvas shapes and paints,

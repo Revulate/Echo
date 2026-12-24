@@ -21,8 +21,12 @@ use rustc_hash::FxHashSet;
 
 pub(super) struct DeletedDisplayState {
     mode_override: Option<DeletedMessageMode>,
-    /// Leave out the notices that quote a deleted message's text.
-    hide_deletion_notices: bool,
+    /// Leave out everything that quotes a deleted message: the notice about it
+    /// and the parent text above a reply to it.
+    hide_quotes: bool,
+    /// Deleted messages the shown rows reply to. Kept from one snapshot to the
+    /// next, because the deleted row leaves the buffer before its replies do.
+    removed_parents: FxHashSet<Arc<str>>,
     /// Collapsed rows the user expanded; they keep the original text.
     revealed: FxHashSet<Arc<str>>,
     /// Rows the user opened past the message height limit.
@@ -50,10 +54,21 @@ struct DerivedRow {
     message: Arc<ChatMessage>,
 }
 
+/// How a painted row differs from the stored one.
 #[derive(Clone, Copy, PartialEq)]
 struct RowDisplay {
     removal: RemovalDisplay,
     height_expanded: bool,
+    /// A reply without the text of its deleted parent.
+    without_parent_text: bool,
+}
+
+impl RowDisplay {
+    fn is_as_stored(self) -> bool {
+        self.removal == RemovalDisplay::AsStored
+            && !self.height_expanded
+            && !self.without_parent_text
+    }
 }
 
 /// What a split makes of a row's removal.
@@ -71,7 +86,8 @@ impl DeletedDisplayState {
     pub(super) fn initial() -> Self {
         Self {
             mode_override: None,
-            hide_deletion_notices: false,
+            hide_quotes: false,
+            removed_parents: FxHashSet::default(),
             revealed: FxHashSet::default(),
             height_expanded: FxHashSet::default(),
             reveal_epoch: 0,
@@ -90,8 +106,11 @@ impl DeletedDisplayState {
             return Arc::clone(&applied.output);
         }
 
+        self.collect_removed_parents();
         let presents_differently = |msg: &Arc<ChatMessage>| {
-            (mode != DeletedMessageMode::Dim && msg.flags.is_deleted) || self.leaves_out_notice(msg)
+            (mode != DeletedMessageMode::Dim && msg.flags.is_deleted)
+                || self.leaves_out_notice(msg)
+                || self.replies_to_removed(msg)
         };
         let shows_rows_as_stored =
             self.height_expanded.is_empty() && !self.source.iter().any(presents_differently);
@@ -111,7 +130,44 @@ impl DeletedDisplayState {
     }
 
     fn leaves_out_notice(&self, msg: &ChatMessage) -> bool {
-        self.hide_deletion_notices && msg.is_deletion_notice()
+        self.hide_quotes && msg.reported_deletion_id().is_some()
+    }
+
+    fn replies_to_removed(&self, msg: &ChatMessage) -> bool {
+        !self.removed_parents.is_empty()
+            && msg
+                .reply
+                .as_ref()
+                .is_some_and(|reply| self.removed_parents.contains(&reply.parent_msg_id))
+    }
+
+    fn collect_removed_parents(&mut self) {
+        if !self.hide_quotes {
+            return;
+        }
+        let removed: FxHashSet<&str> = self
+            .source
+            .iter()
+            .filter_map(|msg| {
+                if msg.flags.is_deleted {
+                    Some(msg.id.as_ref())
+                } else {
+                    msg.reported_deletion_id()
+                }
+            })
+            .collect();
+        if removed.is_empty() && self.removed_parents.is_empty() {
+            return;
+        }
+        let known = std::mem::take(&mut self.removed_parents);
+        self.removed_parents = self
+            .source
+            .iter()
+            .filter_map(|msg| msg.reply.as_ref())
+            .map(|reply| &reply.parent_msg_id)
+            .filter(|parent| removed.contains(parent.as_ref()) || known.contains(*parent))
+            .cloned()
+            .collect();
     }
 
     fn removal_display(&self, mode: DeletedMessageMode, msg: &ChatMessage) -> RemovalDisplay {
@@ -147,11 +203,12 @@ impl DeletedDisplayState {
             let display = RowDisplay {
                 removal: self.removal_display(mode, msg),
                 height_expanded,
+                without_parent_text: self.replies_to_removed(msg),
             };
             if display.removal == RemovalDisplay::Hidden {
                 continue;
             }
-            if display.removal == RemovalDisplay::AsStored && !height_expanded {
+            if display.is_as_stored() {
                 output.push(Arc::clone(msg));
                 continue;
             }
@@ -176,6 +233,11 @@ impl DeletedDisplayState {
 fn derive_row(msg: &ChatMessage, display: RowDisplay) -> ChatMessage {
     let mut row = msg.clone();
     row.flags.height_expanded = display.height_expanded;
+    if display.without_parent_text
+        && let Some(reply) = &mut row.reply
+    {
+        reply.parent_msg_body = None;
+    }
     match display.removal {
         RemovalDisplay::AsStored | RemovalDisplay::Hidden => {}
         RemovalDisplay::Ignored => row.flags.is_deleted = false,
@@ -226,9 +288,10 @@ impl CanvasMessageList {
     }
 
     /// Keep every trace of removed text out of this canvas, whatever the
-    /// global mode is: the removed rows and the notices that quote them.
+    /// global mode is: the removed rows, the notices that quote them and the
+    /// parent text above replies to them.
     pub(super) fn hide_removed_text(&mut self) {
-        self.deleted_display.hide_deletion_notices = true;
+        self.deleted_display.hide_quotes = true;
         self.set_deleted_mode_override(Some(DeletedMessageMode::Hide));
     }
 
@@ -346,7 +409,7 @@ impl CanvasMessageList {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use echo_core::message::deletion_notice_id;
+    use echo_core::message::{ReplyInfo, deletion_notice_id};
 
     fn row(id: &str, set: impl FnOnce(&mut ChatMessage)) -> Arc<ChatMessage> {
         let mut message = ChatMessage {
@@ -385,7 +448,7 @@ mod tests {
         );
 
         let mut overlay = DeletedDisplayState::initial();
-        overlay.hide_deletion_notices = true;
+        overlay.hide_quotes = true;
         overlay.source = source;
         assert_eq!(
             shown(&mut overlay, DeletedMessageMode::Hide),
@@ -397,7 +460,7 @@ mod tests {
     fn a_notice_is_left_out_before_its_message_is_marked() {
         let notice = deletion_notice_id("removed");
         let mut overlay = DeletedDisplayState::initial();
-        overlay.hide_deletion_notices = true;
+        overlay.hide_quotes = true;
         overlay.source = Arc::new(vec![
             row("removed", |_| {}),
             row(&notice, |message| message.flags.is_system = true),
@@ -437,5 +500,89 @@ mod tests {
         let next = state.project(DeletedMessageMode::Strikethrough);
         assert!(Arc::ptr_eq(&next[0], &rows[1]));
         assert_eq!(state.height_expanded.len(), 1);
+    }
+
+    fn reply(id: &str, parent: &str) -> Arc<ChatMessage> {
+        row(id, |message| {
+            message.reply = Some(ReplyInfo {
+                parent_msg_id: Arc::from(parent),
+                parent_user_login: Arc::from("author"),
+                parent_display_name: Arc::from("Author"),
+                parent_user_id: None,
+                parent_msg_body: Some(Arc::from("quoted")),
+                thread_root_id: None,
+            });
+        })
+    }
+
+    fn quotes_parent(rows: &[Arc<ChatMessage>], id: &str) -> bool {
+        let row = rows.iter().find(|row| row.id.as_ref() == id).unwrap();
+        row.reply.as_ref().unwrap().parent_msg_body.is_some()
+    }
+
+    #[test]
+    fn a_reply_loses_its_parent_text_once_the_parent_is_removed() {
+        let kept = row("kept", |_| {});
+        let removed = row("removed", |message| message.flags.is_deleted = true);
+        let to_kept = reply("to-kept", "kept");
+        let to_removed = reply("to-removed", "removed");
+        let source = Arc::new(vec![
+            kept.clone(),
+            removed,
+            to_kept.clone(),
+            to_removed.clone(),
+        ]);
+
+        let mut split = DeletedDisplayState::initial();
+        split.source = Arc::clone(&source);
+        assert!(quotes_parent(
+            &split.project(DeletedMessageMode::Hide),
+            "to-removed"
+        ));
+
+        let mut overlay = DeletedDisplayState::initial();
+        overlay.hide_quotes = true;
+        overlay.source = Arc::new(vec![
+            kept.clone(),
+            row("removed", |_| {}),
+            to_removed.clone(),
+        ]);
+        assert!(quotes_parent(
+            &overlay.project(DeletedMessageMode::Hide),
+            "to-removed"
+        ));
+
+        // A timeout marks the row and adds a notice that names no message.
+        overlay.source = source;
+        let rows = overlay.project(DeletedMessageMode::Hide);
+        assert!(quotes_parent(&rows, "to-kept"));
+        assert!(!quotes_parent(&rows, "to-removed"));
+        let stripped = Arc::clone(rows.last().unwrap());
+        assert_ne!(
+            message_content_fingerprint(&stripped),
+            message_content_fingerprint(&to_removed),
+            "the overlay must not share the split's layout of the full reply"
+        );
+
+        // The removed row leaves the buffer before the replies to it.
+        overlay.source = Arc::new(vec![kept, to_kept, to_removed, reply("late", "removed")]);
+        let rows = overlay.project(DeletedMessageMode::Hide);
+        assert!(!quotes_parent(&rows, "late"));
+        assert!(Arc::ptr_eq(&rows[2], &stripped));
+    }
+
+    #[test]
+    fn a_deletion_notice_alone_strips_the_replies_to_its_message() {
+        let mut overlay = DeletedDisplayState::initial();
+        overlay.hide_quotes = true;
+        overlay.source = Arc::new(vec![
+            reply("to-removed", "removed"),
+            row(&deletion_notice_id("removed"), |message| {
+                message.flags.is_system = true
+            }),
+        ]);
+        let rows = overlay.project(DeletedMessageMode::Hide);
+        assert_eq!(rows.len(), 1);
+        assert!(!quotes_parent(&rows, "to-removed"));
     }
 }

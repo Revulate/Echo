@@ -466,10 +466,13 @@ impl ChatMessage {
         (!date_iso.is_empty()).then_some(date_iso)
     }
 
-    /// Whether this row reports a single deleted message (see
-    /// [`deletion_notice_id`]).
-    pub fn is_deletion_notice(&self) -> bool {
-        self.flags.is_system && self.id.starts_with(DELETION_NOTICE_ID_PREFIX)
+    /// Id of the deleted message this row reports, when it is the notice for
+    /// one (see [`deletion_notice_id`]).
+    pub fn reported_deletion_id(&self) -> Option<&str> {
+        self.flags
+            .is_system
+            .then(|| self.id.strip_prefix(DELETION_NOTICE_ID_PREFIX))
+            .flatten()
     }
 }
 
