@@ -149,6 +149,7 @@ impl AccountRelation {
         text: &str,
         sender_login: &str,
         reply: Option<&ReplyInfo>,
+        tags: &IRCTags,
         username: &str,
     ) -> Self {
         if username.is_empty() {
@@ -162,16 +163,17 @@ impl AccountRelation {
         }
         let replies_to_user =
             reply.is_some_and(|reply| reply.parent_user_login.eq_ignore_ascii_case(username));
+        let started_thread = || {
+            tag(tags, "reply-thread-parent-user-login")
+                .is_some_and(|login| login.eq_ignore_ascii_case(username))
+        };
         Self {
             own_sender: false,
             mentions_user: replies_to_user || contains_account_mention(text, username),
             participated_thread: !replies_to_user
                 && reply.is_some_and(|reply| {
-                    reply_thread_has_current_user_participation(
-                        channel,
-                        &reply.parent_msg_id,
-                        username,
-                    )
+                    started_thread()
+                        || reply_thread_has_current_user_participation(channel, reply, username)
                 }),
         }
     }

@@ -346,6 +346,9 @@ fn estimate_message_heap_bytes(msg: &ChatMessage) -> usize {
         if let Some(body) = reply.parent_msg_body.as_ref() {
             bytes += body.len();
         }
+        if let Some(root_id) = reply.thread_root_id.as_ref() {
+            bytes += root_id.len();
+        }
     }
 
     bytes
@@ -440,6 +443,7 @@ fn make_rich_message(index: usize) -> ChatMessage {
             parent_display_name: Arc::from("ParentUser"),
             parent_user_id: None,
             parent_msg_body: Some(Arc::from("original message body for reply preview")),
+            thread_root_id: None,
         }),
         flags: MessageFlags {
             is_first_message: index.is_multiple_of(97),

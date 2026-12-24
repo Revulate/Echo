@@ -2,12 +2,14 @@
 
 use super::*;
 
+/// Whether the account posted in, or was replied to in, the thread `reply`
+/// belongs to, as far as the channel's recent rows show.
 pub(super) fn reply_thread_has_current_user_participation(
     channel: &str,
-    parent_msg_id: &str,
+    reply: &ReplyInfo,
     username: &str,
 ) -> bool {
-    if username.is_empty() || parent_msg_id.trim().is_empty() {
+    if username.is_empty() {
         return false;
     }
 
@@ -15,19 +17,24 @@ pub(super) fn reply_thread_has_current_user_participation(
         return false;
     };
 
+    let root_id = reply.root_id();
     buffer
         .iter_recent(PARTICIPATED_REPLY_SCAN_LIMIT)
         .any(|message| {
-            if !message.sender.as_ref().eq_ignore_ascii_case(username) {
-                return false;
+            let row_reply = message.reply.as_ref();
+            let in_thread = message.id.as_ref() == root_id
+                || row_reply.is_some_and(|row_reply| row_reply.root_id() == root_id);
+            if message.sender.eq_ignore_ascii_case(username) {
+                in_thread
+                    || message.id == reply.parent_msg_id
+                    || row_reply
+                        .is_some_and(|row_reply| row_reply.parent_msg_id == reply.parent_msg_id)
+            } else {
+                in_thread
+                    && row_reply.is_some_and(|row_reply| {
+                        row_reply.parent_user_login.eq_ignore_ascii_case(username)
+                    })
             }
-
-            message.id.as_ref() == parent_msg_id
-                || message
-                    .reply
-                    .as_ref()
-                    .map(|reply| reply.parent_msg_id.as_ref() == parent_msg_id)
-                    .unwrap_or(false)
         })
 }
 
@@ -79,14 +86,18 @@ pub(crate) fn strip_reply_mention(
 pub(crate) fn reply_info_from_tags(tags: &twitch_irc::message::IRCTags) -> Option<ReplyInfo> {
     let tag = |key: &str| tags.0.get(key).map(String::as_str);
     let parent_user_login = tag("reply-parent-user-login")?;
+    let parent_msg_id = tag("reply-parent-msg-id")?;
     Some(ReplyInfo {
-        parent_msg_id: Arc::from(tag("reply-parent-msg-id")?),
+        parent_msg_id: Arc::from(parent_msg_id),
         parent_user_login: Arc::from(parent_user_login),
         parent_display_name: Arc::from(
             tag("reply-parent-display-name").unwrap_or(parent_user_login),
         ),
         parent_user_id: tag("reply-parent-user-id").map(Arc::from),
         parent_msg_body: tag("reply-parent-msg-body").map(Arc::from),
+        thread_root_id: tag("reply-thread-parent-msg-id")
+            .filter(|root_id| !root_id.is_empty() && *root_id != parent_msg_id)
+            .map(Arc::from),
     })
 }
 
@@ -207,6 +218,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         &clean_text,
         &msg.sender.login,
         reply.as_ref(),
+        &msg.source.tags,
         &username,
     );
 
@@ -635,8 +647,61 @@ pub(crate) fn badge_names_for_filter<'a>(names: impl IntoIterator<Item = &'a str
 
 #[cfg(test)]
 mod tests {
-    use super::strip_reply_mention;
+    use super::{
+        CHAT_MESSAGES, ChatMessage, MessageBuffer, ReplyInfo, reply_info_from_tags,
+        reply_thread_has_current_user_participation, strip_reply_mention,
+    };
     use core::prelude::v1::test;
+
+    fn reply_tags(parent: &str, parent_login: &str, root: &str) -> ReplyInfo {
+        let raw = format!(
+            "@reply-parent-msg-id={parent};reply-parent-user-login={parent_login};\
+             reply-thread-parent-msg-id={root} :a!a@a.tmi.twitch.tv PRIVMSG #c :hi"
+        );
+        let message = twitch_irc::message::IRCMessage::parse(&raw).expect("valid IRC line");
+        reply_info_from_tags(&message.tags).expect("a reply")
+    }
+
+    #[test]
+    fn a_reply_to_the_first_message_keeps_no_separate_root() {
+        let direct = reply_tags("root", "me", "root");
+        assert_eq!(direct.thread_root_id, None);
+        assert_eq!(direct.root_id(), "root");
+        let nested = reply_tags("bob", "bob", "root");
+        assert_eq!(nested.root_id(), "root");
+        assert_eq!(nested.parent_msg_id.as_ref(), "bob");
+    }
+
+    #[test]
+    fn participation_follows_the_thread_root() {
+        let channel = format!("thread-root-{}", std::process::id());
+        let row = |id: &str, sender: &str, reply: Option<ReplyInfo>| ChatMessage {
+            id: id.into(),
+            sender: sender.into(),
+            reply,
+            ..Default::default()
+        };
+        let mut buffer = MessageBuffer::with_default_capacity();
+        // Bob replied to my message; the thread I replied in was started by eve.
+        buffer.push(row("mine", "me", None));
+        buffer.push(row("bob", "bob", Some(reply_tags("mine", "me", "mine"))));
+        buffer.push(row("my-reply", "me", Some(reply_tags("dan", "dan", "eve"))));
+        // Only bob's row is left of a thread I started.
+        buffer.push(row("bob2", "bob", Some(reply_tags("gone", "me", "gone"))));
+        CHAT_MESSAGES.insert(channel.clone(), buffer);
+        let participated = |parent: &str, parent_login: &str, root: &str| {
+            reply_thread_has_current_user_participation(
+                &channel,
+                &reply_tags(parent, parent_login, root),
+                "me",
+            )
+        };
+        assert!(participated("bob", "bob", "mine"), "carol answering bob");
+        assert!(participated("frank", "frank", "eve"));
+        assert!(participated("bob2", "bob", "gone"));
+        assert!(!participated("stranger", "stranger", "elsewhere"));
+        CHAT_MESSAGES.remove(&channel);
+    }
 
     #[test]
     fn strips_only_the_parent_mention_from_a_reply() {

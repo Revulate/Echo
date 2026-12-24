@@ -159,9 +159,10 @@ impl ThreadViewer {
         thread_msgs
     }
 
-    /// Resolve the selected message to its oldest retained ancestor, then walk
-    /// the complete retained descendant tree. This keeps nested replies and
-    /// siblings together instead of returning only one direct-reply level.
+    /// Every retained row of the thread the selected message belongs to: the
+    /// rows sharing its thread root, plus what the parent links of the retained
+    /// rows reach, for rows without a root id. A missing row in the middle, or
+    /// a selected message that is no longer retained, does not split the thread.
     fn collect_retained_thread(
         all_messages: &[ChatMessage],
         selected_message_id: &str,
@@ -171,7 +172,15 @@ impl ThreadViewer {
             .enumerate()
             .map(|(index, message)| (message.id.as_ref(), index))
             .collect();
-        let Some(&selected_index) = by_id.get(selected_message_id) else {
+        let selected_index = by_id.get(selected_message_id).copied().or_else(|| {
+            all_messages.iter().position(|message| {
+                message.reply.as_ref().is_some_and(|reply| {
+                    reply.parent_msg_id.as_ref() == selected_message_id
+                        || reply.root_id() == selected_message_id
+                })
+            })
+        });
+        let Some(selected_index) = selected_index else {
             return Vec::new();
         };
 
@@ -201,7 +210,24 @@ impl ThreadViewer {
             }
         }
 
-        let mut stack = vec![root_index];
+        let oldest = &all_messages[root_index];
+        let root_id = oldest
+            .reply
+            .as_ref()
+            .map_or(oldest.id.as_ref(), |reply| reply.root_id());
+        let mut stack: Vec<usize> = all_messages
+            .iter()
+            .enumerate()
+            .filter(|(index, message)| {
+                *index == root_index
+                    || message.id.as_ref() == root_id
+                    || message
+                        .reply
+                        .as_ref()
+                        .is_some_and(|reply| reply.root_id() == root_id)
+            })
+            .map(|(index, _)| index)
+            .collect();
         let mut included_indices = HashSet::new();
         let mut thread_messages = Vec::new();
         while let Some(index) = stack.pop() {
@@ -1989,8 +2015,30 @@ fn split_preserving_whitespace(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ThreadViewer, scrolled_to_end};
+    use crate::backend::ChatMessage;
+    use crate::backend::models::ReplyInfo;
     use core::prelude::v1::test;
+
+    fn row(id: &str, timestamp: i64, reply: Option<(&str, Option<&str>)>) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            timestamp,
+            reply: reply.map(|(parent, root)| ReplyInfo {
+                parent_msg_id: parent.into(),
+                thread_root_id: root.map(Into::into),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn thread(rows: &[ChatMessage], selected: &str) -> Vec<String> {
+        ThreadViewer::collect_retained_thread(rows, selected)
+            .iter()
+            .map(|message| message.id.to_string())
+            .collect()
+    }
 
     #[test]
     fn list_follows_only_from_its_end() {
@@ -1999,5 +2047,46 @@ mod tests {
         assert!(scrolled_to_end(-297.0, 300.0));
         assert!(!scrolled_to_end(-280.0, 300.0));
         assert!(!scrolled_to_end(0.0, 300.0));
+    }
+
+    #[test]
+    fn a_missing_reply_does_not_split_the_thread() {
+        // bob, who replied to root, is not retained; carol replied to him.
+        let rows = [
+            row("root", 1, None),
+            row("other", 2, None),
+            row("carol", 3, Some(("bob", Some("root")))),
+            row("dave", 4, Some(("root", None))),
+            row("other-reply", 5, Some(("other", None))),
+            row("erin", 6, Some(("carol", Some("root")))),
+        ];
+        for selected in ["root", "carol", "dave", "erin", "bob"] {
+            assert_eq!(
+                thread(&rows, selected),
+                ["root", "carol", "dave", "erin"],
+                "{selected}"
+            );
+        }
+        assert_eq!(thread(&rows, "other"), ["other", "other-reply"]);
+        // The root scrolled out of the retained rows.
+        assert_eq!(thread(&rows[2..], "root"), ["carol", "dave", "erin"]);
+        assert!(thread(&rows, "unknown").is_empty());
+    }
+
+    #[test]
+    fn rows_without_a_root_id_group_by_their_parents() {
+        let rows = [
+            row("root", 1, None),
+            row("bob", 2, Some(("root", None))),
+            row("carol", 3, Some(("bob", None))),
+            row("dave", 4, Some(("root", None))),
+        ];
+        for selected in ["root", "bob", "carol", "dave"] {
+            assert_eq!(
+                thread(&rows, selected),
+                ["root", "bob", "carol", "dave"],
+                "{selected}"
+            );
+        }
     }
 }

@@ -783,6 +783,8 @@ struct StoredReply {
     parent_display_name: String,
     parent_user_id: Option<String>,
     parent_msg_body: Option<String>,
+    #[serde(default)]
+    thread_root_id: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1005,6 +1007,7 @@ impl StoredReply {
             parent_display_name: cap_text(&reply.parent_display_name, MAX_FIELD_BYTES),
             parent_user_id: cap_optional(reply.parent_user_id.as_deref(), MAX_FIELD_BYTES),
             parent_msg_body: cap_optional(reply.parent_msg_body.as_deref(), MAX_CONTENT_BYTES),
+            thread_root_id: cap_optional(reply.thread_root_id.as_deref(), MAX_FIELD_BYTES),
         }
     }
 
@@ -1022,6 +1025,9 @@ impl StoredReply {
             parent_msg_body: self
                 .parent_msg_body
                 .map(|value| Arc::from(cap_text(&value, MAX_CONTENT_BYTES))),
+            thread_root_id: self
+                .thread_root_id
+                .map(|value| Arc::from(cap_text(&value, MAX_FIELD_BYTES))),
         })
     }
 }

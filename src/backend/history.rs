@@ -544,6 +544,7 @@ fn convert_irc_message(
                 &clean_content,
                 &sender,
                 reply.as_ref(),
+                &msg.tags,
                 username_lower,
             );
 

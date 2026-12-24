@@ -84,6 +84,18 @@ pub struct ReplyInfo {
     /// cosmetic display-name rules and never replaces the canonical login.
     pub parent_user_id: Option<Arc<str>>,
     pub parent_msg_body: Option<Arc<str>>,
+    /// First message of the thread, when it is not the direct parent.
+    pub thread_root_id: Option<Arc<str>>,
+}
+
+impl ReplyInfo {
+    /// Id of the thread's first message, which every reply in it shares. For a
+    /// reply without the metadata this is the direct parent.
+    pub fn root_id(&self) -> &str {
+        self.thread_root_id
+            .as_deref()
+            .unwrap_or(&self.parent_msg_id)
+    }
 }
 
 /// Prefix of the synthetic id carried by derived day-divider display rows.

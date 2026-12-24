@@ -244,6 +244,7 @@ impl StoredMessage {
                 ),
                 parent_user_id: self.reply_parent_user_id.map(Arc::from),
                 parent_msg_body: self.reply_parent_msg_body.map(Arc::from),
+                thread_root_id: None,
             })
         } else {
             None

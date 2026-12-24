@@ -128,6 +128,7 @@ struct ReplayTags {
     reply_parent_display_name: Option<String>,
     reply_parent_user_id: Option<String>,
     reply_parent_msg_body: Option<String>,
+    reply_thread_parent_msg_id: Option<String>,
 }
 
 impl ReplayTags {
@@ -146,6 +147,11 @@ impl ReplayTags {
             ),
             parent_user_id: self.reply_parent_user_id.as_deref().map(Arc::from),
             parent_msg_body: self.reply_parent_msg_body.as_deref().map(Arc::from),
+            thread_root_id: self
+                .reply_thread_parent_msg_id
+                .as_deref()
+                .filter(|root_id| *root_id != parent_msg_id)
+                .map(Arc::from),
         })
     }
 }

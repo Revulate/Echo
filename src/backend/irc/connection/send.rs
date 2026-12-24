@@ -469,21 +469,27 @@ pub(super) fn reply_info_for_confirmed_message(
     reply_to_user: &str,
     reply_to_display_name: &str,
 ) -> ReplyInfo {
-    let parent_body = CHAT_MESSAGES
+    let parent = CHAT_MESSAGES
         .get(&channel.to_lowercase())
         .and_then(|buffer| {
             buffer
                 .iter()
                 .find(|m| m.id.as_ref() == reply_to_msg_id)
-                .map(|m| m.content.to_string())
+                .map(|m| {
+                    let root_id = m.reply.as_ref().map(|reply| Arc::from(reply.root_id()));
+                    (Arc::clone(&m.content), root_id)
+                })
         });
+    let (parent_msg_body, thread_root_id) =
+        parent.map_or((None, None), |(content, root_id)| (Some(content), root_id));
 
     ReplyInfo {
         parent_msg_id: Arc::from(reply_to_msg_id),
         parent_user_login: Arc::from(reply_to_user.to_lowercase()),
         parent_display_name: Arc::from(reply_to_display_name),
         parent_user_id: None,
-        parent_msg_body: parent_body.map(Arc::from),
+        parent_msg_body,
+        thread_root_id,
     }
 }
 

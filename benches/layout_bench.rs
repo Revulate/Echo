@@ -61,6 +61,7 @@ fn make_chat_message(
             parent_display_name: Arc::<str>::from("AnotherUser"),
             parent_user_id: None,
             parent_msg_body: Some(Arc::<str>::from("that earlier message was wild")),
+            thread_root_id: None,
         }),
         flags: MessageFlags {
             is_first_message,
