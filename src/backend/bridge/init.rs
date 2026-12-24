@@ -405,15 +405,13 @@ pub fn initialize() {
             if offline_scenario {
                 return;
             }
-            let (twitch_badges, external_badges) = tokio::join!(
-                crate::backend::badges::TWITCH_BADGE_CACHE.load_global_badges(),
-                crate::backend::badges::TWITCH_BADGE_CACHE.load_external_global_badges()
-            );
-            if let Err(e) = twitch_badges {
+            // On its own, so a badge host that hangs does not delay EventSub.
+            crate::backend::badges::request_external_badge_refresh();
+            if let Err(e) = crate::backend::badges::TWITCH_BADGE_CACHE
+                .load_global_badges()
+                .await
+            {
                 crate::log_cache!(warn, "Failed to load global badges: {}", e);
-            }
-            if let Err(e) = external_badges {
-                crate::log_cache!(warn, "Failed to load external badges: {}", e);
             }
 
             if crate::backend::settings::get_token().is_some() {

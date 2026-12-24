@@ -23,10 +23,16 @@ const JILCHAT_BADGES_URL: &str = "https://api.jil.chat/v1/badges";
 const BADGEHQ_BADGES_URL: &str = "https://www.badgehq.xyz/api/v1/badges";
 const BADGEHQ_ORIGIN: &str = "https://www.badgehq.xyz";
 
+/// Everything one provider publishes: the images and titles of its badges by
+/// badge key, and who wears them.
 #[derive(Default)]
 pub(super) struct ProviderBadgeBatch {
     pub urls: HashMap<String, Arc<str>>,
     pub titles: HashMap<String, Arc<str>>,
+    /// Badge keys by FFZ badge id, which FFZ rooms refer to.
+    pub ffz_keys_by_id: HashMap<u64, Arc<str>>,
+    /// By lowercase login, for a provider that knows no user ids.
+    pub by_login: HashMap<String, SmallVec<[Arc<str>; 2]>>,
     pub by_user_id: HashMap<String, SmallVec<[Arc<str>; 2]>>,
 }
 
