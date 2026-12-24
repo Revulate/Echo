@@ -19,6 +19,15 @@ fn row_at_viewport_top(tree: &HeightTree, offset: f32) -> (usize, f32) {
     (index, fraction.clamp(0.0, 1.0))
 }
 
+/// How far to move a viewport scrolled to `offset` when the row at `row_y`
+/// changes from `old_height` to `new_height`, so that the text at the top edge
+/// stays there: by all of the change for a row above the edge, by the part
+/// scrolled past for the row at the edge, and not at all below it.
+fn shift_to_keep_viewport_top(offset: f32, row_y: f32, old_height: f32, new_height: f32) -> f32 {
+    let scrolled_past = ((offset - row_y) / old_height.max(1.0)).clamp(0.0, 1.0);
+    (new_height - old_height) * scrolled_past
+}
+
 impl CanvasMessageList {
     /// Capture the first visible message and the relative position inside it.
     /// Pixel offsets and whole-buffer ratios both drift when a DPI/settings
@@ -84,16 +93,23 @@ impl CanvasMessageList {
             return false;
         };
 
+        let shift = if was_at_bottom || index > anchor_start_idx {
+            0.0
+        } else {
+            let row_y = self.message_model.height_tree.y_position(index);
+            let offset = self.scroll_controller.offset;
+            shift_to_keep_viewport_top(offset, row_y, old_height, new_height)
+        };
+
         if !self.message_model.height_tree.update(index, new_height) {
             return false;
         }
         self.message_model.record_measured_height(new_height);
 
-        if !was_at_bottom && index < anchor_start_idx {
-            let delta = new_height - old_height;
-            self.scroll_controller.offset = (self.scroll_controller.offset + delta).max(0.0);
+        if shift != 0.0 {
+            self.scroll_controller.offset = (self.scroll_controller.offset + shift).max(0.0);
             self.scroll_controller.state.scroll_desired =
-                (self.scroll_controller.state.scroll_desired + delta).max(0.0);
+                (self.scroll_controller.state.scroll_desired + shift).max(0.0);
             self.render_perf_frame_stats.height_anchor_adjustments += 1;
         }
 
@@ -103,8 +119,18 @@ impl CanvasMessageList {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeightTree, row_at_viewport_top};
+    use super::{HeightTree, row_at_viewport_top, shift_to_keep_viewport_top};
     use core::prelude::v1::test;
+
+    #[test]
+    fn measuring_a_row_keeps_the_text_at_the_viewport_top() {
+        // Rebuilt with an estimate of 20 while three quarters scrolled past.
+        assert_eq!(shift_to_keep_viewport_top(115.0, 100.0, 20.0, 60.0), 30.0);
+        assert_eq!(shift_to_keep_viewport_top(145.0, 100.0, 60.0, 20.0), -30.0);
+        // Above the edge and below it.
+        assert_eq!(shift_to_keep_viewport_top(115.0, 80.0, 20.0, 60.0), 40.0);
+        assert_eq!(shift_to_keep_viewport_top(115.0, 120.0, 20.0, 60.0), 0.0);
+    }
 
     #[test]
     fn the_anchor_row_gives_the_same_offset_back() {

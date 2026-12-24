@@ -124,7 +124,7 @@ impl CanvasMessageList {
                 viewport_y += self.message_model.height_tree.height_at(idx).unwrap_or(0.0);
             }
 
-            self.apply_visible_row_build_state(&state);
+            self.apply_visible_row_build_state(&mut state, scroll_offset);
             needs_notify |= state.needs_notify;
             self.cache_visible_row_range(start_idx, end_idx, scroll_offset, state.quantized_width);
             self.trace_visible_row_geometry(state.quantized_width);
@@ -166,7 +166,7 @@ impl CanvasMessageList {
                 viewport_y += self.message_model.height_tree.height_at(idx).unwrap_or(0.0);
             }
 
-            self.apply_visible_row_build_state(&state);
+            self.apply_visible_row_build_state(&mut state, scroll_offset);
             needs_notify |= state.needs_notify;
             self.trace_visible_row_geometry(state.quantized_width);
             crate::backend::metrics::record_emote_stage(
@@ -236,12 +236,18 @@ impl CanvasMessageList {
         }
     }
 
-    fn apply_visible_row_build_state(&mut self, state: &VisibleRowBuildFrameState) {
+    fn apply_visible_row_build_state(
+        &mut self,
+        state: &mut VisibleRowBuildFrameState,
+        painted_scroll_offset: f32,
+    ) {
         if state.fallback_metric_heights_updated {
             self.message_model.sync_total_height();
             self.interaction_state.hitbox_manager.invalidate_cache();
             if state.was_at_bottom_before_metric_refresh {
                 self.scroll_to_bottom();
+            } else if self.scroll_controller.offset != painted_scroll_offset {
+                state.needs_notify = true;
             }
         } else if state.visible_layouts_replaced {
             self.interaction_state.hitbox_manager.invalidate_cache();
