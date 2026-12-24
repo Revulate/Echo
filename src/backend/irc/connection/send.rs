@@ -421,12 +421,12 @@ pub(crate) async fn send_message_with_auth(
     if let Some(action_body) = action_message_body(message) {
         ensure_authenticated_send_ready()?;
         let channel_key = ensure_channel_send_ready(channel)?;
-        let client = get_irc_client().ok_or("IRC client not connected")?;
         let lane = confirmed_send_lane(&auth.user_id, &channel_key);
         let _serial = lane.serial.lock().await;
         if !auth.is_current() {
             return Err("The active Twitch account changed before the message was sent.".into());
         }
+        let client = get_irc_client().ok_or("IRC client not connected")?;
         let wire_text = lane.wire_text(&auth.user_id, &channel_key, action_body);
         client
             .me(channel_key, wire_text.to_string())
@@ -727,13 +727,13 @@ pub(crate) async fn send_reply_with_auth(
     let channel_key = ensure_channel_send_ready(channel)?;
     if let Some(action_body) = action_message_body(message) {
         ensure_authenticated_send_ready()?;
-        let client = get_irc_client().ok_or("IRC client not connected")?;
         let reply_target = (channel_key.as_str(), reply_to_msg_id);
         let lane = confirmed_send_lane(&auth.user_id, &channel_key);
         let _serial = lane.serial.lock().await;
         if !auth.is_current() {
             return Err("The active Twitch account changed before the reply was sent.".into());
         }
+        let client = get_irc_client().ok_or("IRC client not connected")?;
         let wire_text = lane.wire_text(&auth.user_id, &channel_key, action_body);
         client
             .me_in_reply_to(&reply_target, wire_text.to_string())
