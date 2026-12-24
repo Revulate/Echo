@@ -201,6 +201,9 @@ pub struct ChatView {
     show_timestamp: bool,
     /// Whether this split is the active/focused split in its tab.
     is_active_split: bool,
+    /// Whether this view is the stream overlay's: read-only, see-through and
+    /// without a scroll map.
+    overlay: bool,
     /// Diagnostics for why this split requested a cached ChatView refresh.
     dirty_reasons: ChatViewDirtyReasons,
     /// The split's own filters, if it has any. Without them it shows the
@@ -346,6 +349,7 @@ impl ChatView {
             highlights_enabled: true,
             show_timestamp: crate::backend::settings::get_show_message_timestamps(),
             is_active_split: true,
+            overlay: false,
             dirty_reasons: {
                 let mut reasons = ChatViewDirtyReasons::default();
                 reasons.insert(ChatViewDirtyReason::Initial);
@@ -357,6 +361,38 @@ impl ChatView {
             reveal_wake_at: None,
             reveal_wake_task: None,
             _subscriptions: vec![chat_state_subscription],
+        }
+    }
+
+    /// A see-through, read-only view that always follows live chat, for the
+    /// stream overlay.
+    pub fn new_overlay(
+        channel: String,
+        app_state: Entity<AppState>,
+        chat_state: Entity<ChatState>,
+        container_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new(
+            channel,
+            SplitId::new(),
+            app_state,
+            chat_state,
+            container_width,
+            cx,
+        );
+        view.overlay = true;
+        view.canvas_list
+            .update(cx, |list, _| list.set_overlay_surface());
+        view
+    }
+
+    /// Width of the message canvas inside a view `width` wide.
+    fn canvas_width(&self, width: f32) -> f32 {
+        if self.overlay {
+            width.max(1.0)
+        } else {
+            canvas_message_width(width)
         }
     }
 
@@ -554,7 +590,7 @@ impl ChatView {
     ) -> bool {
         self.sync_canvas_list_state(
             messages,
-            canvas_message_width(self.message_width),
+            self.canvas_width(self.message_width),
             self.viewport_height,
             self.highlights_enabled,
             self.show_timestamp,
@@ -611,7 +647,7 @@ impl ChatView {
         let messages = self.get_messages(cx);
         self.sync_canvas_list_state(
             messages,
-            canvas_message_width(self.message_width),
+            self.canvas_width(self.message_width),
             self.viewport_height,
             self.highlights_enabled,
             self.show_timestamp,
@@ -732,7 +768,7 @@ impl ChatView {
                 let messages = this.get_messages(cx);
                 let changed = this.sync_canvas_list_state(
                     messages,
-                    canvas_message_width(this.message_width),
+                    this.canvas_width(this.message_width),
                     this.viewport_height,
                     this.highlights_enabled,
                     this.show_timestamp,
@@ -838,7 +874,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let messages = self.get_messages(cx);
-        let canvas_width = canvas_message_width(message_width);
+        let canvas_width = self.canvas_width(message_width);
         let message_list = self.render_messages(
             &messages,
             canvas_width,
@@ -846,7 +882,46 @@ impl ChatView {
             highlights_enabled,
             cx,
         );
+        let scroll_map = (!self.overlay).then(|| self.render_scroll_map(viewport_height, cx));
+        let nothing_matches = self.is_filtered()
+            && self.canvas_list.read(cx).messages().is_empty()
+            && !self.chat_state.read(cx).messages.is_empty();
 
+        div()
+            .id("chat-content-row")
+            .relative()
+            .flex()
+            .flex_row()
+            .w(px(message_width))
+            .h(px(viewport_height))
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(message_list)
+            .children(scroll_map)
+            .when(nothing_matches, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px_4()
+                        .text_size(px(FontSize::MD))
+                        .text_color(colors::text_muted())
+                        .text_center()
+                        .child("No messages match this split's filters"),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_scroll_map(
+        &mut self,
+        viewport_height: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         // The rail shares the canvas's index space, which leaves out rows this
         // split's filters and deleted-message mode hide.
         let (messages, (top_position, bottom_position), new_message_boundary_position) = {
@@ -914,46 +989,13 @@ impl ChatView {
             }) as Arc<dyn Fn(f32, bool, &mut App) + Send + Sync + 'static>,
         );
 
-        let scroll_map = render_scroll_map_from_markers(
+        render_scroll_map_from_markers(
             self.scroll_markers.markers(),
             messages.as_slice(),
             scroll_map_viewport,
             self.scroll_map_drag_id.clone(),
             on_jump,
-        );
-
-        let nothing_matches = self.is_filtered()
-            && messages.is_empty()
-            && !self.chat_state.read(cx).messages.is_empty();
-
-        div()
-            .id("chat-content-row")
-            .relative()
-            .flex()
-            .flex_row()
-            .w(px(message_width))
-            .h(px(viewport_height))
-            .min_h_0()
-            .min_w_0()
-            .overflow_hidden()
-            .child(message_list)
-            .child(scroll_map)
-            .when(nothing_matches, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .px_4()
-                        .text_size(px(FontSize::MD))
-                        .text_color(colors::text_muted())
-                        .text_center()
-                        .child("No messages match this split's filters"),
-                )
-            })
-            .into_any_element()
+        )
     }
 
     /// Render the message list using canvas renderer

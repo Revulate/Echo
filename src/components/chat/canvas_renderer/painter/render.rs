@@ -546,8 +546,6 @@ impl Render for CanvasMessageList {
                 None
             };
         let entity = cx.entity().clone();
-        let hover_entity = entity.clone();
-        let cursor = self.interaction_state.cursor_style;
         let mut container = div()
             .id(list_id)
             .role(Role::List)
@@ -558,131 +556,10 @@ impl Render for CanvasMessageList {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .bg(colors::bg_void())
-            .relative()
-            .cursor(cursor)
-            .track_focus(&self.focus_handle)
-            .on_hover(move |hovered, window, cx| {
-                let hovering = *hovered;
-                let modifiers = window.modifiers();
-                hover_entity.update(cx, |this, cx| {
-                    if this.scroll_controller.state.mouse_hovering_viewport == hovering {
-                        return;
-                    }
-
-                    this.scroll_controller.state.mouse_hovering_viewport = hovering;
-                    let _ = this.set_chat_pause_modifiers(modifiers);
-                    if hovering {
-                        this.refresh_chat_hover_pause(cx);
-                    } else {
-                        let _ = this.clear_chat_hover_pause();
-                        this.on_pointer_left_viewport();
-                    }
-                    crate::backend::metrics::record_ui_notify_source("canvas.chat_hover_state");
-                    cx.notify();
-                });
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.on_mouse_down(
-                        event.position,
-                        MouseButton::Left,
-                        event.click_count,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.on_mouse_down(
-                        event.position,
-                        MouseButton::Right,
-                        event.click_count,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
-                    this.on_middle_mouse_down(event.position);
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                let modifiers = window.modifiers();
-                let modifier_changed = this.set_chat_pause_modifiers(modifiers);
-                this.refresh_chat_hover_pause(cx);
-                this.on_mouse_move(event.position, event.dragging(), window.window_handle(), cx);
-                if modifier_changed {
-                    crate::backend::metrics::record_ui_notify_source(
-                        "canvas.chat_pause.mouse_modifier",
-                    );
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
-                    this.on_mouse_up(event.position, MouseButton::Left, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
-                    this.on_mouse_up_out(MouseButton::Left, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
-                    this.on_middle_mouse_up(event.position, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Middle,
-                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
-                    this.on_mouse_up_out(MouseButton::Middle, cx);
-                }),
-            )
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
-                if event.modifiers.control {
-                    const FONT_SCALE_STEP: f32 = 0.05;
-                    let delta_y: f32 = event.delta.pixel_delta(px(line_height())).y.into();
-                    if delta_y != 0.0 {
-                        let step = if delta_y > 0.0 {
-                            FONT_SCALE_STEP
-                        } else {
-                            -FONT_SCALE_STEP
-                        };
-                        settings::set_font_scale(settings::get_font_scale() + step);
-                        cx.notify();
-                    }
-                    return;
-                }
-                let scroll_amount = interaction::wheel_scroll_amount(
-                    event.delta,
-                    line_height(),
-                    crate::backend::settings::get_mouse_scroll_multiplier(),
-                );
-                if *SCROLL_SMOKE_TRACE_ENABLED || *RENDER_TRACE_ENABLED {
-                    let precise = matches!(event.delta, ScrollDelta::Pixels(_));
-                    crate::log_perf_render!(
-                        debug,
-                        channel_id = %this.channel_id,
-                        scroll_amount,
-                        precise,
-                        "canvas.scroll_wheel_event"
-                    );
-                }
-                this.on_scroll(scroll_amount, cx);
-            }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                this.on_key_down(event, cx);
-            }));
+            .relative();
+        if !self.overlay_surface {
+            container = self.with_split_surface(container, cx);
+        }
 
         if let Some(elem) = viewport_canvas_element {
             container = container.child(elem);
@@ -698,7 +575,7 @@ impl Render for CanvasMessageList {
             container = container.child(line);
         }
 
-        if settings::get_show_reply_button() {
+        if !self.overlay_surface && settings::get_show_reply_button() {
             for row in &self.viewport_state.visible_render_rows {
                 if let Some(reply_btn) = self.render_reply_button(
                     row.layout.message_id_shared.as_ref(),
@@ -710,7 +587,8 @@ impl Render for CanvasMessageList {
             }
         }
 
-        let has_scrollback = self.message_model.total_height > self.viewport_height;
+        let has_scrollback =
+            !self.overlay_surface && self.message_model.total_height > self.viewport_height;
         if has_scrollback
             && self.should_show_pause_indicator()
             && settings::get_show_pause_indicator()
@@ -865,6 +743,141 @@ impl Render for CanvasMessageList {
 }
 
 impl CanvasMessageList {
+    /// A split's own fill, and the pointer, wheel and keyboard input of its
+    /// rows.
+    fn with_split_surface(
+        &self,
+        container: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let hover_entity = cx.entity();
+        container
+            .bg(colors::bg_void())
+            .cursor(self.interaction_state.cursor_style)
+            .track_focus(&self.focus_handle)
+            .on_hover(move |hovered, window, cx| {
+                let hovering = *hovered;
+                let modifiers = window.modifiers();
+                hover_entity.update(cx, |this, cx| {
+                    if this.scroll_controller.state.mouse_hovering_viewport == hovering {
+                        return;
+                    }
+
+                    this.scroll_controller.state.mouse_hovering_viewport = hovering;
+                    let _ = this.set_chat_pause_modifiers(modifiers);
+                    if hovering {
+                        this.refresh_chat_hover_pause(cx);
+                    } else {
+                        let _ = this.clear_chat_hover_pause();
+                        this.on_pointer_left_viewport();
+                    }
+                    crate::backend::metrics::record_ui_notify_source("canvas.chat_hover_state");
+                    cx.notify();
+                });
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_mouse_down(
+                        event.position,
+                        MouseButton::Left,
+                        event.click_count,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_mouse_down(
+                        event.position,
+                        MouseButton::Right,
+                        event.click_count,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                    this.on_middle_mouse_down(event.position);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let modifiers = window.modifiers();
+                let modifier_changed = this.set_chat_pause_modifiers(modifiers);
+                this.refresh_chat_hover_pause(cx);
+                this.on_mouse_move(event.position, event.dragging(), window.window_handle(), cx);
+                if modifier_changed {
+                    crate::backend::metrics::record_ui_notify_source(
+                        "canvas.chat_pause.mouse_modifier",
+                    );
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                    this.on_mouse_up(event.position, MouseButton::Left, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    this.on_mouse_up_out(MouseButton::Left, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                    this.on_middle_mouse_up(event.position, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    this.on_mouse_up_out(MouseButton::Middle, cx);
+                }),
+            )
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
+                if event.modifiers.control {
+                    const FONT_SCALE_STEP: f32 = 0.05;
+                    let delta_y: f32 = event.delta.pixel_delta(px(line_height())).y.into();
+                    if delta_y != 0.0 {
+                        let step = if delta_y > 0.0 {
+                            FONT_SCALE_STEP
+                        } else {
+                            -FONT_SCALE_STEP
+                        };
+                        settings::set_font_scale(settings::get_font_scale() + step);
+                        cx.notify();
+                    }
+                    return;
+                }
+                let scroll_amount = interaction::wheel_scroll_amount(
+                    event.delta,
+                    line_height(),
+                    crate::backend::settings::get_mouse_scroll_multiplier(),
+                );
+                if *SCROLL_SMOKE_TRACE_ENABLED || *RENDER_TRACE_ENABLED {
+                    let precise = matches!(event.delta, ScrollDelta::Pixels(_));
+                    crate::log_perf_render!(
+                        debug,
+                        channel_id = %this.channel_id,
+                        scroll_amount,
+                        precise,
+                        "canvas.scroll_wheel_event"
+                    );
+                }
+                this.on_scroll(scroll_amount, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                this.on_key_down(event, cx);
+            }))
+    }
+
     /// Overlay the unread boundary without inserting a synthetic message row.
     /// That keeps hitboxes, message storage, and the virtualized render path
     /// unchanged while still placing the divider immediately before the first

@@ -1189,9 +1189,12 @@ pub fn dispatch_hotkey_action(
                 return;
             };
 
+            let app_state = app.app_state.clone();
             cx.spawn(async move |_this, cx| {
                 cx.update(|cx| {
-                    crate::components::streamer_overlay::toggle_overlay_window(channel, cx);
+                    crate::components::streamer_overlay::toggle_overlay_window(
+                        channel, app_state, cx,
+                    );
                 });
             })
             .detach();

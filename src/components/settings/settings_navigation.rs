@@ -4086,7 +4086,7 @@ mod exact_target_tests {
                 17 + tray_settings,
                 5 + tray_settings,
             ),
-            (SettingsSectionId::Theme, 32, 7),
+            (SettingsSectionId::Theme, 31, 7),
             (SettingsSectionId::ChatBehavior, 71, 8),
         ] {
             let targets: Vec<_> = setting_targets()
@@ -5017,7 +5017,7 @@ mod exact_target_tests {
             38,
         );
         assert_eq!(PAGE_ORDER.len(), 8);
-        let expected_setting_count = 439 + usize::from(cfg!(target_os = "windows")) * 2;
+        let expected_setting_count = 438 + usize::from(cfg!(target_os = "windows")) * 2;
         assert_eq!(setting_targets().count(), expected_setting_count);
     }
 

@@ -10,9 +10,7 @@ use crate::filtered_rows::RemovedRows;
 use crate::message::ChatMessage;
 use crate::sync::RwLockExt;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock, Weak};
-use tokio::sync::watch;
 
 /// Events that can be notified to channel observers
 #[derive(Debug, Clone)]
@@ -43,39 +41,6 @@ pub enum ChannelEvent {
 /// Trait for objects that want to observe channel events
 pub trait ChannelObserver: Send + Sync {
     fn on_event(&self, channel: &str, event: ChannelEvent);
-}
-
-/// Monotonic live-message invalidation epoch.
-///
-/// This is deliberately a watch publication rather than another queued
-/// `ChannelObserver`: secondary windows only need to know that *some* live
-/// message arrived, then can read their selected channel's bounded backend
-/// tail. A channel name would lose a selected-channel wake when messages for
-/// multiple channels coalesce before a receiver runs; the epoch preserves that
-/// bounded wake contract without retaining per-message data.
-#[derive(Clone, Debug, Default)]
-pub struct ChannelMessageUpdate {
-    pub epoch: u64,
-}
-
-static CHANNEL_MESSAGE_UPDATES: LazyLock<watch::Sender<ChannelMessageUpdate>> =
-    LazyLock::new(|| {
-        let (sender, _) = watch::channel(ChannelMessageUpdate::default());
-        sender
-    });
-
-static CHANNEL_MESSAGE_EPOCH: AtomicU64 = AtomicU64::new(0);
-
-/// Subscribe to live-message invalidations for secondary channel views.
-pub fn subscribe_channel_message_updates() -> watch::Receiver<ChannelMessageUpdate> {
-    CHANNEL_MESSAGE_UPDATES.subscribe()
-}
-
-fn publish_channel_message_update() {
-    let epoch = CHANNEL_MESSAGE_EPOCH
-        .fetch_add(1, Ordering::Relaxed)
-        .wrapping_add(1);
-    CHANNEL_MESSAGE_UPDATES.send_replace(ChannelMessageUpdate { epoch });
 }
 
 /// Registry for channel observers using weak references
@@ -114,9 +79,6 @@ impl ChannelObserverRegistry {
     /// Notify all observers of a channel event
     pub fn notify(&self, channel: &str, event: ChannelEvent) {
         let channel_key = channel.to_lowercase();
-        if matches!(&event, ChannelEvent::NewMessage(_)) {
-            publish_channel_message_update();
-        }
         let (upgraded, dropped) = {
             let observers = self.observers.read_or_recover();
             if let Some(channel_observers) = observers.get(&channel_key) {

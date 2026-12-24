@@ -193,7 +193,14 @@ struct ActionRow {
 impl ActionRow {
     fn new(report: &ModerationReport, at_ms: i64) -> Self {
         Self {
-            id: Uuid::new_v4().to_string(),
+            id: match report.kind {
+                // Views that hide removed text find the row that quotes it by
+                // this id.
+                ModerationKind::Delete if !report.message_id.is_empty() => {
+                    echo_core::message::deletion_notice_id(&report.message_id)
+                }
+                _ => Uuid::new_v4().to_string(),
+            },
             kind: report.kind,
             target_login: report.target_login.clone(),
             reports: [0; 3],
@@ -643,6 +650,12 @@ mod tests {
                 .collect();
             assert_eq!(logged.len(), 1, "{name}: {logged:?}");
             let shown = rows(&channel);
+            // The stream overlay leaves out the row that quotes removed text.
+            assert!(CHAT_MESSAGES.get(&channel).is_none_or(|buffer| {
+                buffer
+                    .iter()
+                    .all(|row| row.is_deletion_notice() == (report.kind == ModerationKind::Delete))
+            }));
             CHAT_MESSAGES.remove(&channel);
             (shown, logged.into_iter().next().unwrap())
         })

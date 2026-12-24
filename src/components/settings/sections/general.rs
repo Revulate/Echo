@@ -134,14 +134,6 @@ const OVERLAY_GHOST_MODE: SettingDescriptor = SettingDescriptor {
     disclosures: &["appearance-more-windows"],
 };
 
-const OVERLAY_MAX_MESSAGES: SettingDescriptor = SettingDescriptor {
-    id: "appearance.overlay-max-messages",
-    label: "Visible messages",
-    aliases: &["overlay", "message count", "backlog"],
-    control_id: "overlay-max-messages",
-    disclosures: &["appearance-more-windows"],
-};
-
 const OVERLAY_IDLE_FADE: SettingDescriptor = SettingDescriptor {
     id: "appearance.overlay-idle-fade",
     label: "Fade after idle",
@@ -181,7 +173,6 @@ pub const APPEARANCE_WINDOWS_OVERLAY_SETTINGS: &[SettingDescriptor] = &[
     ALWAYS_ON_TOP,
     OVERLAY_CLICK_THROUGH,
     OVERLAY_GHOST_MODE,
-    OVERLAY_MAX_MESSAGES,
     OVERLAY_IDLE_FADE,
     OVERLAY_MIN_OPACITY,
     OVERLAY_SAVED_POSITION,
@@ -753,7 +744,6 @@ pub fn render_windows_overlay_block<T: 'static>(
             settings.overlay_ghost_mode,
         )
     };
-    let overlay_max_messages = crate::backend::settings::get_overlay_max_messages();
     let overlay_idle_fade_secs = crate::backend::settings::get_overlay_idle_fade_secs();
     let overlay_min_opacity = crate::backend::settings::get_overlay_min_opacity();
 
@@ -762,14 +752,12 @@ pub fn render_windows_overlay_block<T: 'static>(
         + usize::from(window_transparent != defaults.window_transparent)
         + usize::from(overlay_click_through != defaults.overlay_click_through)
         + usize::from(overlay_ghost_mode != defaults.overlay_ghost_mode)
-        + usize::from(overlay_max_messages != defaults.overlay_max_messages as usize)
         + usize::from(overlay_idle_fade_secs != defaults.overlay_idle_fade_secs as u64)
         + usize::from(
             (overlay_min_opacity * 100.0).round() as u8 != defaults.overlay_min_opacity_percent,
         );
     let stacked = ui.stacked;
     let disclosure = ui.disclosure("appearance-more-windows", cx);
-    let max_messages_select = ui.select("overlay-max-messages", cx);
     let idle_fade_select = ui.select("overlay-idle-fade", cx);
     let min_opacity_select = ui.select("overlay-min-opacity", cx);
 
@@ -804,11 +792,9 @@ pub fn render_windows_overlay_block<T: 'static>(
                         render_overlay_settings(
                             overlay_click_through,
                             overlay_ghost_mode,
-                            overlay_max_messages,
                             overlay_idle_fade_secs,
                             overlay_min_opacity,
                             stacked,
-                            &max_messages_select,
                             &idle_fade_select,
                             &min_opacity_select,
                             cx,
@@ -2577,16 +2563,13 @@ fn render_window_settings<T: 'static>(
 fn render_overlay_settings<T: 'static>(
     click_through: bool,
     ghost_mode: bool,
-    max_messages: usize,
     idle_fade_secs: u64,
     min_opacity: f32,
     stacked: bool,
-    max_messages_select: &crate::components::settings::widgets::SettingsSelectState,
     idle_fade_select: &crate::components::settings::widgets::SettingsSelectState,
     min_opacity_select: &crate::components::settings::widgets::SettingsSelectState,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
-    let max_messages_value = max_messages.to_string();
     let fade_value = idle_fade_secs.to_string();
     let min_opacity_value = ((min_opacity * 100.0).round() as u8).to_string();
 
@@ -2651,48 +2634,6 @@ fn render_overlay_settings<T: 'static>(
                         cx,
                         move |cx| {
                             crate::backend::settings::set_overlay_ghost_mode(value);
-                            cx.notify();
-                        },
-                    )
-                }),
-                stacked,
-            ),
-        ))
-        .child(setting_target(
-            OVERLAY_MAX_MESSAGES,
-            setting_row(
-                "overlay-max-messages-row",
-                OVERLAY_MAX_MESSAGES.label,
-                Some("Choose how many recent messages the overlay keeps on screen."),
-                settings_select(
-                    OVERLAY_MAX_MESSAGES.control_id,
-                    OVERLAY_MAX_MESSAGES.label,
-                    &[
-                        SelectOption::new("10", "10"),
-                        SelectOption::new("15", "15"),
-                        SelectOption::new("20", "20"),
-                        SelectOption::new("30", "30"),
-                        SelectOption::new("50", "50"),
-                    ],
-                    &max_messages_value,
-                    max_messages_select,
-                    cx,
-                    |value, cx| {
-                        if let Ok(count) = value.parse::<usize>() {
-                            crate::backend::settings::set_overlay_max_messages(count);
-                            cx.notify();
-                        }
-                    },
-                ),
-                max_messages != defaults.overlay_max_messages as usize,
-                (max_messages != defaults.overlay_max_messages as usize).then(|| {
-                    let value = defaults.overlay_max_messages as usize;
-                    setting_reset(
-                        "reset-overlay-max-messages",
-                        OVERLAY_MAX_MESSAGES.label,
-                        cx,
-                        move |cx| {
-                            crate::backend::settings::set_overlay_max_messages(value);
                             cx.notify();
                         },
                     )

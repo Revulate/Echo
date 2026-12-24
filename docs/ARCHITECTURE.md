@@ -143,7 +143,8 @@ flowchart TD
   - `tabs/`: the tab bar (`tab_bar_renderer.rs`, with tab items and menus in
     `tab_bar_renderer/`) and its benchmark-fixture adapter
     (`benchmark_hooks.rs`).
-  - `streamer_overlay/`: the borderless streamer overlay window.
+  - `streamer_overlay/`: the borderless streamer overlay window (see Native
+    windows).
   - `ui/`: shared building blocks written directly on GPUI: the window root,
     button behaviour, the visual primitives in `ui/primitives/` (see UI
     primitives), menus, the single-line text input (`ui/input/`, including the
@@ -384,6 +385,17 @@ dialogs draw in the main window, so whatever opens one from a popout also calls
 that is in the tray. A clicked desktop notification goes to the tab that
 shows its channel, else to the channel's popup (`show_in_open_popup`), and
 opens a new tab only when neither exists.
+
+The stream overlay (`src/components/streamer_overlay/window.rs`) hosts
+`ChatView::new_overlay`: the same rows as a split, drawn without a fill, a
+scroll map or any pointer, wheel or keyboard input
+(`CanvasMessageList::set_overlay_surface`), always following live chat. That
+canvas hides removed rows and the deletion notices that quote them
+(`ChatMessage::is_deletion_notice`), whatever the deleted-message setting is.
+`AppState::set_overlay_channel` keeps the channel joined and at full retention
+while no tab shows it. The idle fade is one opacity on the window's root
+element, and the window reads settings events itself, because nothing else
+redraws it in a quiet channel.
 
 The media inspector (the "Image preview" window opened from a link card's
 image) does not use the URI image cache: it shows the card's image at full

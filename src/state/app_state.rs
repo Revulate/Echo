@@ -203,6 +203,9 @@ pub struct AppState {
     /// Splits whose channel chooser is open, with the channel each showed
     /// before. The old channel stays joined until the change is committed.
     pub pending_channel_changes: HashMap<super::SplitId, String>,
+    /// Channel of the open stream overlay, lowercase. The overlay is no tab, so
+    /// this keeps its channel joined when the last split showing it closes.
+    overlay_channel: Option<String>,
     /// The window hosting `EchoApp`, refreshed on tab switches.
     pub main_window: Option<gpui::AnyWindowHandle>,
     /// Tabs closed this session with their former indices, one entry per close
@@ -444,6 +447,7 @@ impl AppState {
             cached_mentions: Arc::new(Vec::new()),
             cached_whispers: Arc::new(Vec::new()),
             pending_channel_changes: HashMap::new(),
+            overlay_channel: None,
             main_window: None,
             closed_tabs: std::collections::VecDeque::new(),
             closed_tab_generation: 0,
@@ -1309,7 +1313,19 @@ impl AppState {
                 .values()
                 .filter_map(|channel| backend::browser_watching::resolve_layout_channel(channel)),
         );
+        channels.extend(self.overlay_channel.clone());
         channels
+    }
+
+    /// Record which channel the stream overlay shows (`None` once it closed)
+    /// and release the one it showed before if nothing else needs it.
+    pub fn set_overlay_channel(&mut self, channel: Option<String>, cx: &mut gpui::Context<Self>) {
+        if self.overlay_channel == channel {
+            return;
+        }
+        self.overlay_channel = channel;
+        self.cleanup_orphaned_states(cx);
+        self.rebalance_message_retention(cx);
     }
 
     /// Rebalance backend and UI message buffers around the selected tab.
@@ -1325,6 +1341,7 @@ impl AppState {
             .map(|channel| channel.to_lowercase())
             .collect();
         active_channels.extend(backend::settings::get_open_chat_popup_channels());
+        active_channels.extend(self.overlay_channel.clone());
         active_channels.sort_unstable();
         active_channels.dedup();
         let active_set: HashSet<String> = active_channels.iter().cloned().collect();

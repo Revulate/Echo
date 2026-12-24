@@ -21,6 +21,8 @@ use rustc_hash::FxHashSet;
 
 pub(super) struct DeletedDisplayState {
     mode_override: Option<DeletedMessageMode>,
+    /// Leave out the notices that quote a deleted message's text.
+    hide_deletion_notices: bool,
     /// Collapsed rows the user expanded; they keep the original text.
     revealed: FxHashSet<Arc<str>>,
     /// Rows the user opened past the message height limit.
@@ -69,6 +71,7 @@ impl DeletedDisplayState {
     pub(super) fn initial() -> Self {
         Self {
             mode_override: None,
+            hide_deletion_notices: false,
             revealed: FxHashSet::default(),
             height_expanded: FxHashSet::default(),
             reveal_epoch: 0,
@@ -87,9 +90,12 @@ impl DeletedDisplayState {
             return Arc::clone(&applied.output);
         }
 
-        let shows_removals_as_stored =
-            mode == DeletedMessageMode::Dim || !self.source.iter().any(|msg| msg.flags.is_deleted);
-        let output = if shows_removals_as_stored && self.height_expanded.is_empty() {
+        let presents_differently = |msg: &Arc<ChatMessage>| {
+            (mode != DeletedMessageMode::Dim && msg.flags.is_deleted) || self.leaves_out_notice(msg)
+        };
+        let shows_rows_as_stored =
+            self.height_expanded.is_empty() && !self.source.iter().any(presents_differently);
+        let output = if shows_rows_as_stored {
             self.derived.clear();
             Arc::clone(&self.source)
         } else {
@@ -104,7 +110,14 @@ impl DeletedDisplayState {
         output
     }
 
+    fn leaves_out_notice(&self, msg: &ChatMessage) -> bool {
+        self.hide_deletion_notices && msg.is_deletion_notice()
+    }
+
     fn removal_display(&self, mode: DeletedMessageMode, msg: &ChatMessage) -> RemovalDisplay {
+        if self.leaves_out_notice(msg) {
+            return RemovalDisplay::Hidden;
+        }
         if !msg.flags.is_deleted {
             return RemovalDisplay::AsStored;
         }
@@ -210,6 +223,13 @@ impl CanvasMessageList {
         }
         self.reproject_deleted_messages();
         before != self.effective_deleted_mode()
+    }
+
+    /// Keep every trace of removed text out of this canvas, whatever the
+    /// global mode is: the removed rows and the notices that quote them.
+    pub(super) fn hide_removed_text(&mut self) {
+        self.deleted_display.hide_deletion_notices = true;
+        self.set_deleted_mode_override(Some(DeletedMessageMode::Hide));
     }
 
     #[inline]
@@ -326,21 +346,72 @@ impl CanvasMessageList {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use echo_core::message::deletion_notice_id;
 
-    fn row(id: &str, is_deleted: bool) -> Arc<ChatMessage> {
-        let mut msg = ChatMessage {
+    fn row(id: &str, set: impl FnOnce(&mut ChatMessage)) -> Arc<ChatMessage> {
+        let mut message = ChatMessage {
             id: Arc::from(id),
-            content: Arc::from("the original text"),
-            ..ChatMessage::default()
+            ..Default::default()
         };
-        msg.flags.is_deleted = is_deleted;
-        Arc::new(msg)
+        set(&mut message);
+        Arc::new(message)
+    }
+
+    fn shown(state: &mut DeletedDisplayState, mode: DeletedMessageMode) -> Vec<String> {
+        state
+            .project(mode)
+            .iter()
+            .map(|message| message.id.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_canvas_that_hides_removed_text_also_leaves_out_the_quoting_notice() {
+        let notice = deletion_notice_id("removed");
+        let source = Arc::new(vec![
+            row("kept", |_| {}),
+            row("removed", |message| message.flags.is_deleted = true),
+            row(&notice, |message| message.flags.is_system = true),
+            // A chatter cannot pick a message id, but only system rows count.
+            row("deletion-notice-user", |_| {}),
+            row("ban", |message| message.flags.is_system = true),
+        ]);
+
+        let mut split = DeletedDisplayState::initial();
+        split.source = Arc::clone(&source);
+        assert_eq!(
+            shown(&mut split, DeletedMessageMode::Hide),
+            ["kept", notice.as_str(), "deletion-notice-user", "ban"]
+        );
+
+        let mut overlay = DeletedDisplayState::initial();
+        overlay.hide_deletion_notices = true;
+        overlay.source = source;
+        assert_eq!(
+            shown(&mut overlay, DeletedMessageMode::Hide),
+            ["kept", "deletion-notice-user", "ban"]
+        );
+    }
+
+    #[test]
+    fn a_notice_is_left_out_before_its_message_is_marked() {
+        let notice = deletion_notice_id("removed");
+        let mut overlay = DeletedDisplayState::initial();
+        overlay.hide_deletion_notices = true;
+        overlay.source = Arc::new(vec![
+            row("removed", |_| {}),
+            row(&notice, |message| message.flags.is_system = true),
+        ]);
+        assert_eq!(shown(&mut overlay, DeletedMessageMode::Hide), ["removed"]);
     }
 
     #[test]
     fn expanded_and_removed_rows_share_one_projection() {
         let mut state = DeletedDisplayState::initial();
-        let source = Arc::new(vec![row("long", false), row("gone", true)]);
+        let source = Arc::new(vec![
+            row("long", |_| {}),
+            row("gone", |message| message.flags.is_deleted = true),
+        ]);
         state.source = Arc::clone(&source);
         assert!(Arc::ptr_eq(
             &state.project(DeletedMessageMode::Dim),
@@ -362,7 +433,7 @@ mod tests {
 
         // A new message leaves the derived rows' identity alone, and a row that
         // left the buffer is forgotten.
-        state.source = Arc::new(vec![Arc::clone(&source[1]), row("new", false)]);
+        state.source = Arc::new(vec![Arc::clone(&source[1]), row("new", |_| {})]);
         let next = state.project(DeletedMessageMode::Strikethrough);
         assert!(Arc::ptr_eq(&next[0], &rows[1]));
         assert_eq!(state.height_expanded.len(), 1);

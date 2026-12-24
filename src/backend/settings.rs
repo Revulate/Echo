@@ -2291,7 +2291,6 @@ pub struct AppSettings {
     pub overlay_window_has_position: bool,
     pub overlay_window_x: i32,
     pub overlay_window_y: i32,
-    pub overlay_max_messages: u32,
     pub overlay_idle_fade_secs: u32,
     pub overlay_min_opacity_percent: u8,
     pub chat_popup_window_width: u32,
@@ -3077,7 +3076,6 @@ impl Default for AppSettings {
             overlay_window_has_position: false,
             overlay_window_x: 0,
             overlay_window_y: 0,
-            overlay_max_messages: 15,
             overlay_idle_fade_secs: 30,
             overlay_min_opacity_percent: 10,
             chat_popup_window_width: default_chat_popup_window_width(),
@@ -7596,20 +7594,6 @@ pub fn clear_overlay_window_position() {
         save_settings();
         broadcast_settings_event(SettingsEvent::OverlaySettingsChanged);
     }
-}
-
-pub fn get_overlay_max_messages() -> usize {
-    SETTINGS
-        .lock_or_recover()
-        .overlay_max_messages
-        .clamp(5, 100) as usize
-}
-
-pub fn set_overlay_max_messages(count: usize) {
-    let count = count.clamp(5, 100) as u32;
-    SETTINGS.lock_or_recover().overlay_max_messages = count;
-    save_settings();
-    broadcast_settings_event(SettingsEvent::OverlaySettingsChanged);
 }
 
 pub fn get_overlay_idle_fade_secs() -> u64 {

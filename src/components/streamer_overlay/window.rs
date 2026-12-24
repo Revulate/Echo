@@ -1,9 +1,14 @@
 //! Transparent Streamer Overlay Window
 //!
 //! A borderless, transparent window for streamers to monitor chat while gaming.
+//! It hosts a read-only [`ChatView`], so emotes, badges, highlights and filters
+//! look as they do in a split. Closing it drops the view and its channel hold,
+//! so a closed overlay has no task, timer or subscription left.
 
-use crate::backend::{self, ChatMessage};
+use crate::backend::settings::{self, SettingsEvent};
+use crate::components::chat::ChatView;
 use crate::components::ui::{Retarget, SingletonWindow};
+use crate::state::{AppState, ChatStateEvent};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use crate::utils::persist_window_bounds;
@@ -11,9 +16,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 #[cfg(target_os = "windows")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
 #[cfg(target_os = "windows")]
@@ -29,16 +33,13 @@ static OVERLAY: SingletonWindow<String> = SingletonWindow::new();
 const IDLE_FADE_DURATION: Duration = Duration::from_secs(5);
 const IDLE_FADE_TICK: Duration = Duration::from_millis(100);
 
-/// Mark overlay as closed
-pub fn mark_overlay_closed() {
-    OVERLAY.mark_closed();
-}
+/// Background opacity, and what ghost mode lowers it to.
+const BACKGROUND_OPACITY: f32 = 0.5;
+const GHOST_BACKGROUND_OPACITY: f32 = 0.18;
+const HEADER_HEIGHT: f32 = 24.0;
 
-pub fn is_overlay_open() -> bool {
-    OVERLAY.is_open()
-}
-
-pub fn toggle_overlay_window(channel: String, cx: &mut App) {
+/// Open the overlay on `channel`, or close it when it already shows it.
+pub fn toggle_overlay_window(channel: String, app_state: Entity<AppState>, cx: &mut App) {
     let channel = channel.trim_start_matches('#').to_lowercase();
     if channel.is_empty() {
         return;
@@ -46,71 +47,60 @@ pub fn toggle_overlay_window(channel: String, cx: &mut App) {
 
     let shows_channel = OVERLAY.with_pending(|current| current == Some(&channel));
 
-    if is_overlay_open() && shows_channel {
-        close_overlay_window(cx);
-    } else {
-        open_overlay_window(channel, cx);
+    if !(OVERLAY.is_open() && shows_channel) {
+        open_overlay_window(channel, app_state, cx);
+    } else if !OVERLAY.close(cx) {
+        release_overlay(&app_state, cx);
     }
 }
 
-pub fn close_overlay_window(cx: &mut App) {
-    OVERLAY.close(cx);
-}
-
-/// Overlay window configuration
-#[derive(Clone, Debug)]
-pub struct OverlayConfig {
-    /// Channel to display
-    pub channel: String,
-    /// Maximum messages to show
-    pub max_messages: usize,
+/// The user's overlay settings, read again when they change.
+#[derive(Clone, Copy, Debug)]
+struct OverlayConfig {
     /// Idle fade timeout (seconds)
-    pub idle_fade_secs: u64,
+    idle_fade_secs: u64,
     /// Minimum opacity when faded
-    pub min_opacity: f32,
+    min_opacity: f32,
     /// Whether the overlay should ignore mouse input
-    pub click_through: bool,
+    click_through: bool,
     /// Whether to render a reduced "ghost" presentation
-    pub ghost_mode: bool,
+    ghost_mode: bool,
 }
 
-impl Default for OverlayConfig {
-    fn default() -> Self {
+impl OverlayConfig {
+    fn from_settings() -> Self {
         Self {
-            channel: String::new(),
-            max_messages: 15,
-            idle_fade_secs: 30,
-            min_opacity: 0.1,
-            click_through: false,
-            ghost_mode: false,
+            idle_fade_secs: settings::get_overlay_idle_fade_secs(),
+            min_opacity: settings::get_overlay_min_opacity(),
+            click_through: settings::get_overlay_click_through(),
+            ghost_mode: settings::get_overlay_ghost_mode(),
         }
     }
 }
 
-/// Open the streamer overlay window
-pub fn open_overlay_window(channel: String, cx: &mut App) {
-    let channel = channel.trim_start_matches('#').to_lowercase();
-    if channel.is_empty() {
-        return;
-    }
+fn open_overlay_window(channel: String, app_state: Entity<AppState>, cx: &mut App) {
+    app_state.update(cx, |state, cx| {
+        state.set_overlay_channel(Some(channel.clone()), cx);
+    });
 
     let channel = match OVERLAY.retarget(channel, cx) {
         Retarget::Retargeted => return,
         Retarget::NotOpen(channel) => channel,
         Retarget::Stale(channel) => {
-            mark_overlay_closed();
+            OVERLAY.mark_closed();
             channel
         }
     };
 
-    let (width, height) = crate::backend::settings::get_overlay_window_size();
+    let (width, height) = settings::get_overlay_window_size();
     let (bounds, display_id) = crate::utils::popup_window_placement(
-        crate::backend::settings::get_overlay_window_position(),
+        settings::get_overlay_window_position(),
         size(px(width), px(height)),
         cx,
     );
 
-    crate::components::ui::open_native_window(
+    let view_app_state = app_state.clone();
+    let opened = crate::components::ui::open_native_window(
         cx,
         WindowOptions {
             titlebar: Some(TitlebarOptions {
@@ -130,62 +120,49 @@ pub fn open_overlay_window(channel: String, cx: &mut App) {
             ..Default::default()
         },
         move |window, cx| {
-            OVERLAY.set_handle(gpui::Window::window_handle(window));
+            crate::components::chat::canvas_renderer::initialize_font_metrics(window, cx);
+            let handle = gpui::Window::window_handle(window);
+            let close_app_state = view_app_state.clone();
+            let closed = cx.on_window_closed(move |cx, window_id| {
+                // A newer overlay may already have taken this one's place.
+                if window_id == handle.window_id() && OVERLAY.handle() == Some(handle) {
+                    release_overlay(&close_app_state, cx);
+                }
+            });
+            OVERLAY.set_handle(handle);
             OVERLAY.set_pending(channel.clone());
             OVERLAY.mark_open();
-            cx.new(|cx| StreamerOverlay::new(channel.clone(), cx))
+            cx.new(|cx| StreamerOverlay::new(channel, view_app_state, closed, cx))
         },
-    )
-    .ok();
-}
-
-/// Display-ready copy of a message.
-///
-/// The source `Arc<str>` fields are retained so an unchanged tail can be
-/// detected by pointer identity: deletions and late text resolution replace the
-/// content `Arc` in place rather than the message id.
-struct OverlayRow {
-    id: Arc<str>,
-    display_name: Arc<str>,
-    content: Arc<str>,
-    color: Option<Arc<str>>,
-    name_label: SharedString,
-    content_label: SharedString,
-}
-
-impl OverlayRow {
-    fn from_message(msg: &ChatMessage) -> Self {
-        Self {
-            id: msg.id.clone(),
-            display_name: msg.display_name.clone(),
-            content: msg.content.clone(),
-            color: msg.color.clone(),
-            name_label: SharedString::from(format!("{}:", msg.display_name)),
-            content_label: SharedString::from(msg.content.to_string()),
-        }
+    );
+    if let Err(error) = opened {
+        crate::log_ui!(warn, "Failed to open the stream overlay: {error}");
+        release_overlay(&app_state, cx);
     }
+}
 
-    fn matches(&self, msg: &ChatMessage) -> bool {
-        Arc::ptr_eq(&self.id, &msg.id)
-            && Arc::ptr_eq(&self.content, &msg.content)
-            && Arc::ptr_eq(&self.display_name, &msg.display_name)
+/// Forget the closed overlay and let its channel go.
+fn release_overlay(app_state: &Entity<AppState>, cx: &mut App) {
+    OVERLAY.mark_closed();
+    if !crate::backend::is_shutdown_started() {
+        app_state.update(cx, |state, cx| state.set_overlay_channel(None, cx));
     }
 }
 
 /// Streamer overlay window component
 pub struct StreamerOverlay {
+    app_state: Entity<AppState>,
+    /// The channel's chat, drawn by the same renderer as a split.
+    chat_view: Entity<ChatView>,
+    /// Restarts the idle fade when the channel gets a message.
+    _chat_activity: Subscription,
+    channel: SharedString,
     config: OverlayConfig,
-    /// Cached display-ready messages
-    rows: Vec<OverlayRow>,
-    /// Header label for the active channel
-    channel_label: SharedString,
     /// Whether the native window title still lags the active channel
     title_dirty: bool,
-    /// Settings broadcast receiver, drained to detect config edits.
-    /// `None` means the channel was unavailable, so settings are re-read every render.
-    settings_events: Option<broadcast::Receiver<crate::backend::settings::SettingsEvent>>,
-    /// Keeps the selected-channel publication listener alive for this window.
-    _message_update_task: Option<Task<()>>,
+    /// Applies settings edits as they happen.
+    _settings_task: Option<Task<()>>,
+    _window_closed: Subscription,
     /// Last activity time (for idle fade)
     last_activity: Instant,
     /// Current opacity
@@ -206,109 +183,104 @@ pub struct StreamerOverlay {
     idle_fade_task: Option<Task<()>>,
 }
 
-impl Drop for StreamerOverlay {
-    fn drop(&mut self) {
-        mark_overlay_closed();
-    }
-}
-
 impl StreamerOverlay {
-    pub fn new(channel: String, cx: &mut Context<Self>) -> Self {
-        let settings_events = crate::backend::settings::subscribe_settings();
-        let mut config = OverlayConfig {
-            channel,
-            ..Default::default()
-        };
-        refresh_config_from_settings(&mut config);
-        let last_persisted_size = crate::backend::settings::get_overlay_window_size();
-        let last_persisted_position = crate::backend::settings::get_overlay_window_position();
-        let channel_label = SharedString::from(config.channel.to_string());
+    fn new(
+        channel: String,
+        app_state: Entity<AppState>,
+        window_closed: Subscription,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let last_persisted_size = settings::get_overlay_window_size();
+        let (chat_view, chat_activity) =
+            Self::open_chat(&channel, &app_state, last_persisted_size.0, cx);
         let mut overlay = Self {
-            config,
-            rows: Vec::new(),
-            channel_label,
+            app_state,
+            chat_view,
+            _chat_activity: chat_activity,
+            channel: channel.into(),
+            config: OverlayConfig::from_settings(),
             title_dirty: true,
-            settings_events,
-            _message_update_task: None,
+            _settings_task: Self::listen_for_settings(cx),
+            _window_closed: window_closed,
             last_activity: Instant::now(),
             opacity: 1.0,
             reduced_motion: Self::reduced_motion_policy(cx),
-            last_persisted_position,
+            last_persisted_position: settings::get_overlay_window_position(),
             last_persisted_size,
             last_click_through: None,
             idle_fade_generation: 0,
             idle_fade_task: None,
         };
-        overlay.listen_for_selected_channel_messages(cx);
         overlay.schedule_idle_fade_waker(cx);
         overlay
     }
 
-    /// Whether overlay settings were edited since the last check.
-    ///
-    /// Overlay config only moves on explicit user edits, which always broadcast
-    /// a settings event, so the global settings object is read on demand rather
-    /// than once per render.
-    fn take_settings_changed(&mut self) -> bool {
-        let Some(events) = self.settings_events.as_mut() else {
-            return true;
-        };
-
-        let mut changed = false;
-        loop {
-            match events.try_recv() {
-                Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => changed = true,
-                Err(broadcast::error::TryRecvError::Empty) => break,
-                Err(broadcast::error::TryRecvError::Closed) => {
-                    self.settings_events = None;
-                    return true;
-                }
+    fn open_chat(
+        channel: &str,
+        app_state: &Entity<AppState>,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> (Entity<ChatView>, Subscription) {
+        let chat_backend = app_state.read(cx).chat_backend.clone();
+        let chat_state =
+            chat_backend.update(cx, |backend, cx| backend.get_or_create_channel(channel, cx));
+        let activity = cx.subscribe(&chat_state, |this, _, event: &ChatStateEvent, cx| {
+            if matches!(event, ChatStateEvent::Added) {
+                this.note_activity(cx);
+                cx.notify();
             }
-        }
-        changed
+        });
+        let chat_view = cx.new(|cx| {
+            ChatView::new_overlay(
+                channel.to_string(),
+                app_state.clone(),
+                chat_state,
+                width,
+                cx,
+            )
+        });
+        (chat_view, activity)
     }
 
-    /// Update messages from backend
-    fn update_messages(&mut self) -> bool {
-        let mut new_messages =
-            backend::get_messages(&self.config.channel, self.config.max_messages as u32);
-        new_messages.reverse();
-        new_messages.truncate(self.config.max_messages);
-
-        if self.rows.len() == new_messages.len()
-            && self
-                .rows
-                .iter()
-                .zip(new_messages.iter())
-                .all(|(row, msg)| row.matches(msg))
-        {
-            return false;
-        }
-
-        self.rows = new_messages.iter().map(OverlayRow::from_message).collect();
-        true
-    }
-
-    /// Receive coalesced backend message publications and explicitly invalidate
-    /// this secondary window only when its selected channel's bounded tail changed.
-    fn listen_for_selected_channel_messages(&mut self, cx: &mut Context<Self>) {
-        let mut updates = crate::backend::observers::subscribe_channel_message_updates();
-        self._message_update_task = Some(cx.spawn(async move |this, cx| {
-            while updates.changed().await.is_ok() {
-                let _epoch = updates.borrow_and_update().epoch;
+    /// A settings edit reaches this window at once: nothing else redraws it
+    /// while the channel is quiet.
+    fn listen_for_settings(cx: &mut Context<Self>) -> Option<Task<()>> {
+        let mut events = settings::subscribe_settings()?;
+        Some(cx.spawn(async move |this, cx| {
+            loop {
+                let overlay_changed = match events.recv().await {
+                    Ok(event) => matches!(
+                        event,
+                        SettingsEvent::OverlaySettingsChanged
+                            | SettingsEvent::AnimationPerformanceChanged
+                    ),
+                    Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Closed) => break,
+                };
                 if this
                     .update(cx, |overlay, cx| {
-                        if overlay.update_messages() {
-                            overlay.note_activity(cx);
-                            cx.notify();
-                        }
+                        overlay.apply_settings(overlay_changed, cx)
                     })
                     .is_err()
                 {
                     break;
                 }
             }
-        }));
+        }))
+    }
+
+    fn apply_settings(&mut self, overlay_changed: bool, cx: &mut Context<Self>) {
+        if overlay_changed {
+            self.config = OverlayConfig::from_settings();
+            self.sync_reduced_motion(cx);
+            self.schedule_idle_fade_waker(cx);
+        }
+        // The message canvas is a cached view, so it needs its own notify to
+        // pick up a new theme, font size or timestamp setting.
+        crate::components::chat::canvas_renderer::global_layout_cache::maybe_invalidate_for_settings_change();
+        let canvas = self.chat_view.read(cx).canvas_list.clone();
+        canvas.update(cx, |_, cx| cx.notify());
+        cx.notify();
     }
 
     fn sync_window_title(&mut self, window: &mut Window) {
@@ -316,12 +288,12 @@ impl StreamerOverlay {
             return;
         }
 
-        window.set_window_title(&format!("Chat - {}", self.config.channel));
+        window.set_window_title(&format!("Chat - {}", self.channel));
         self.title_dirty = false;
     }
 
     fn reduced_motion_policy(cx: &App) -> bool {
-        cx.reduce_motion() || crate::backend::settings::get_reduce_decorative_motion()
+        cx.reduce_motion() || settings::get_reduce_decorative_motion()
     }
 
     /// Synchronize the explicit Echo setting with GPUI's app-wide motion policy.
@@ -426,8 +398,8 @@ impl StreamerOverlay {
             window,
             &mut self.last_persisted_position,
             &mut self.last_persisted_size,
-            crate::backend::settings::set_overlay_window_position,
-            crate::backend::settings::set_overlay_window_size,
+            settings::set_overlay_window_position,
+            settings::set_overlay_window_size,
         );
     }
 
@@ -440,145 +412,87 @@ impl StreamerOverlay {
         self.last_click_through = Some(self.config.click_through);
     }
 
-    fn apply_pending_channel_switch(&mut self) -> bool {
-        let next_channel = OVERLAY.take_pending();
-
-        let Some(channel) = next_channel else {
-            return false;
+    fn apply_pending_channel_switch(&mut self, cx: &mut Context<Self>) {
+        let Some(channel) = OVERLAY.take_pending() else {
+            return;
         };
-
-        if channel == self.config.channel {
-            OVERLAY.set_pending(channel);
-            return false;
+        if channel != self.channel.as_ref() {
+            (self.chat_view, self._chat_activity) =
+                Self::open_chat(&channel, &self.app_state, self.last_persisted_size.0, cx);
+            self.channel = channel.clone().into();
+            self.title_dirty = true;
+            self.note_activity(cx);
         }
-
-        self.config.channel = channel.clone();
-        self.channel_label = SharedString::from(channel.to_string());
-        self.title_dirty = true;
-        self.rows.clear();
         OVERLAY.set_pending(channel);
-        true
     }
 }
 
 impl Render for StreamerOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.apply_pending_channel_switch() {
-            self.note_activity(cx);
-        }
-        let settings_changed = self.take_settings_changed();
-        if settings_changed {
-            refresh_config_from_settings(&mut self.config);
-        }
-        let reduced_motion_changed = self.sync_reduced_motion(cx);
-        if settings_changed || reduced_motion_changed {
+        self.apply_pending_channel_switch(cx);
+        if self.sync_reduced_motion(cx) {
             self.schedule_idle_fade_waker(cx);
         }
         self.sync_window_title(window);
-        if self.update_messages() {
-            self.note_activity(cx);
-        }
         self.update_opacity();
         self.persist_window_bounds(window);
         self.sync_click_through(window);
 
-        let background_alpha = if self.config.ghost_mode { 0.18 } else { 0.5 };
-        let panel_padding = if self.config.ghost_mode {
-            px(Spacing::XS_PLUS)
+        let (background_opacity, padding, header_height) = if self.config.ghost_mode {
+            (GHOST_BACKGROUND_OPACITY, Spacing::XS_PLUS, 0.0)
         } else {
-            px(Spacing::SM)
+            (BACKGROUND_OPACITY, Spacing::SM, HEADER_HEIGHT)
         };
-        let message_gap = if self.config.ghost_mode {
-            px(0.0)
-        } else {
-            px(Spacing::XXS)
-        };
+        let viewport = window.viewport_size();
+        let inset = 2.0 * (padding + Spacing::HAIRLINE);
+        let chat_width = (f32::from(viewport.width) - inset).max(1.0);
+        let chat_height = (f32::from(viewport.height) - inset - header_height).max(1.0);
+        let is_live = self
+            .app_state
+            .read(cx)
+            .stream_info
+            .get(self.channel.as_ref())
+            .and_then(Option::as_ref)
+            .is_some_and(|info| info.is_live);
+        self.chat_view.update(cx, |view, cx| {
+            view.update_render_params(
+                chat_width,
+                chat_height,
+                true,
+                settings::should_show_message_timestamps(is_live),
+                true,
+                cx,
+            );
+        });
 
+        // The opacity applies to everything inside, emote images included.
         div()
             .id("streamer-overlay")
             .size_full()
-            .bg(hsla(0.0, 0.0, 0.0, background_alpha * self.opacity))
+            .opacity(self.opacity)
+            .bg(colors::bg_void().opacity(background_opacity))
             .rounded(Radii::lg())
             .border_1()
-            .border_color(colors::text_primary().opacity(0.12 * self.opacity))
-            .p(panel_padding)
+            .border_color(colors::text_primary().opacity(0.12))
+            .p(px(padding))
             .flex()
             .flex_col()
-            .gap(message_gap)
             .overflow_hidden()
             .when(!self.config.ghost_mode, |panel| {
                 panel.child(
                     div()
-                        .h(px(24.0))
+                        .h(px(header_height))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .opacity(self.opacity)
-                        .child(
-                            div()
-                                .text_size(px(FontSize::SM))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors::text_primary())
-                                .child(self.channel_label.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FontSize::SM))
-                                .text_color(colors::text_muted())
-                                .child(format!("{} msgs", self.rows.len())),
-                        ),
+                        .text_size(px(FontSize::SM))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors::text_primary())
+                        .child(self.channel.clone()),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(message_gap)
-                    .overflow_hidden()
-                    .opacity(self.opacity)
-                    .children(self.rows.iter().map(render_overlay_row)),
-            )
+            .child(self.chat_view.clone())
     }
-}
-
-/// Render a single message in overlay style
-fn render_overlay_row(row: &OverlayRow) -> impl IntoElement + use<> {
-    let user_color = row
-        .color
-        .as_deref()
-        .and_then(crate::utils::parse_user_color_opt)
-        .unwrap_or(colors::accent());
-
-    div()
-        .w_full()
-        .flex()
-        .items_start()
-        .gap_1()
-        .child(
-            div()
-                .text_size(px(FontSize::SM))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(user_color)
-                .flex_shrink_0()
-                .child(row.name_label.clone()),
-        )
-        .child(
-            div()
-                .text_size(px(FontSize::SM))
-                .text_color(colors::text_primary())
-                .flex_1()
-                .overflow_hidden()
-                .child(row.content_label.clone()),
-        )
-}
-
-fn refresh_config_from_settings(config: &mut OverlayConfig) {
-    config.max_messages = crate::backend::settings::get_overlay_max_messages();
-    config.idle_fade_secs = crate::backend::settings::get_overlay_idle_fade_secs();
-    config.min_opacity = crate::backend::settings::get_overlay_min_opacity();
-    config.click_through = crate::backend::settings::get_overlay_click_through();
-    config.ghost_mode = crate::backend::settings::get_overlay_ghost_mode();
 }
 
 #[cfg(target_os = "windows")]

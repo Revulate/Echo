@@ -99,6 +99,15 @@ pub fn day_divider_id(channel: &str, date_iso: &str, next_message_id: &str) -> S
     format!("{DAY_DIVIDER_ID_PREFIX}:{channel}:{date_iso}:{next_message_id}")
 }
 
+/// Prefix of the id of the notice added when a moderator deletes one message.
+const DELETION_NOTICE_ID_PREFIX: &str = "deletion-notice-";
+
+/// Id of the notice for the deleted message `message_id`. The notice quotes
+/// the removed text, so a view that hides removed text finds it by this id.
+pub fn deletion_notice_id(message_id: &str) -> String {
+    format!("{DELETION_NOTICE_ID_PREFIX}{message_id}")
+}
+
 /// Type of system message
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -455,6 +464,12 @@ impl ChatMessage {
         let _channel = parts.next()?;
         let date_iso = parts.next()?;
         (!date_iso.is_empty()).then_some(date_iso)
+    }
+
+    /// Whether this row reports a single deleted message (see
+    /// [`deletion_notice_id`]).
+    pub fn is_deletion_notice(&self) -> bool {
+        self.flags.is_system && self.id.starts_with(DELETION_NOTICE_ID_PREFIX)
     }
 }
 

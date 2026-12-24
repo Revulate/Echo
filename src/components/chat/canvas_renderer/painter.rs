@@ -168,6 +168,9 @@ pub struct CanvasMessageList {
     /// Moderation mode while the viewer can moderate this channel, so rows
     /// carry inline moderation buttons.
     mod_buttons_active: bool,
+    /// Whether this canvas draws a read-only overlay: no fill of its own and
+    /// no pointer or keyboard input.
+    overlay_surface: bool,
     /// Whether this split belongs to the tab currently mounted in the main window.
     ///
     /// Retained inactive-tab entities keep their layout/message caches, but must not
@@ -238,6 +241,7 @@ impl CanvasMessageList {
             layout_scale_factor,
             mod_mode: false,
             mod_buttons_active: false,
+            overlay_surface: false,
             is_tab_visible: true,
             focus_handle: cx.focus_handle(),
             message_state: MessageLifecycleState::initial(),
@@ -254,6 +258,13 @@ impl CanvasMessageList {
                 .checked_sub(std::time::Duration::from_secs(10))
                 .unwrap_or_else(std::time::Instant::now),
         }
+    }
+
+    /// Draw as a see-through, read-only overlay that never shows removed text.
+    /// Call it before the canvas receives messages.
+    pub fn set_overlay_surface(&mut self) {
+        self.overlay_surface = true;
+        self.hide_removed_text();
     }
 
     #[inline]
