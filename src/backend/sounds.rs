@@ -444,7 +444,71 @@ pub struct SoundSettings {
     pub muted_channels: Vec<String>,
     #[serde(default)]
     pub desktop_muted_channels: Vec<String>,
+    #[serde(flatten, with = "saved_events")]
     pub events: HashMap<SoundEventType, SoundEventSettings>,
+}
+
+/// How `sounds.json` keeps the per-event settings.
+///
+/// Echo up to 1.2.1 refuses the whole file when `events` names an event it does
+/// not know, which loses every sound setting on a downgrade. Events added since
+/// then are therefore saved under `added_events`, a field those builds ignore.
+/// Loading skips events this build does not know in either place.
+mod saved_events {
+    use super::{SoundEventSettings, SoundEventType};
+    use serde::de::{Error as _, IntoDeserializer, value};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::HashMap;
+
+    #[derive(Serialize)]
+    struct Saved<'a> {
+        events: HashMap<SoundEventType, &'a SoundEventSettings>,
+        added_events: HashMap<SoundEventType, &'a SoundEventSettings>,
+    }
+
+    #[derive(Deserialize)]
+    struct Loaded {
+        events: HashMap<String, serde_json::Value>,
+        #[serde(default)]
+        added_events: HashMap<String, serde_json::Value>,
+    }
+
+    /// Whether 1.2.1 does not know the event. Every event added from now on
+    /// belongs here.
+    fn is_added(event_type: SoundEventType) -> bool {
+        matches!(event_type, SoundEventType::AutoMod)
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        events: &HashMap<SoundEventType, SoundEventSettings>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let (added_events, events) = events
+            .iter()
+            .map(|(event_type, settings)| (*event_type, settings))
+            .partition(|(event_type, _)| is_added(*event_type));
+        Saved {
+            events,
+            added_events,
+        }
+        .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<SoundEventType, SoundEventSettings>, D::Error> {
+        let loaded = Loaded::deserialize(deserializer)?;
+        let mut events = HashMap::new();
+        for (name, settings) in loaded.events.into_iter().chain(loaded.added_events) {
+            let name: value::StrDeserializer<'_, value::Error> = name.as_str().into_deserializer();
+            let Ok(event_type) = SoundEventType::deserialize(name) else {
+                continue;
+            };
+            let settings = serde_json::from_value(settings).map_err(D::Error::custom)?;
+            events.insert(event_type, settings);
+        }
+        Ok(events)
+    }
 }
 
 impl Default for SoundSettings {
@@ -1232,11 +1296,53 @@ mod tests {
     #[test]
     fn a_saved_file_from_before_the_automod_sound_gains_it_turned_off() {
         let mut saved = serde_json::to_value(SoundSettings::default()).unwrap();
-        saved["events"].as_object_mut().unwrap().remove("auto_mod");
+        saved.as_object_mut().unwrap().remove("added_events");
         let settings = normalize_sound_settings(serde_json::from_value(saved).unwrap());
         let event = &settings.events[&SoundEventType::AutoMod];
         assert!(!event.enabled);
         assert_eq!(event.volume, 1.0);
+    }
+
+    #[test]
+    fn events_older_builds_do_not_know_are_saved_where_they_ignore_them() {
+        let mut settings = SoundSettings::default();
+        let auto_mod = settings.events.get_mut(&SoundEventType::AutoMod).unwrap();
+        auto_mod.enabled = true;
+        auto_mod.volume = 0.3;
+
+        let mut saved = serde_json::to_value(&settings).unwrap();
+        // The events of 1.2.1, which fails on any other name.
+        let known = [
+            "announcement",
+            "bits_badge",
+            "channel_point_redeem",
+            "first_message",
+            "highlighted_message",
+            "mention",
+            "phrase",
+            "raid",
+            "returning_chatter",
+            "stream_offline",
+            "stream_online",
+            "subscription",
+            "whisper",
+        ];
+        let mut names: Vec<_> = saved["events"].as_object().unwrap().keys().collect();
+        names.sort_unstable();
+        assert_eq!(names, known);
+        assert_eq!(
+            serde_json::from_value::<SoundSettings>(saved.clone()).unwrap(),
+            settings
+        );
+
+        // A newer build's events, in either place, do not cost the rest.
+        saved["events"]["from_the_future"] = serde_json::json!({"enabled": true});
+        saved["added_events"]["also_new"] = serde_json::json!("loud");
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SoundSettings>(&text).unwrap(),
+            settings
+        );
     }
 
     #[test]

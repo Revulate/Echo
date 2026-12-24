@@ -57,6 +57,9 @@ flowchart TD
     and icon for them with the first toast, under
     `HKCU\Software\Classes\AppUserModelId\com.echo.chat`; turning Desktop
     notifications off removes the key and the icon file again.
+    `sounds.rs` saves events added after 1.2.1 under `added_events` in
+    `sounds.json`, because older builds refuse a file whose `events` names one
+    they do not know.
   - `emotes/`: the providers (`twitch.rs`, `bttv.rs`, `ffz.rs`, and 7TV REST
     in `seventv.rs`), the 7TV EventAPI (`seventv_eventapi.rs`), personal
     emotes (`personal.rs`), refresh scheduling (`refresh.rs`), the disk
