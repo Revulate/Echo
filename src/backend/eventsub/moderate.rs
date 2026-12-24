@@ -96,6 +96,7 @@ struct ActionDetail {
     viewer_count: u64,
     list: String,
     terms: Vec<String>,
+    from_automod: bool,
     is_approved: bool,
     moderator_message: Option<String>,
 }
@@ -130,6 +131,12 @@ pub(super) fn parse(
         ),
         None => (header.action.as_str(), None),
     };
+
+    // A decision about a held message, with that message as the term. The hold
+    // row already reports it through `automod.message.update`.
+    if detail.from_automod && matches!(action, "add_blocked_term" | "add_permitted_term") {
+        return Ok(None);
+    }
 
     let kind = match action {
         "ban" => ModerationKind::Ban,
@@ -529,6 +536,20 @@ mod tests {
             assert_eq!(report.deed, deed, "{action}");
             assert_eq!(report.reason, reason, "{action}");
         }
+    }
+
+    #[test]
+    fn decisions_about_held_messages_are_not_term_edits() {
+        let parsed = |action: &str, change: &str| {
+            let detail = serde_json::json!({
+                "action": change, "list": "permitted", "terms": ["held text"], "from_automod": true,
+            });
+            parse(&payload(action, "automod_terms", detail), SENT_AT).unwrap()
+        };
+        assert!(parsed("add_permitted_term", "add").is_none());
+        assert!(parsed("add_blocked_term", "add").is_none());
+        // Taking such a term off the list again is an edit.
+        assert!(parsed("remove_permitted_term", "remove").is_some());
     }
 
     #[test]
