@@ -22,6 +22,7 @@ pub use super::embed_thumbnails::EmbedThumbnailMode;
 pub use super::emote_quality::EmoteImageScale;
 use super::hotkeys::HotkeyBinding;
 use super::lock_utils::MutexExt;
+use echo_core::chatterino_import::ImportedDisplayOption;
 pub use echo_text_core::EmojiStyle;
 
 pub use echo_core::emote_display_rules::{
@@ -6378,7 +6379,8 @@ pub fn import_custom_commands_from_json(json: &str) -> Result<usize, String> {
     Ok(count)
 }
 
-/// The settings collections an importer appends to.
+/// What an importer adds to the settings: entries appended to collections,
+/// and display options that are switched over.
 #[derive(Clone, Debug, Default)]
 pub struct ImportedCollections {
     pub highlight_rules: Vec<HighlightRule>,
@@ -6387,6 +6389,7 @@ pub struct ImportedCollections {
     pub nicknames: Vec<NicknameRule>,
     pub custom_commands: Vec<CustomCommand>,
     pub mod_buttons: Vec<crate::backend::mod_buttons::ModButtonConfig>,
+    pub display_options: Vec<ImportedDisplayOption>,
 }
 
 impl ImportedCollections {
@@ -6397,6 +6400,35 @@ impl ImportedCollections {
             && self.nicknames.is_empty()
             && self.custom_commands.is_empty()
             && self.mod_buttons.is_empty()
+            && self.display_options.is_empty()
+    }
+}
+
+/// Switch `settings` to an imported display option. Returns whether that
+/// changed anything.
+pub fn apply_display_option(settings: &mut AppSettings, option: &ImportedDisplayOption) -> bool {
+    fn set<T: PartialEq>(current: &mut T, value: T) -> bool {
+        let changed = *current != value;
+        *current = value;
+        changed
+    }
+    match option {
+        ImportedDisplayOption::HideTwitchBadges(group) => {
+            set(settings.twitch_badge_group_mut(*group), false)
+        }
+        ImportedDisplayOption::HideReplyContext => set(&mut settings.show_reply_context, false),
+        ImportedDisplayOption::MessageLineLimit(lines) => set(
+            &mut settings.message_line_limit,
+            clamp_message_line_limit(*lines),
+        ),
+        ImportedDisplayOption::SeparateMessages => set(&mut settings.separate_messages, true),
+        ImportedDisplayOption::FadeMessageHistory => set(&mut settings.fade_message_history, true),
+        ImportedDisplayOption::AnimateOnlyWhenFocused => {
+            set(&mut settings.animate_only_when_focused, true)
+        }
+        ImportedDisplayOption::ChatFont(family) => {
+            set(&mut settings.chat_font_family, Some(family.clone()))
+        }
     }
 }
 
@@ -6409,6 +6441,9 @@ fn extend_collections(settings: &mut AppSettings, additions: ImportedCollections
     settings.nicknames.extend(additions.nicknames);
     settings.custom_commands.extend(additions.custom_commands);
     settings.mod_buttons.extend(additions.mod_buttons);
+    for option in &additions.display_options {
+        apply_display_option(settings, option);
+    }
 }
 
 /// The live settings with `additions` appended, for writing to disk before
@@ -6419,21 +6454,24 @@ pub fn settings_with_collections(additions: &ImportedCollections) -> AppSettings
     snapshot
 }
 
-/// Append imported entries to the live settings in one step, publish their
+/// Add an import to the live settings in one step, publish the mirrors and
 /// compiled matchers the way the individual setters do, and queue a save.
 /// Importers call this only after their staged settings reached the disk.
 pub fn append_collections(additions: ImportedCollections) {
+    let changes_display = !additions.display_options.is_empty();
     {
         let mut settings = SETTINGS.lock_or_recover();
         extend_collections(&mut settings, additions);
-        highlight_matcher::publish(&settings.highlight_rules);
-        highlight_matcher::publish_excluded_users(&settings.highlight_blacklist_users);
-        publish_compiled_nickname_rules(&settings.nicknames);
+        publish_cached_settings_snapshot(&settings);
     }
     bump_filters_version();
     bump_layout_settings_version();
     broadcast_settings_event(SettingsEvent::NicknamesChanged);
     broadcast_settings_event(SettingsEvent::FiltersChanged);
+    if changes_display {
+        broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
+        broadcast_settings_event(SettingsEvent::AnimationPerformanceChanged);
+    }
     save_settings();
 }
 
@@ -6683,6 +6721,16 @@ pub fn should_render_badge_key(badge_key: &str) -> bool {
 }
 
 impl AppSettings {
+    fn twitch_badge_group_mut(&mut self, group: TwitchBadgeGroup) -> &mut bool {
+        match group {
+            TwitchBadgeGroup::Authority => &mut self.show_twitch_authority_badges,
+            TwitchBadgeGroup::Predictions => &mut self.show_twitch_prediction_badges,
+            TwitchBadgeGroup::Channel => &mut self.show_twitch_channel_badges,
+            TwitchBadgeGroup::Subscriber => &mut self.show_twitch_subscriber_badges,
+            TwitchBadgeGroup::Vanity => &mut self.show_twitch_vanity_badges,
+        }
+    }
+
     pub fn shows_twitch_badge_group(&self, group: TwitchBadgeGroup) -> bool {
         match group {
             TwitchBadgeGroup::Authority => self.show_twitch_authority_badges,
@@ -6725,13 +6773,7 @@ pub fn get_show_twitch_badge_group(group: TwitchBadgeGroup) -> bool {
 pub fn set_show_twitch_badge_group(group: TwitchBadgeGroup, show: bool) {
     {
         let mut settings = SETTINGS.lock_or_recover();
-        let current = match group {
-            TwitchBadgeGroup::Authority => &mut settings.show_twitch_authority_badges,
-            TwitchBadgeGroup::Predictions => &mut settings.show_twitch_prediction_badges,
-            TwitchBadgeGroup::Channel => &mut settings.show_twitch_channel_badges,
-            TwitchBadgeGroup::Subscriber => &mut settings.show_twitch_subscriber_badges,
-            TwitchBadgeGroup::Vanity => &mut settings.show_twitch_vanity_badges,
-        };
+        let current = settings.twitch_badge_group_mut(group);
         if *current == show {
             return;
         }
@@ -9678,5 +9720,28 @@ mod security_tests {
             defaults.emote_picker_animation_policy_revision;
         parsed.message_timestamp_pattern = defaults.message_timestamp_pattern.clone();
         assert!(parsed == defaults);
+    }
+
+    #[test]
+    fn imported_display_options_change_the_defaults_once() {
+        let mut settings = AppSettings::default();
+        for option in [
+            ImportedDisplayOption::HideTwitchBadges(TwitchBadgeGroup::Vanity),
+            ImportedDisplayOption::HideReplyContext,
+            ImportedDisplayOption::MessageLineLimit(3),
+            ImportedDisplayOption::SeparateMessages,
+            ImportedDisplayOption::FadeMessageHistory,
+            ImportedDisplayOption::AnimateOnlyWhenFocused,
+            ImportedDisplayOption::ChatFont("Georgia".to_string()),
+        ] {
+            assert!(apply_display_option(&mut settings, &option), "{option:?}");
+            assert!(!apply_display_option(&mut settings, &option), "{option:?}");
+        }
+        assert_eq!(
+            hidden_twitch_badge_groups(&settings),
+            TwitchBadgeGroup::Vanity.bit()
+        );
+        assert_eq!(settings.message_line_limit, 3);
+        assert_eq!(settings.chat_font_family.as_deref(), Some("Georgia"));
     }
 }

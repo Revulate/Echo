@@ -643,6 +643,17 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
         }
     }
 
+    if selection.includes(ImportGroup::DisplayOptions) {
+        let mut current = settings::settings_with_collections(&ImportedCollections::default());
+        for option in &plan.display_options {
+            if settings::apply_display_option(&mut current, option) {
+                collections.display_options.push(option.clone());
+            } else {
+                outcome.already_present[ImportGroup::DisplayOptions.index()] += 1;
+            }
+        }
+    }
+
     for (group, count) in [
         (ImportGroup::Tabs, tabs.len()),
         (ImportGroup::Highlights, collections.highlight_rules.len()),
@@ -653,6 +664,10 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
         (ImportGroup::Nicknames, collections.nicknames.len()),
         (ImportGroup::Commands, collections.custom_commands.len()),
         (ImportGroup::ModButtons, collections.mod_buttons.len()),
+        (
+            ImportGroup::DisplayOptions,
+            collections.display_options.len(),
+        ),
     ] {
         outcome.imported[group.index()] = count;
     }

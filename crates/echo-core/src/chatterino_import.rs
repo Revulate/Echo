@@ -13,6 +13,7 @@
 //! redacted, and only the keys named here are deserialized, so `accounts` never
 //! reaches a plan. Nothing in this module writes to the Chatterino folder.
 
+use crate::badge_key::TwitchBadgeGroup;
 use crate::channel_identity::{WATCHING_CHANNEL, WHISPERS_CHANNEL};
 use crate::filter_expression::FilterExpression;
 use crate::workspace::{SplitNode, SplitOrientation};
@@ -49,10 +50,11 @@ pub enum ImportGroup {
     Filters,
     Commands,
     ModButtons,
+    DisplayOptions,
 }
 
 impl ImportGroup {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
 
     pub const ALL: [ImportGroup; Self::COUNT] = [
         ImportGroup::Tabs,
@@ -63,6 +65,7 @@ impl ImportGroup {
         ImportGroup::Filters,
         ImportGroup::Commands,
         ImportGroup::ModButtons,
+        ImportGroup::DisplayOptions,
     ];
 
     pub const fn index(self) -> usize {
@@ -79,6 +82,7 @@ impl ImportGroup {
             ImportGroup::Filters => "Filters",
             ImportGroup::Commands => "Custom commands",
             ImportGroup::ModButtons => "Moderation buttons",
+            ImportGroup::DisplayOptions => "Chat display options",
         }
     }
 
@@ -93,6 +97,7 @@ impl ImportGroup {
             ImportGroup::Filters => "filters",
             ImportGroup::Commands => "commands",
             ImportGroup::ModButtons => "mod-buttons",
+            ImportGroup::DisplayOptions => "display-options",
         }
     }
 
@@ -116,6 +121,7 @@ impl ImportGroup {
             ImportGroup::Filters => ("filter", "filters"),
             ImportGroup::Commands => ("command", "commands"),
             ImportGroup::ModButtons => ("moderation button", "moderation buttons"),
+            ImportGroup::DisplayOptions => ("display option", "display options"),
         };
         format!("{count} {}", if count == 1 { one } else { many })
     }
@@ -295,6 +301,44 @@ pub struct ImportedModButton {
     pub destructive: bool,
 }
 
+/// How chat looks, where Chatterino was set to something other than Echo's
+/// default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportedDisplayOption {
+    HideTwitchBadges(TwitchBadgeGroup),
+    HideReplyContext,
+    /// Lines a message may take, 2 to 5.
+    MessageLineLimit(u8),
+    SeparateMessages,
+    FadeMessageHistory,
+    AnimateOnlyWhenFocused,
+    ChatFont(String),
+}
+
+impl ImportedDisplayOption {
+    /// As the import preview lists it.
+    fn description(&self) -> String {
+        match self {
+            Self::HideTwitchBadges(group) => {
+                let badges = match group {
+                    TwitchBadgeGroup::Authority => "Twitch staff",
+                    TwitchBadgeGroup::Predictions => "prediction",
+                    TwitchBadgeGroup::Channel => "channel role",
+                    TwitchBadgeGroup::Subscriber => "subscriber",
+                    TwitchBadgeGroup::Vanity => "other Twitch",
+                };
+                format!("hide {badges} badges")
+            }
+            Self::HideReplyContext => "hide the message a reply answers".to_string(),
+            Self::MessageLineLimit(lines) => format!("limit messages to {lines} lines"),
+            Self::SeparateMessages => "lines between messages".to_string(),
+            Self::FadeMessageHistory => "fade message history".to_string(),
+            Self::AnimateOnlyWhenFocused => "animate only while Echo is focused".to_string(),
+            Self::ChatFont(family) => format!("chat font {family} (after a restart)"),
+        }
+    }
+}
+
 /// An entry the import leaves behind, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkippedItem {
@@ -323,6 +367,7 @@ pub struct ImportPlan {
     pub filters: Vec<ImportedFilter>,
     pub commands: Vec<ImportedCommand>,
     pub mod_buttons: Vec<ImportedModButton>,
+    pub display_options: Vec<ImportedDisplayOption>,
     pub skipped: Vec<SkippedItem>,
     pub notes: Vec<ImportNote>,
     /// Size and modification time of the source files when they were read;
@@ -348,6 +393,7 @@ impl ImportPlan {
             ImportGroup::Filters => self.filters.len(),
             ImportGroup::Commands => self.commands.len(),
             ImportGroup::ModButtons => self.mod_buttons.len(),
+            ImportGroup::DisplayOptions => self.display_options.len(),
         }
     }
 
@@ -743,6 +789,7 @@ struct RawSettings {
     nicknames: Option<Value>,
     filtering: Option<Value>,
     moderation: Option<Value>,
+    appearance: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -803,6 +850,66 @@ fn parse_settings(plan: &mut ImportPlan, settings: &RawSettings) {
     parse_nicknames(plan, settings.nicknames.as_ref());
     parse_filters(plan, settings.filtering.as_ref());
     parse_mod_buttons(plan, settings.moderation.as_ref());
+    parse_display_options(plan, settings.appearance.as_ref());
+}
+
+/// Chatterino writes only what the user changed, and its defaults match
+/// Echo's except for history fading, which counts only when it was set.
+fn parse_display_options(plan: &mut ImportPlan, appearance: Option<&Value>) {
+    let Some(appearance) = appearance else {
+        return;
+    };
+    let options = &mut plan.display_options;
+    if let Some(badges) = appearance.get("badges") {
+        for (key, group) in [
+            ("GlobalAuthority", TwitchBadgeGroup::Authority),
+            ("ChannelAuthority", TwitchBadgeGroup::Channel),
+            ("subscription", TwitchBadgeGroup::Subscriber),
+            ("predictions", TwitchBadgeGroup::Predictions),
+            ("vanity", TwitchBadgeGroup::Vanity),
+        ] {
+            if !flag(badges, key, true) {
+                options.push(ImportedDisplayOption::HideTwitchBadges(group));
+            }
+        }
+    }
+    if flag(appearance, "hideReplyContext", false) {
+        options.push(ImportedDisplayOption::HideReplyContext);
+    }
+    if let Some(messages) = appearance.get("messages") {
+        let lines = messages
+            .get("collapseMessagesMinLines")
+            .and_then(Value::as_u64)
+            .and_then(|lines| u8::try_from(lines).ok())
+            .unwrap_or(0);
+        if (2..=5).contains(&lines) {
+            options.push(ImportedDisplayOption::MessageLineLimit(lines));
+        }
+        if flag(messages, "separateMessages", false) {
+            options.push(ImportedDisplayOption::SeparateMessages);
+        }
+        if flag(messages, "fadeMessageHistory", false) {
+            options.push(ImportedDisplayOption::FadeMessageHistory);
+        }
+    }
+    if flag(appearance, "enableAnimationsWhenFocused", false) {
+        options.push(ImportedDisplayOption::AnimateOnlyWhenFocused);
+    }
+    // Segoe UI is what both apps use on Windows without a choice.
+    let font = trimmed(appearance, "currentFontFamily");
+    if !font.is_empty() && !font.eq_ignore_ascii_case("Segoe UI") {
+        options.push(ImportedDisplayOption::ChatFont(font.to_string()));
+    }
+    if !options.is_empty() {
+        let list: Vec<String> = options
+            .iter()
+            .map(ImportedDisplayOption::description)
+            .collect();
+        plan.note(
+            ImportGroup::DisplayOptions,
+            format!("Changes: {}.", list.join(", ")),
+        );
+    }
 }
 
 fn parse_highlights(plan: &mut ImportPlan, highlighting: Option<&Value>) {
@@ -2093,6 +2200,54 @@ mod tests {
         assert_eq!(labels, ["5m", "2h", "Ban", "unban"]);
         assert!(plan.mod_buttons[2].destructive);
         assert_eq!(plan.notes_for(ImportGroup::ModButtons).count(), 0);
+    }
+
+    #[test]
+    fn chatterino_import_lists_only_changed_display_options() {
+        let changed = plan(
+            Some(
+                r#"{"appearance": {
+                    "badges": {"vanity": false, "subscription": true},
+                    "hideReplyContext": true,
+                    "enableAnimationsWhenFocused": true,
+                    "currentFontFamily": " Georgia ",
+                    "messages": {
+                        "collapseMessagesMinLines": 3,
+                        "separateMessages": true,
+                        "fadeMessageHistory": true
+                    }
+                }}"#,
+            ),
+            None,
+            None,
+        );
+        assert_eq!(
+            changed.display_options,
+            [
+                ImportedDisplayOption::HideTwitchBadges(TwitchBadgeGroup::Vanity),
+                ImportedDisplayOption::HideReplyContext,
+                ImportedDisplayOption::MessageLineLimit(3),
+                ImportedDisplayOption::SeparateMessages,
+                ImportedDisplayOption::FadeMessageHistory,
+                ImportedDisplayOption::AnimateOnlyWhenFocused,
+                ImportedDisplayOption::ChatFont("Georgia".to_string()),
+            ]
+        );
+        assert_eq!(changed.count(ImportGroup::DisplayOptions), 7);
+        assert_eq!(changed.notes_for(ImportGroup::DisplayOptions).count(), 1);
+
+        for untouched in [
+            r#"{"appearance": {}}"#,
+            r#"{"appearance": "broken"}"#,
+            r#"{"appearance": {
+                "currentFontFamily": "Segoe UI",
+                "messages": {"collapseMessagesMinLines": 0}
+            }}"#,
+        ] {
+            let plan = plan(Some(untouched), None, None);
+            assert!(plan.display_options.is_empty(), "{untouched}");
+            assert_eq!(plan.notes_for(ImportGroup::DisplayOptions).count(), 0);
+        }
     }
 
     #[test]
