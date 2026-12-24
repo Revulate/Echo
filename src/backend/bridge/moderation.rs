@@ -75,7 +75,7 @@ fn capture_ui_moderation_auth(
     })
 }
 
-fn duration_label(duration_seconds: u32) -> String {
+pub(crate) fn duration_label(duration_seconds: u32) -> String {
     match duration_seconds {
         1 => "1 second".to_string(),
         seconds if seconds < 60 => format!("{seconds} seconds"),

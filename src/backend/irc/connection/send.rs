@@ -226,8 +226,9 @@ pub(super) async fn send_confirmed_helix_message(
     message: &str,
     reply_parent_message_id: Option<&str>,
     local_reply: Option<ReplyInfo>,
+    pin: bool,
     auth: crate::backend::auth::AuthenticatedUserResource,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     ensure_authenticated_send_ready()?;
     let channel_key = ensure_channel_send_ready(channel)?;
     if !auth.is_current() {
@@ -249,6 +250,7 @@ pub(super) async fn send_confirmed_helix_message(
         &message,
         reply_parent_message_id,
         local_reply,
+        pin,
         auth,
     )
     .await;
@@ -312,14 +314,16 @@ async fn send_confirmed_action(
     )
 }
 
-/// Post one message to Helix and publish its row. The caller holds the lane.
+/// Post one message to Helix, publish its row and return its id. The caller
+/// holds the lane.
 async fn post_confirmed_helix_message(
     channel_key: &str,
     message: &str,
     reply_parent_message_id: Option<&str>,
     local_reply: Option<ReplyInfo>,
+    pin: bool,
     mut auth: crate::backend::auth::AuthenticatedUserResource,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     let broadcaster_id = get_user_id_cached(channel_key)
         .await
         .map_err(|error| format!("Could not resolve #{channel_key} for Twitch chat: {error}"))?;
@@ -337,6 +341,9 @@ async fn post_confirmed_helix_message(
         .filter(|id| !id.is_empty())
     {
         body["reply_parent_message_id"] = serde_json::Value::String(parent_id.to_string());
+    }
+    if pin {
+        body["pin"] = serde_json::Value::Bool(true);
     }
 
     let mut refreshed_after_unauthorized = false;
@@ -441,7 +448,8 @@ async fn post_confirmed_helix_message(
         });
     }
     let message_id = accepted_helix_chat_message_id(response)?;
-    commit_confirmed_send(channel_key, message, &message_id, local_reply, &auth)
+    commit_confirmed_send(channel_key, message, &message_id, local_reply, &auth)?;
+    Ok(message_id)
 }
 
 /// Publish the row of a message Twitch accepted as `message_id`.
@@ -489,7 +497,21 @@ pub(crate) async fn send_message_with_auth(
     }
 
     let channel_key = ensure_channel_send_ready(channel)?;
-    send_confirmed_helix_message(&channel_key, message, None, None, auth).await
+    send_confirmed_helix_message(&channel_key, message, None, None, false, auth)
+        .await
+        .map(|_| ())
+}
+
+/// Send a message that Twitch pins for 20 minutes, returning its id. Twitch
+/// does not post the message when it cannot pin it.
+pub(crate) async fn send_pinned_message_with_auth(
+    channel: &str,
+    message: &str,
+    auth: crate::backend::auth::AuthenticatedUserResource,
+) -> Result<String, SendError> {
+    crate::bench::reject_live_outbound_user_action("pinned chat message")?;
+    let channel_key = ensure_channel_send_ready(channel)?;
+    send_confirmed_helix_message(&channel_key, message, None, None, true, auth).await
 }
 
 /// Why the active account cannot send Twitch chat right now. Callers that
@@ -784,9 +806,11 @@ pub(crate) async fn send_reply_with_auth(
         message,
         Some(reply_to_msg_id),
         Some(reply),
+        false,
         auth,
     )
     .await
+    .map(|_| ())
 }
 
 #[cfg(test)]

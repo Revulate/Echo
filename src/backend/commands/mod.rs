@@ -144,6 +144,14 @@ const PREDICTION_COMMAND_OPTIONS: &[CommandOptionSpec] = &[
     ),
 ];
 
+const PIN_COMMAND_OPTIONS: &[CommandOptionSpec] = &[
+    (
+        "--duration, -d",
+        "Pin duration from 30s to 30m, or until-end for the rest of the stream",
+    ),
+    ("--id", "Pin a message already in chat"),
+];
+
 const COMPLETE_PREDICTION_COMMAND_OPTIONS: &[CommandOptionSpec] = &[
     ("--choice, -c", "Resolve by outcome title"),
     ("--index, -i", "Resolve by one-based outcome index"),
@@ -256,6 +264,12 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
         options: OPENURL_COMMAND_OPTIONS
     ),
     command_spec!(
+        "pin",
+        "Send and pin a message, pin one by ID, or show the current pin",
+        usage: "/pin [--duration|-d <30s-30m|until-end>] [message] | --id <message-id>",
+        options: PIN_COMMAND_OPTIONS
+    ),
+    command_spec!(
         "poll",
         "Create a poll",
         usage: "/poll --title|-t <title> --duration|-d <duration> --choice|-c <choice> --choice|-c <choice> [--points|-p <points>]",
@@ -308,6 +322,7 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
     command_spec!("uniquechatoff", "Disable unique chat"),
     command_spec!("unmod", "Remove moderator from user", usage: "/unmod <user>", argument_completion: CommandArgumentCompletion::User),
     command_spec!("unmonitor", "Stop monitoring a suspicious user", usage: "/unmonitor <user>", argument_completion: CommandArgumentCompletion::User),
+    command_spec!("unpin", "Unpin the pinned message", usage: "/unpin [message-id]"),
     command_spec!("unraid", "Cancel an ongoing raid"),
     command_spec!("unrestrict", "Unrestrict a suspicious user", usage: "/unrestrict <user>", argument_completion: CommandArgumentCompletion::User),
     command_spec!("unstable-set-user-color", "Set a local username color", usage: "/unstable-set-user-color <TwitchUserID|username> [#RGB|#RRGGBB]", argument_completion: CommandArgumentCompletion::User),
@@ -408,6 +423,7 @@ pub async fn execute_command(channel: &str, input: &str) -> CommandResult {
         "completeprediction" => helix::cmd_completeprediction(channel, args).await,
         "endpoll" => helix::cmd_endpoll(channel).await,
         "lockprediction" => helix::cmd_lockprediction(channel).await,
+        "pin" => helix::cmd_pin(channel, args).await,
         "poll" => helix::cmd_poll(channel, args).await,
         "prediction" => {
             if args.trim().is_empty() {
@@ -453,6 +469,7 @@ pub async fn execute_command(channel: &str, input: &str) -> CommandResult {
         "raw" => twitch::cmd_raw(args).await,
         "setgame" => helix::cmd_setgame(channel, args).await,
         "settitle" => helix::cmd_settitle(channel, args).await,
+        "unpin" => helix::cmd_unpin(channel, args).await,
         "unraid" => helix::cmd_unraid(channel).await,
         "chatters" | "test-chatters" => helix::cmd_chatters(channel).await,
 

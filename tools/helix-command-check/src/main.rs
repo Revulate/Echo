@@ -1,9 +1,12 @@
 //! Contract: Helix request URLs and JSON bodies for the announcement, marker, title,
-//! game and category-search commands in `src/backend/commands/helix_core.rs`,
+//! game, category-search and pin commands in `src/backend/commands/helix_core.rs`,
 //! including their input validation.
 
 #[path = "../../../src/backend/commands/helix_core.rs"]
 mod helix_core;
+#[path = "../../../src/backend/commands/twitch_core.rs"]
+#[allow(dead_code)]
+mod twitch_core;
 
 use check_support::{FIXTURE_HEADER, assert_fixture};
 
@@ -43,6 +46,8 @@ fn main() {
         helix_core::category_search_url("Just Chatting").unwrap(),
         "https://api.twitch.tv/helix/search/categories?query=Just%20Chatting&first=1"
     );
+
+    check_pin_arguments();
 
     for (args, duration_seconds, title) in [
         ("", None, ""),
@@ -179,5 +184,70 @@ fn print_smoke_rows() {
         "helix_category_search_empty_rejected",
         helix_core::category_search_url("").unwrap_err(),
         "Usage: /setgame <game>",
+    );
+}
+
+fn check_pin_arguments() {
+    use helix_core::PinRequest::{Existing, Send, ShowCurrent};
+
+    for (args, expected) in [
+        ("  ", ShowCurrent),
+        (
+            "read the rules -d 5",
+            Send {
+                text: "read the rules -d 5",
+                duration_seconds: Some(1200),
+            },
+        ),
+        (
+            "-d 1m30s hello",
+            Send {
+                text: "hello",
+                duration_seconds: Some(90),
+            },
+        ),
+        (
+            "--duration=until-end hello",
+            Send {
+                text: "hello",
+                duration_seconds: None,
+            },
+        ),
+        (
+            "--id abc",
+            Existing {
+                message_id: "abc",
+                duration_seconds: None,
+            },
+        ),
+        (
+            "--duration 10m --id=abc",
+            Existing {
+                message_id: "abc",
+                duration_seconds: Some(600),
+            },
+        ),
+    ] {
+        assert_eq!(helix_core::parse_pin_args(args), Ok(expected), "{args}");
+    }
+    for args in [
+        "-d",
+        "-d 60",
+        "-d 29 hello",
+        "-d 31m hello",
+        "-d soon hello",
+        "--id",
+        "--id=",
+        "--id abc hello",
+    ] {
+        assert!(helix_core::parse_pin_args(args).is_err(), "{args}");
+    }
+    assert_eq!(
+        helix_core::pin_url("1", "2", "a b", Some(600)),
+        "https://api.twitch.tv/helix/chat/pins?broadcaster_id=1&moderator_id=2&message_id=a%20b&duration_seconds=600"
+    );
+    assert_eq!(
+        helix_core::pin_url("1", "2", "abc", None),
+        "https://api.twitch.tv/helix/chat/pins?broadcaster_id=1&moderator_id=2&message_id=abc"
     );
 }

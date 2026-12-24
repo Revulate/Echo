@@ -84,6 +84,101 @@ pub fn clip_url(broadcaster_id: &str, options: &ClipOptions<'_>) -> String {
     url
 }
 
+pub const PIN_USAGE: &str = "Usage: /pin [-d|--duration <30s-30m|until-end>] <message> or /pin --id <message-id> [-d|--duration <30s-30m|until-end>]";
+
+/// How long Twitch pins a message that is sent and pinned in one request.
+pub const SENT_PIN_SECONDS: u32 = 20 * 60;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PinRequest<'a> {
+    /// Show the message that is pinned now.
+    ShowCurrent,
+    /// Pin a message already in chat. No duration means until the stream ends.
+    Existing {
+        message_id: &'a str,
+        duration_seconds: Option<u32>,
+    },
+    /// Send `text` and pin it.
+    Send {
+        text: &'a str,
+        duration_seconds: Option<u32>,
+    },
+}
+
+/// Parse `/pin` arguments. Options count only before the message, so a message
+/// may contain anything after its first word.
+pub fn parse_pin_args(args: &str) -> Result<PinRequest<'_>, &'static str> {
+    let mut text = args.trim();
+    if text.is_empty() {
+        return Ok(PinRequest::ShowCurrent);
+    }
+    let mut message_id = None;
+    let mut duration = None;
+    while let Some((word, rest)) = split_word(text) {
+        let (option, value) = match word.split_once('=') {
+            Some((option @ ("--duration" | "--id"), value)) => (option, Some(value)),
+            _ => (word, None),
+        };
+        if !matches!(option, "-d" | "--duration" | "--id") {
+            break;
+        }
+        let (value, rest) = match value {
+            Some(value) => (value, rest),
+            None => split_word(rest).ok_or(PIN_USAGE)?,
+        };
+        if option == "--id" {
+            message_id = Some(value);
+        } else {
+            duration = Some(parse_pin_duration(value)?);
+        }
+        text = rest;
+    }
+    match message_id {
+        Some(id) if id.is_empty() || !text.is_empty() => Err(PIN_USAGE),
+        Some(message_id) => Ok(PinRequest::Existing {
+            message_id,
+            duration_seconds: duration.flatten(),
+        }),
+        None if text.is_empty() => Err(PIN_USAGE),
+        None => Ok(PinRequest::Send {
+            text,
+            duration_seconds: duration.unwrap_or(Some(SENT_PIN_SECONDS)),
+        }),
+    }
+}
+
+/// A pin duration in Twitch's 30 second to 30 minute range, or `None` for
+/// until the stream ends.
+fn parse_pin_duration(value: &str) -> Result<Option<u32>, &'static str> {
+    if matches!(value, "until-end" | "none") {
+        return Ok(None);
+    }
+    super::twitch_core::parse_duration_seconds(value, 1)
+        .and_then(|seconds| u32::try_from(seconds).ok())
+        .filter(|seconds| (30..=1800).contains(seconds))
+        .map(Some)
+        .ok_or("A pin lasts between 30 seconds and 30 minutes, or until-end.")
+}
+
+/// The `chat/pins` URL for pinning, updating or unpinning `message_id`.
+pub fn pin_url(
+    broadcaster_id: &str,
+    moderator_id: &str,
+    message_id: &str,
+    duration_seconds: Option<u32>,
+) -> String {
+    let mut url = format!(
+        "https://api.twitch.tv/helix/chat/pins?broadcaster_id={}&moderator_id={}&message_id={}",
+        urlencoding::encode(broadcaster_id),
+        urlencoding::encode(moderator_id),
+        urlencoding::encode(message_id)
+    );
+    if let Some(seconds) = duration_seconds {
+        url.push_str(&format!("&duration_seconds={seconds}"));
+    }
+    url
+}
+
 pub fn channel_info_url(broadcaster_id: &str) -> String {
     format!("https://api.twitch.tv/helix/channels?broadcaster_id={broadcaster_id}")
 }

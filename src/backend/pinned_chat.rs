@@ -1,9 +1,10 @@
-//! Read-only Twitch pinned-chat retrieval.
+//! Twitch pinned-chat retrieval.
 //!
 //! Twitch exposes at most one moderator-pinned message per channel through
 //! `GET /helix/chat/pins`.  This module keeps a small, account-fenced cache so
 //! rendering a split never performs Helix work or repeatedly probes a missing
-//! moderator scope.
+//! moderator scope. `commands/helix.rs` sends pin changes and then calls
+//! [`reload`].
 
 use crate::backend::constants::CLIENT_ID;
 use crate::backend::lock_utils::MutexExt;
@@ -37,6 +38,9 @@ pub struct PinnedChatMessage {
 struct CachedPinnedChat {
     auth_generation: u64,
     message: Option<Arc<PinnedChatMessage>>,
+    /// When the request behind `message` started. An older request that
+    /// finishes later does not replace it.
+    requested_at: Instant,
     refresh_after: Instant,
 }
 
@@ -197,72 +201,116 @@ fn refresh_is_due(channel: &str, auth_generation: u64) -> bool {
         .is_some_and(|entry| entry.auth_generation == auth_generation && now < entry.refresh_after)
 }
 
+/// Load the channel's pin now, whatever the cache holds, after Echo changed it.
+pub fn reload(channel: &str) {
+    let Some(channel) = normalize_channel(channel) else {
+        return;
+    };
+    let Some(resource) = crate::backend::auth::capture_authenticated_user_resource() else {
+        return;
+    };
+    crate::backend::bridge::RUNTIME.spawn(load_and_publish(channel, resource));
+}
+
+/// Ask Twitch for the channel's pin, bypassing the cache.
+pub(crate) async fn fetch_current(
+    channel: &str,
+    resource: &crate::backend::auth::AuthenticatedUserResource,
+) -> Result<Option<PinnedChatMessage>, String> {
+    let channel = normalize_channel(channel).ok_or("No channel is selected.")?;
+    fetch_channel_pin(&channel, resource)
+        .await
+        .map_err(|error| match error {
+            PinnedChatFetchError::Unauthorized => {
+                "Only the broadcaster and moderators can see the pinned message.".to_string()
+            }
+            PinnedChatFetchError::Transient(error) => {
+                format!("Could not load the pinned message: {error}")
+            }
+        })
+}
+
 fn spawn_refresh(channel: String, resource: crate::backend::auth::AuthenticatedUserResource) {
     let auth_generation = resource.generation();
     crate::backend::bridge::RUNTIME.spawn(async move {
         let _in_flight = PinnedChatInFlightGuard((auth_generation, channel.clone()));
-
-        if !resource.is_current() {
-            return;
-        }
-
-        let outcome = match crate::backend::twitch_api::get_cached_channel_id(&channel) {
-            Some(id) => fetch_pinned_chat(&id, &resource.user_id, &resource.access_token).await,
-            None => match crate::backend::twitch_api::get_user_id_helix(
-                &channel,
-                &resource.access_token,
-            )
-            .await
-            {
-                Ok(id) => {
-                    crate::backend::twitch_api::cache_channel_id(&channel, &id);
-                    fetch_pinned_chat(&id, &resource.user_id, &resource.access_token).await
-                }
-                Err(error) => Err(PinnedChatFetchError::Transient(format!(
-                    "channel lookup failed: {error}"
-                ))),
-            },
-        };
-        let backoff = match &outcome {
-            Ok(_) => SUCCESS_TTL,
-            Err(PinnedChatFetchError::Unauthorized) => FAILURE_BACKOFF,
-            Err(PinnedChatFetchError::Transient(error)) => {
-                crate::log_net!(debug, "Pinned chat refresh failed for {channel}: {error}");
-                TRANSIENT_BACKOFF
-            }
-        };
-
-        let published = resource.commit_if_current(|| {
-            let previous = PINNED_CHAT_CACHE
-                .get(&channel)
-                .filter(|entry| entry.auth_generation == auth_generation)
-                .and_then(|entry| entry.message.clone());
-            let message = match outcome {
-                Ok(message) => message.map(Arc::new),
-                Err(PinnedChatFetchError::Unauthorized) => None,
-                Err(PinnedChatFetchError::Transient(_)) => previous,
-            };
-            let changed = PINNED_CHAT_CACHE
-                .get(&channel)
-                .filter(|entry| entry.auth_generation == auth_generation)
-                .is_none_or(|previous| previous.message != message);
-            PINNED_CHAT_CACHE.insert(
-                channel.clone(),
-                CachedPinnedChat {
-                    auth_generation,
-                    message,
-                    refresh_after: Instant::now() + backoff,
-                },
-            );
-            trim_cache();
-            changed
-        });
-        if published == Some(true) {
-            PINNED_CHAT_VERSION.fetch_add(1, Ordering::AcqRel);
-            crate::managers::frame_rate_controller::record_activity();
-            crate::managers::frame_rate_controller::wakeup();
-        }
+        load_and_publish(channel, resource).await;
     });
+}
+
+async fn fetch_channel_pin(
+    channel: &str,
+    resource: &crate::backend::auth::AuthenticatedUserResource,
+) -> Result<Option<PinnedChatMessage>, PinnedChatFetchError> {
+    let broadcaster_id = match crate::backend::twitch_api::get_cached_channel_id(channel) {
+        Some(id) => id,
+        None => {
+            let id = crate::backend::twitch_api::get_user_id_helix(channel, &resource.access_token)
+                .await
+                .map_err(|error| {
+                    PinnedChatFetchError::Transient(format!("channel lookup failed: {error}"))
+                })?;
+            crate::backend::twitch_api::cache_channel_id(channel, &id);
+            id
+        }
+    };
+    fetch_pinned_chat(&broadcaster_id, &resource.user_id, &resource.access_token).await
+}
+
+async fn load_and_publish(
+    channel: String,
+    resource: crate::backend::auth::AuthenticatedUserResource,
+) {
+    if !resource.is_current() {
+        return;
+    }
+    let auth_generation = resource.generation();
+    let requested_at = Instant::now();
+    let outcome = fetch_channel_pin(&channel, &resource).await;
+    let backoff = match &outcome {
+        Ok(_) => SUCCESS_TTL,
+        Err(PinnedChatFetchError::Unauthorized) => FAILURE_BACKOFF,
+        Err(PinnedChatFetchError::Transient(error)) => {
+            crate::log_net!(debug, "Pinned chat refresh failed for {channel}: {error}");
+            TRANSIENT_BACKOFF
+        }
+    };
+
+    let published = resource.commit_if_current(|| {
+        let cached = PINNED_CHAT_CACHE
+            .get(&channel)
+            .filter(|entry| entry.auth_generation == auth_generation)
+            .map(|entry| entry.value().clone());
+        if cached
+            .as_ref()
+            .is_some_and(|entry| entry.requested_at > requested_at)
+        {
+            return false;
+        }
+        let previous = cached.as_ref().and_then(|entry| entry.message.clone());
+        let message = match outcome {
+            Ok(message) => message.map(Arc::new),
+            Err(PinnedChatFetchError::Unauthorized) => None,
+            Err(PinnedChatFetchError::Transient(_)) => previous,
+        };
+        let changed = cached.is_none_or(|entry| entry.message != message);
+        PINNED_CHAT_CACHE.insert(
+            channel.clone(),
+            CachedPinnedChat {
+                auth_generation,
+                message,
+                requested_at,
+                refresh_after: Instant::now() + backoff,
+            },
+        );
+        trim_cache();
+        changed
+    });
+    if published == Some(true) {
+        PINNED_CHAT_VERSION.fetch_add(1, Ordering::AcqRel);
+        crate::managers::frame_rate_controller::record_activity();
+        crate::managers::frame_rate_controller::wakeup();
+    }
 }
 
 struct PinnedChatInFlightGuard(PinnedChatRefreshKey);

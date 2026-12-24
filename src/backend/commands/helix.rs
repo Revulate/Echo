@@ -3472,6 +3472,219 @@ pub(crate) async fn delete_chat_messages_with_auth(
     }
 }
 
+/// /pin
+pub async fn cmd_pin(channel: &str, args: &str) -> CommandResult {
+    use super::helix_core::{PinRequest, SENT_PIN_SECONDS};
+
+    let request = match super::helix_core::parse_pin_args(args) {
+        Ok(request) => request,
+        Err(usage) => return CommandResult::Error(usage.to_string()),
+    };
+    let auth = match capture_moderation_auth() {
+        Ok(auth) => auth,
+        Err(error) => return error,
+    };
+    match request {
+        PinRequest::ShowCurrent => show_current_pin(channel, &auth).await,
+        PinRequest::Existing {
+            message_id,
+            duration_seconds,
+        } => pin_message_with_auth(channel, message_id, duration_seconds, &auth).await,
+        PinRequest::Send {
+            text,
+            duration_seconds,
+        } => {
+            let message_id = match crate::backend::irc::send_pinned_message_with_auth(
+                channel,
+                text,
+                auth.clone(),
+            )
+            .await
+            {
+                Ok(message_id) => message_id,
+                Err(error) => {
+                    return CommandResult::from_failure(CommandFailure {
+                        message: error.message,
+                        delivery_unknown: error.delivery_unknown,
+                    });
+                }
+            };
+            crate::backend::pinned_chat::reload(channel);
+            if duration_seconds == Some(SENT_PIN_SECONDS) {
+                return CommandResult::Success(Some(pinned_status(duration_seconds)));
+            }
+            // The message is out, so a failure here must not offer to resend it.
+            match send_pin_request(
+                PinChange::Update,
+                channel,
+                &message_id,
+                duration_seconds,
+                &auth,
+            )
+            .await
+            {
+                CommandResult::Error(error) | CommandResult::DeliveryUnknown(error) => {
+                    CommandResult::Success(Some(format!(
+                        "{}. Its duration was not changed: {error}",
+                        pinned_status(Some(SENT_PIN_SECONDS))
+                    )))
+                }
+                result => result,
+            }
+        }
+    }
+}
+
+/// /unpin [message-id]
+pub async fn cmd_unpin(channel: &str, args: &str) -> CommandResult {
+    let auth = match capture_moderation_auth() {
+        Ok(auth) => auth,
+        Err(error) => return error,
+    };
+    let message_id = match args.split_whitespace().next() {
+        Some(message_id) => message_id.to_string(),
+        None => match crate::backend::pinned_chat::fetch_current(channel, &auth).await {
+            Ok(Some(pinned)) => pinned.message_id,
+            Ok(None) => return CommandResult::Error(NOTHING_PINNED.to_string()),
+            Err(error) => return CommandResult::Error(error),
+        },
+    };
+    unpin_message_with_auth(channel, &message_id, &auth).await
+}
+
+const NOTHING_PINNED: &str = "There is no pinned message.";
+
+async fn show_current_pin(
+    channel: &str,
+    auth: &crate::backend::auth::AuthenticatedUserResource,
+) -> CommandResult {
+    let pinned = match crate::backend::pinned_chat::fetch_current(channel, auth).await {
+        Ok(pinned) => pinned,
+        Err(error) => return CommandResult::Error(error),
+    };
+    let text = match pinned {
+        None => NOTHING_PINNED.to_string(),
+        Some(_) if crate::backend::streamer_mode::is_streamer_mode_active() => {
+            "A message is pinned. Its text is hidden in streamer mode.".to_string()
+        }
+        Some(pinned) => format!(
+            "Pinned message from {}: {}",
+            pinned.sender_name, pinned.text
+        ),
+    };
+    // Added here because a success status is also logged, and this one holds
+    // the text of a chat message.
+    crate::backend::irc::add_system_message(
+        channel_label(channel),
+        &text,
+        crate::backend::models::SystemMessageType::Info,
+    );
+    CommandResult::Success(None)
+}
+
+/// Pin `message_id`, replacing the channel's current pin. When it is already
+/// the pin, its duration is updated instead.
+pub(crate) async fn pin_message_with_auth(
+    channel: &str,
+    message_id: &str,
+    duration_seconds: Option<u32>,
+    auth: &crate::backend::auth::AuthenticatedUserResource,
+) -> CommandResult {
+    send_pin_request(PinChange::Pin, channel, message_id, duration_seconds, auth).await
+}
+
+pub(crate) async fn unpin_message_with_auth(
+    channel: &str,
+    message_id: &str,
+    auth: &crate::backend::auth::AuthenticatedUserResource,
+) -> CommandResult {
+    send_pin_request(PinChange::Unpin, channel, message_id, None, auth).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinChange {
+    Pin,
+    Update,
+    Unpin,
+}
+
+/// PUT, PATCH or DELETE /helix/chat/pins, then reload the channel's pin.
+/// Requires moderator:manage:chat_messages.
+async fn send_pin_request(
+    change: PinChange,
+    channel: &str,
+    message_id: &str,
+    duration_seconds: Option<u32>,
+    auth: &crate::backend::auth::AuthenticatedUserResource,
+) -> CommandResult {
+    let HelixCommandContext {
+        broadcaster_id,
+        user_id: moderator_id,
+        token,
+    } = match helix_moderation_context_with_auth(channel, auth).await {
+        Ok(context) => context,
+        Err(error) => return CommandResult::Error(error),
+    };
+    let url =
+        super::helix_core::pin_url(&broadcaster_id, &moderator_id, message_id, duration_seconds);
+    let send = |change: PinChange| {
+        let (url, token) = (&url, &token);
+        async move {
+            send_helix_idempotent(token, |token| {
+                match change {
+                    PinChange::Pin => TWITCH_HTTP_CLIENT.put(url),
+                    PinChange::Update => TWITCH_HTTP_CLIENT.patch(url),
+                    PinChange::Unpin => TWITCH_HTTP_CLIENT.delete(url),
+                }
+                .helix_auth(token)
+            })
+            .await
+        }
+    };
+
+    let mut response = send(change).await;
+    let already_pinned = change == PinChange::Pin
+        && response
+            .as_ref()
+            .is_ok_and(|resp| resp.status() == reqwest::StatusCode::CONFLICT);
+    if already_pinned && auth.is_current() {
+        response = send(PinChange::Update).await;
+    }
+
+    let unpin = change == PinChange::Unpin;
+    let action = if unpin { "Unpin" } else { "Pin" };
+    match response {
+        Ok(resp) if resp.status().is_success() => {
+            crate::backend::pinned_chat::reload(channel);
+            CommandResult::Success(Some(if unpin {
+                "Message unpinned".to_string()
+            } else {
+                pinned_status(duration_seconds)
+            }))
+        }
+        Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+            crate::backend::pinned_chat::reload(channel);
+            CommandResult::Error(if unpin {
+                NOTHING_PINNED.to_string()
+            } else {
+                "Twitch no longer has that message.".to_string()
+            })
+        }
+        Ok(resp) => helix_failure(resp, &token, action).await,
+        Err(error) => helix_transport_failure(error, action),
+    }
+}
+
+fn pinned_status(duration_seconds: Option<u32>) -> String {
+    match duration_seconds {
+        Some(seconds) => format!(
+            "Message pinned for {}",
+            crate::backend::bridge::duration_label(seconds)
+        ),
+        None => "Message pinned until the stream ends".to_string(),
+    }
+}
+
 /// PATCH /helix/chat/settings with only the changed fields.
 /// Requires moderator:manage:chat_settings.
 async fn update_chat_settings(

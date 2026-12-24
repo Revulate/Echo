@@ -276,7 +276,9 @@ flowchart TD
   tests check that the row fits with the pin at every width down to the
   120px minimum split. The pin comes from `backend/pinned_chat.rs`, which
   only the broadcaster or a moderator of the channel can load (Twitch's
-  `GET /helix/chat/pins`); other accounts get no pin and see no toggle. The
+  `GET /helix/chat/pins`); other accounts get no pin and see no toggle.
+  `/pin` and `/unpin` change it through `commands/helix.rs`, which then
+  reloads the cached pin instead of waiting for it to expire. The
   header button, the collapsed-header capsule's pin segment and the bubble's
   close button all flip the same split-local dismissal in `SplitPane`, and
   `pinned_chat_bubble_max_width` (`components/chat/chat_pane.rs`) is the one
