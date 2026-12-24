@@ -209,6 +209,12 @@ pub fn normalize_user_color(color: Hsla) -> Hsla {
     readable_user_color(color, user_color_reference(bg_void()))
 }
 
+/// A sample username in readable form on a chat row filled with `row`, such as
+/// a highlight color, over the chat background.
+pub fn username_on_row(color: Hsla, row: Hsla) -> Hsla {
+    readable_user_color(color, opaque_composite(bg_void(), row))
+}
+
 /// The surface a username's contrast is measured against.
 ///
 /// Where names are darkened (black reads better on the background, and still
@@ -2599,6 +2605,25 @@ mod user_color_tests {
         for color in colors {
             let out = readable_user_color(color, user_color_reference(blue));
             assert!(contrast_ratio(out, blue) >= CONTRAST_TEXT_MIN, "{color:?}");
+        }
+    }
+
+    #[test]
+    fn a_sample_name_is_readable_on_a_highlighted_row() {
+        // The Light mention row, and strong fills either side of mid gray.
+        for row in [
+            rgb_hex(0x7F3F49).alpha(0.5),
+            rgb_hex(0xFFD700).alpha(0.8),
+            rgb_hex(0x1C7E8D),
+        ] {
+            let fill = opaque_composite(bg_void(), row);
+            for name in [0x4F58F2, 0x187A3C, 0x2563EB].map(rgb_hex) {
+                let contrast = contrast_ratio(username_on_row(name, row), fill);
+                assert!(
+                    contrast >= CONTRAST_TEXT_MIN,
+                    "{name:?} on {row:?}: {contrast}"
+                );
+            }
         }
     }
 

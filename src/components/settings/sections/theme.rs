@@ -570,7 +570,7 @@ fn render_preview_message<M: Into<SharedString>>(
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(username_color)
+                        .text_color(colors::username_on_row(username_color, background))
                         .child(format!("{username}:")),
                 )
                 .child(
