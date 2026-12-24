@@ -924,7 +924,8 @@ const LAUNCH_SETTING_KEYS: &[&str] = &[
 
 /// Keep the current sensitive settings over imported ones: what Echo
 /// executes, which files it reads or writes (log folder, theme file, highlight
-/// sounds), and where it sends data (image uploader, proxy). Returns the labels
+/// sounds), and where it sends data (image uploader, proxy, third-party
+/// lookups). Returns the labels
 /// of the settings whose imported value differed and was therefore skipped.
 fn keep_current_sensitive_settings(
     imported: &mut AppSettings,
@@ -981,6 +982,11 @@ fn keep_current_sensitive_settings(
     keep!(image_uploader.form_field, "image uploader form field");
     keep!(image_uploader.extra_headers, "image uploader headers");
     keep!(user_card_subage_lookup, "follow and subscription lookup");
+    // A file may stop Echo from asking the history services, never start it.
+    if imported.load_recent_messages && !current.load_recent_messages {
+        skipped.push("load recent messages");
+        imported.load_recent_messages = false;
+    }
     keep!(web_search_url, "web search address");
     keep!(proxy_enabled, "proxy enabled");
     keep!(proxy_url, "proxy URL");
@@ -10171,6 +10177,24 @@ mod security_tests {
         assert_eq!(imported.highlight_rules, current.highlight_rules);
         assert_eq!(imported.image_uploader, current.image_uploader);
         assert_eq!(imported.proxy_url, current.proxy_url);
+    }
+
+    #[test]
+    fn import_never_turns_the_history_services_back_on() {
+        let mut current = AppSettings::default();
+        current.load_recent_messages = false;
+        // A file written before the switch existed reads as on.
+        let mut imported: AppSettings = serde_json::from_str("{}").expect("settings JSON");
+        assert!(imported.load_recent_messages);
+        let skipped = keep_current_sensitive_settings(&mut imported, &current);
+        assert_eq!(skipped, ["load recent messages"]);
+        assert!(!imported.load_recent_messages);
+
+        // Turning them off is the user's own choice coming along.
+        let mut imported = current.clone();
+        let current = AppSettings::default();
+        assert!(keep_current_sensitive_settings(&mut imported, &current).is_empty());
+        assert!(!imported.load_recent_messages);
     }
 
     #[test]
