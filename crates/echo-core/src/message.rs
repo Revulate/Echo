@@ -4,22 +4,6 @@ use smallvec::SmallVec;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Case-insensitive substring search for an ASCII needle without allocating.
-///
-/// Used for per-message mention checks: Twitch logins are ASCII, so lowering
-/// the entire message content with `to_lowercase()` (a full String copy per
-/// message) is unnecessary. The needle must already be lowercase.
-pub fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
-    let needle = needle_lower.as_bytes();
-    if needle.is_empty() {
-        return false;
-    }
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
-}
-
 /// Type of highlight applied to a message
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

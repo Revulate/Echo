@@ -43,8 +43,11 @@ const HISTORY_CACHE_V2_MAGIC: &[u8; 8] = b"ECHOHC2\0";
 const HISTORY_CACHE_V3_MAGIC: &[u8; 8] = b"ECHOHC3\0";
 /// Prefix for the original Postcard-backed history-cache format.
 const HISTORY_CACHE_V4_MAGIC: &[u8; 8] = b"ECHOHC4\0";
-/// Current Postcard format, preserving Twitch GIF annotations.
+/// Postcard format preserving Twitch GIF annotations.
 const HISTORY_CACHE_V5_MAGIC: &[u8; 8] = b"ECHOHC5\0";
+/// Current Postcard format, preserving highlights, message flags and reply
+/// thread roots.
+const HISTORY_CACHE_V6_MAGIC: &[u8; 8] = b"ECHOHC6\0";
 
 /// Failures while loading a locally generated history snapshot.
 ///
@@ -132,7 +135,7 @@ static PERSISTED_HISTORY_VERSIONS: LazyLock<Mutex<FxHashMap<String, u64>>> =
     LazyLock::new(|| Mutex::new(FxHashMap::default()));
 
 /// Lightweight DTO for serialization — no Arc, no complex types
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 struct StoredMessage {
     id: String,
     sender: String,
@@ -153,6 +156,15 @@ struct StoredMessage {
     reply_parent_msg_body: Option<String>,
     reply_parent_user_id: Option<String>,
     twitch_gifs_tag: Option<String>,
+    reply_thread_root_id: Option<String>,
+    /// The row's [`HighlightType`] as JSON: its tagged representation is not
+    /// one Postcard can read back.
+    highlight: Option<String>,
+    is_first_message: bool,
+    is_shared_chat: bool,
+    is_elevated_message: bool,
+    is_hype_chat: bool,
+    is_cheer: bool,
 }
 
 impl StoredMessage {
@@ -190,6 +202,20 @@ impl StoredMessage {
                 .reply
                 .as_ref()
                 .and_then(|r| r.parent_user_id.as_ref().map(|id| id.to_string())),
+            reply_thread_root_id: msg
+                .reply
+                .as_ref()
+                .and_then(|r| r.thread_root_id.as_ref().map(|id| id.to_string())),
+            highlight: msg
+                .flags
+                .highlight_type
+                .as_ref()
+                .and_then(|highlight| serde_json::to_string(highlight).ok()),
+            is_first_message: msg.flags.is_first_message,
+            is_shared_chat: msg.flags.is_shared_chat,
+            is_elevated_message: msg.flags.is_elevated_message,
+            is_hype_chat: msg.flags.is_hype_chat,
+            is_cheer: msg.flags.is_cheer,
         }
     }
 
@@ -244,7 +270,7 @@ impl StoredMessage {
                 ),
                 parent_user_id: self.reply_parent_user_id.map(Arc::from),
                 parent_msg_body: self.reply_parent_msg_body.map(Arc::from),
-                thread_root_id: None,
+                thread_root_id: self.reply_thread_root_id.map(Arc::from),
             })
         } else {
             None
@@ -252,15 +278,15 @@ impl StoredMessage {
 
         let badges: SmallVec<[Arc<str>; 4]> = self.badges.into_iter().map(Arc::from).collect();
 
-        let username = super::settings::get_username_lowercase();
-        let is_mention = !username.is_empty()
-            && !self.sender.eq_ignore_ascii_case(&username)
-            && super::models::contains_ascii_case_insensitive(&self.content, &username);
-        let highlight_type = if is_mention {
-            Some(HighlightType::Mention)
-        } else {
-            None
-        };
+        let highlight_type = restored_highlight(
+            self.highlight
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok()),
+            &self.content,
+            &self.sender,
+            reply.as_ref(),
+            &super::settings::get_username_lowercase(),
+        );
 
         let is_usernotice = self.id.ends_with(":content");
         ChatMessage {
@@ -282,13 +308,14 @@ impl StoredMessage {
                 highlight_type,
                 is_system: false,
                 is_usernotice,
-                is_first_message: false,
+                is_first_message: self.is_first_message,
                 system_type: None,
-                is_shared_chat: false,
+                is_shared_chat: self.is_shared_chat,
                 is_deleted: false,
                 deleted_presentation: Default::default(),
-                is_elevated_message: false,
-                is_hype_chat: false,
+                is_elevated_message: self.is_elevated_message,
+                is_hype_chat: self.is_hype_chat,
+                is_cheer: self.is_cheer,
                 is_automod: false,
                 is_automod_pending: false,
                 is_suspicious_user: false,
@@ -304,6 +331,37 @@ impl StoredMessage {
             reply_emote_offset: self.reply_emote_offset,
         }
     }
+}
+
+/// The highlight a cached row shows to `username`. The saved one is kept,
+/// except that what depends on the account is decided again: another account
+/// may be signed in now, and older formats saved no highlight at all.
+fn restored_highlight(
+    saved: Option<HighlightType>,
+    content: &str,
+    sender: &str,
+    reply: Option<&ReplyInfo>,
+    username: &str,
+) -> Option<HighlightType> {
+    let own_sender = !username.is_empty() && sender.eq_ignore_ascii_case(username);
+    let saved = saved.filter(|saved| match saved {
+        HighlightType::Mention => false,
+        HighlightType::SelfMessage => own_sender,
+        HighlightType::ParticipatedReply { username: joined } => {
+            joined.eq_ignore_ascii_case(username)
+        }
+        _ => true,
+    });
+    saved.or_else(|| {
+        let mentions_user = !username.is_empty()
+            && !own_sender
+            && (reply.is_some_and(|reply| reply.parent_user_login.eq_ignore_ascii_case(username))
+                || super::irc::contains_account_mention(content, username));
+        (mentions_user
+            && super::settings::is_builtin_highlight_enabled("mention")
+            && !super::settings::is_highlight_blacklisted_user(sender))
+        .then_some(HighlightType::Mention)
+    })
 }
 
 fn is_legacy_protocol_status_message(message: &StoredMessage) -> bool {
@@ -647,8 +705,8 @@ fn decode_bounded_history_payload(
 
 fn encode_stored_messages(messages: &[StoredMessage]) -> Result<Vec<u8>, postcard::Error> {
     let payload = postcard::to_stdvec(messages)?;
-    let mut versioned = Vec::with_capacity(HISTORY_CACHE_V5_MAGIC.len() + payload.len());
-    versioned.extend_from_slice(HISTORY_CACHE_V5_MAGIC);
+    let mut versioned = Vec::with_capacity(HISTORY_CACHE_V6_MAGIC.len() + payload.len());
+    versioned.extend_from_slice(HISTORY_CACHE_V6_MAGIC);
     versioned.extend_from_slice(&payload);
     Ok(versioned)
 }
@@ -661,6 +719,21 @@ fn trailing_payload_error(stage: &'static str, remaining_bytes: usize) -> Histor
             if remaining_bytes == 1 { "" } else { "s" }
         ),
     }
+}
+
+fn decode_postcard_payload<'a, T>(
+    payload: &'a [u8],
+    stage: &'static str,
+) -> Result<T, HistoryCacheReadError>
+where
+    T: Deserialize<'a>,
+{
+    let (value, remaining) = postcard::take_from_bytes(payload)
+        .map_err(|error| HistoryCacheReadError::invalid_snapshot(stage, error))?;
+    if !remaining.is_empty() {
+        return Err(trailing_payload_error(stage, remaining.len()));
+    }
+    Ok(value)
 }
 
 fn decode_legacy_payload<T>(payload: &[u8], stage: &'static str) -> Result<T, HistoryCacheReadError>
@@ -687,20 +760,18 @@ where
 }
 
 fn decode_stored_messages(bytes: &[u8]) -> Result<Vec<StoredMessage>, HistoryCacheReadError> {
-    let messages = if let Some(payload) = bytes.strip_prefix(HISTORY_CACHE_V5_MAGIC) {
-        let (messages, remaining) = postcard::take_from_bytes::<Vec<StoredMessage>>(payload)
-            .map_err(|error| HistoryCacheReadError::invalid_snapshot("V5 payload", error))?;
-        if !remaining.is_empty() {
-            return Err(trailing_payload_error("V5 payload", remaining.len()));
-        }
-        messages
+    let messages = if let Some(payload) = bytes.strip_prefix(HISTORY_CACHE_V6_MAGIC) {
+        decode_postcard_payload::<Vec<StoredMessage>>(payload, "V6 payload")?
+    } else if let Some(payload) = bytes.strip_prefix(HISTORY_CACHE_V5_MAGIC) {
+        decode_postcard_payload::<Vec<StoredMessageV5>>(payload, "V5 payload")?
+            .into_iter()
+            .map(StoredMessage::from)
+            .collect()
     } else if let Some(payload) = bytes.strip_prefix(HISTORY_CACHE_V4_MAGIC) {
-        let (messages, remaining) = postcard::take_from_bytes::<Vec<StoredMessageV4>>(payload)
-            .map_err(|error| HistoryCacheReadError::invalid_snapshot("V4 payload", error))?;
-        if !remaining.is_empty() {
-            return Err(trailing_payload_error("V4 payload", remaining.len()));
-        }
-        messages.into_iter().map(StoredMessage::from).collect()
+        decode_postcard_payload::<Vec<StoredMessageV4>>(payload, "V4 payload")?
+            .into_iter()
+            .map(StoredMessage::from)
+            .collect()
     } else if let Some(payload) = bytes.strip_prefix(HISTORY_CACHE_V3_MAGIC) {
         decode_legacy_payload::<Vec<StoredMessageV3>>(payload, "V3 payload")?
             .into_iter()
@@ -1691,6 +1762,13 @@ mod tests {
             reply_parent_display_name: Some("Parent".to_string()),
             reply_parent_msg_body: Some("parent body".to_string()),
             reply_parent_user_id: Some("456".to_string()),
+            reply_thread_root_id: Some("root".to_string()),
+            highlight: None,
+            is_first_message: false,
+            is_shared_chat: true,
+            is_elevated_message: false,
+            is_hype_chat: false,
+            is_cheer: false,
         }
     }
 
@@ -1759,12 +1837,12 @@ mod tests {
     }
 
     #[test]
-    fn history_v4_round_trip_preserves_current_message_fields() {
+    fn history_v6_round_trip_preserves_current_message_fields() {
         let stored = vec![stored_message_fixture()];
-        let payload = encode_stored_messages(&stored).expect("v4 history should encode");
-        assert!(payload.starts_with(HISTORY_CACHE_V5_MAGIC));
+        let payload = encode_stored_messages(&stored).expect("v6 history should encode");
+        assert!(payload.starts_with(HISTORY_CACHE_V6_MAGIC));
 
-        let restored = decode_stored_messages(&payload).expect("v4 history should decode");
+        let restored = decode_stored_messages(&payload).expect("v6 history should decode");
         assert_eq!(restored.len(), 1);
         let restored = &restored[0];
         assert_eq!(restored.id, stored[0].id);
@@ -1783,21 +1861,129 @@ mod tests {
     }
 
     #[test]
-    fn history_v5_rejects_trailing_payload_bytes() {
+    fn history_v6_rejects_trailing_payload_bytes() {
         let mut payload = encode_stored_messages(&[stored_message_fixture()])
-            .expect("v5 history fixture should encode");
+            .expect("v6 history fixture should encode");
         payload.push(0);
 
         let error = decode_stored_messages(&payload)
             .map(|messages| messages.len())
-            .expect_err("v5 history must consume the complete payload");
+            .expect_err("v6 history must consume the complete payload");
         assert!(matches!(
             error,
             HistoryCacheReadError::InvalidSnapshot {
-                stage: "V5 payload",
+                stage: "V6 payload",
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn history_v5_loads_with_defaults_for_the_newer_fields() {
+        let current = stored_message_fixture();
+        let row = StoredMessageV5 {
+            id: "legacy-v5".to_string(),
+            sender: current.sender,
+            display_name: current.display_name,
+            content: current.content,
+            emote_lookup_channel: current.emote_lookup_channel,
+            emote_lookup_source_id: current.emote_lookup_source_id,
+            color: current.color,
+            badges: current.badges,
+            timestamp: 7,
+            user_id: current.user_id,
+            twitch_emotes_tag: current.twitch_emotes_tag,
+            reply_emote_offset: 3,
+            is_action: true,
+            reply_parent_msg_id: current.reply_parent_msg_id,
+            reply_parent_user_login: current.reply_parent_user_login,
+            reply_parent_display_name: current.reply_parent_display_name,
+            reply_parent_msg_body: current.reply_parent_msg_body,
+            reply_parent_user_id: current.reply_parent_user_id,
+            twitch_gifs_tag: Some("gifs".to_string()),
+        };
+        let mut payload = HISTORY_CACHE_V5_MAGIC.to_vec();
+        payload.extend(postcard::to_stdvec(&vec![row]).expect("v5 history should encode"));
+
+        let restored = decode_stored_messages(&payload)
+            .expect("v5 history should decode")
+            .pop()
+            .expect("one row");
+        assert_eq!(restored.id, "legacy-v5");
+        assert_eq!(restored.timestamp, 7);
+        assert_eq!(restored.reply_emote_offset, 3);
+        assert!(restored.is_action);
+        assert_eq!(restored.reply_parent_user_id.as_deref(), Some("456"));
+        assert_eq!(restored.twitch_gifs_tag.as_deref(), Some("gifs"));
+        assert_eq!(restored.reply_thread_root_id, None);
+        assert_eq!(restored.highlight, None);
+        assert!(!restored.is_shared_chat);
+    }
+
+    #[test]
+    fn cached_rows_keep_their_highlight_flags_and_thread() {
+        let message = ChatMessage {
+            id: Arc::from("row"),
+            sender: Arc::from("luna"),
+            reply: Some(ReplyInfo {
+                parent_msg_id: Arc::from("bob"),
+                parent_user_login: Arc::from("bob"),
+                thread_root_id: Some(Arc::from("root")),
+                ..Default::default()
+            }),
+            flags: MessageFlags {
+                highlight_type: Some(HighlightType::CustomPhrase {
+                    pattern: "drops".to_string(),
+                    color: Some("#112233".to_string()),
+                }),
+                is_first_message: true,
+                is_cheer: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let payload = encode_stored_messages(&[StoredMessage::from_chat_message(&message)])
+            .expect("history should encode");
+        let restored = decode_stored_messages(&payload)
+            .expect("history should decode")
+            .pop()
+            .expect("one row")
+            .into_chat_message("host", false);
+        assert_eq!(restored.flags.highlight_type, message.flags.highlight_type);
+        assert!(restored.flags.is_first_message && restored.flags.is_cheer);
+        assert!(!restored.flags.is_hype_chat);
+        assert_eq!(restored.reply, message.reply);
+    }
+
+    #[test]
+    fn cached_highlights_are_decided_again_for_the_signed_in_account() {
+        let restore = |saved: Option<HighlightType>, content: &str, sender: &str, parent: &str| {
+            let reply = ReplyInfo {
+                parent_user_login: Arc::from(parent),
+                ..Default::default()
+            };
+            restored_highlight(saved, content, sender, Some(&reply), "ann")
+        };
+        let mention = Some(HighlightType::Mention);
+        // An older format saved nothing; the name must stand alone.
+        assert_eq!(restore(None, "the channel", "luna", "bob"), None);
+        assert_eq!(restore(None, "hi ann", "luna", "bob"), mention);
+        assert_eq!(restore(None, "sure", "luna", "Ann"), mention);
+        assert_eq!(restore(None, "ann here", "ann", "ann"), None);
+        // Saved while another account was signed in.
+        assert_eq!(restore(mention.clone(), "hi bob", "luna", "bob"), None);
+        let joined = |username: &str| {
+            Some(HighlightType::ParticipatedReply {
+                username: username.to_string(),
+            })
+        };
+        assert_eq!(restore(joined("bob"), "sure", "luna", "dan"), None);
+        assert_eq!(restore(joined("ann"), "sure", "luna", "dan"), joined("ann"));
+        let own = Some(HighlightType::SelfMessage);
+        assert_eq!(restore(own.clone(), "hi", "luna", "dan"), None);
+        assert_eq!(restore(own.clone(), "hi", "ann", "dan"), own);
+        let first = Some(HighlightType::FirstMessage);
+        assert_eq!(restore(first.clone(), "hi", "luna", "dan"), first);
     }
 
     #[test]
