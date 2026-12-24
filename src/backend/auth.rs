@@ -33,6 +33,7 @@ const OAUTH_SCOPES: &[&str] = &[
     super::constants::TWITCH_WHISPER_MANAGE_SCOPE,
     "channel:moderate",
     "moderation:read",
+    "moderator:manage:announcements",
     "moderator:manage:automod",
     "moderator:manage:banned_users",
     "moderator:manage:chat_messages",
@@ -43,6 +44,7 @@ const OAUTH_SCOPES: &[&str] = &[
     "moderator:read:suspicious_users",
     "moderator:read:warnings",
     "moderator:manage:shield_mode",
+    "moderator:manage:shoutouts",
     "moderator:manage:suspicious_users",
     "moderator:manage:warnings",
     "channel:manage:broadcast",
@@ -61,15 +63,46 @@ const OAUTH_SCOPES: &[&str] = &[
     "channel:read:subscriptions",
     "user:read:blocked_users",
     "user:manage:blocked_users",
+    "user:manage:chat_color",
     "user:read:follows",
+    "user:read:moderated_channels",
     "user:read:subscriptions",
     "user:read:emotes",
     "clips:edit",
     "bits:read",
+    // The EventSub `channel.moderate` v2 topic needs these together with the
+    // moderation scopes above. A refresh never adds a scope, so they are
+    // requested in the same login as the rest.
+    "moderator:read:blocked_terms",
+    "moderator:read:moderators",
+    "moderator:read:unban_requests",
+    "moderator:read:vips",
+];
+
+/// Scopes that logins from older releases lack, with what each one enables.
+const RELOGIN_SCOPE_FEATURES: &[(&str, &str)] = &[
+    ("moderator:manage:announcements", "/announce"),
+    ("moderator:manage:shoutouts", "/shoutout"),
+    ("user:manage:chat_color", "name color changes"),
+    ("user:read:moderated_channels", "Cross-Ban"),
 ];
 
 pub(crate) fn oauth_scope_requested(scope: &str) -> bool {
     OAUTH_SCOPES.contains(&scope)
+}
+
+/// Whether a Helix 401 body names a missing scope, as in
+/// `{"message":"Missing scope: user:read:follows"}`.
+pub(crate) fn is_missing_scope(body: &str) -> bool {
+    body.to_ascii_lowercase().contains("missing scope")
+}
+
+/// What to tell the user when Helix rejected a request because this login
+/// predates the scope it needs. `None` for every other failure.
+pub(crate) fn missing_scope_advice(status: u16, body: &str) -> Option<&'static str> {
+    (status == 401 && is_missing_scope(body)).then_some(
+        "this Twitch login lacks the permission for it. Sign out and sign back in to Twitch in Echo, approve the requested permissions, then try again.",
+    )
 }
 
 /// Minimum scopes needed before Echo should present an account as usable.
@@ -1552,6 +1585,45 @@ pub async fn validate_token_with_user_id(token: &str) -> Result<Option<String>, 
     Ok(data.user_id)
 }
 
+/// The features a login cannot use until the user logs in again, or `None` when
+/// it was granted every scope behind them.
+fn features_needing_relogin(granted_scopes: &[String]) -> Option<String> {
+    let features: Vec<_> = RELOGIN_SCOPE_FEATURES
+        .iter()
+        .filter(|(scope, _)| !has_scope(granted_scopes, scope))
+        .map(|(_, feature)| *feature)
+        .collect();
+    (!features.is_empty()).then(|| features.join(", "))
+}
+
+/// Tell the user once per account and session that this login predates some
+/// features. The login stays valid: everything it was granted keeps working.
+fn notify_features_needing_relogin(token: &str, validation: &ValidateTokenResponse) {
+    static NOTIFIED_USER_IDS: LazyLock<Mutex<HashSet<String>>> =
+        LazyLock::new(|| Mutex::new(HashSet::new()));
+
+    let Some(user_id) = validation.user_id.as_deref() else {
+        return;
+    };
+    let Some(features) = features_needing_relogin(&validation.scopes) else {
+        return;
+    };
+    if !active_access_token_matches(token)
+        || !NOTIFIED_USER_IDS
+            .lock_or_recover()
+            .insert(user_id.to_string())
+    {
+        return;
+    }
+    crate::log_auth!(info, "Active login lacks scopes for: {}", features);
+    super::push_ui_action(super::UiAction::ShowWarningToast {
+        message: "Log in to Twitch again to use every feature".to_string(),
+        detail: Some(format!(
+            "This login predates the permissions for: {features}. Everything else keeps working. Log in again from Settings > General > Account."
+        )),
+    });
+}
+
 /// Validate a token and return the authorization capabilities EventSub needs.
 pub async fn validate_token_authorization(
     token: &str,
@@ -1559,6 +1631,7 @@ pub async fn validate_token_authorization(
     let Some(data) = fetch_token_validation(token).await? else {
         return Ok(None);
     };
+    notify_features_needing_relogin(token, &data);
 
     Ok(Some(TokenAuthorization {
         user_id: data.user_id,
@@ -2613,6 +2686,85 @@ mod startup_validation_retry_tests {
         assert_eq!(
             startup_validation_retry_delay(50),
             HOURLY_TOKEN_VALIDATION_INTERVAL
+        );
+    }
+}
+
+#[cfg(test)]
+mod oauth_scope_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn owned(scopes: &[&str]) -> Vec<String> {
+        scopes.iter().map(|scope| (*scope).to_string()).collect()
+    }
+
+    #[test]
+    fn every_scope_a_feature_needs_is_requested_but_never_required_to_log_in() {
+        for (scope, _) in RELOGIN_SCOPE_FEATURES {
+            assert!(oauth_scope_requested(scope), "{scope} is not requested");
+            assert!(!CORE_OAUTH_SCOPES.contains(scope));
+        }
+        // Each group is one alternative that `channel.moderate` v2 insists on.
+        for group in [
+            [
+                "moderator:read:blocked_terms",
+                "moderator:manage:blocked_terms",
+            ],
+            [
+                "moderator:read:chat_settings",
+                "moderator:manage:chat_settings",
+            ],
+            [
+                "moderator:read:unban_requests",
+                "moderator:manage:unban_requests",
+            ],
+            [
+                "moderator:read:banned_users",
+                "moderator:manage:banned_users",
+            ],
+            [
+                "moderator:read:chat_messages",
+                "moderator:manage:chat_messages",
+            ],
+            ["moderator:read:warnings", "moderator:manage:warnings"],
+            ["moderator:read:moderators", "moderator:read:moderators"],
+            ["moderator:read:vips", "moderator:read:vips"],
+        ] {
+            assert!(group.iter().any(|scope| oauth_scope_requested(scope)));
+        }
+    }
+
+    #[test]
+    fn an_older_login_stays_valid_and_lists_the_features_it_lacks() {
+        let older: Vec<_> = OAUTH_SCOPES
+            .iter()
+            .copied()
+            .filter(|scope| {
+                !RELOGIN_SCOPE_FEATURES
+                    .iter()
+                    .any(|(newer, _)| newer == scope)
+            })
+            .collect();
+        assert!(require_core_oauth_scopes(&owned(&older)).is_ok());
+        assert_eq!(
+            features_needing_relogin(&owned(&older)).as_deref(),
+            Some("/announce, /shoutout, name color changes, Cross-Ban")
+        );
+        assert_eq!(features_needing_relogin(&owned(OAUTH_SCOPES)), None);
+    }
+
+    #[test]
+    fn only_a_missing_scope_rejection_asks_for_a_new_login() {
+        let missing = r#"{"error":"Unauthorized","status":401,"message":"Missing scope: user:manage:chat_color"}"#;
+        assert!(missing_scope_advice(401, missing).is_some());
+        assert!(missing_scope_advice(403, missing).is_none());
+        assert!(
+            missing_scope_advice(
+                401,
+                r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#
+            )
+            .is_none()
         );
     }
 }

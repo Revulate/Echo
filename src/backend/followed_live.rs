@@ -383,7 +383,7 @@ async fn fetch_followed_live(
             // that remains is a permission problem only when Twitch names a
             // missing scope; anything else is retried like other failures.
             let body = crate::backend::http::error_body(response).await;
-            return Err(if is_missing_scope(&body) {
+            return Err(if crate::backend::auth::is_missing_scope(&body) {
                 FetchError::NeedsPermission
             } else {
                 FetchError::Transient("Twitch returned 401".to_string())
@@ -435,12 +435,6 @@ async fn fetch_followed_live(
 
     echo_core::followed_live::sort_by_viewers(&mut streams);
     Ok(Some(streams))
-}
-
-/// Whether a Helix 401 body names a missing scope, as in
-/// `{"message":"Missing scope: user:read:follows"}`.
-fn is_missing_scope(body: &str) -> bool {
-    body.to_ascii_lowercase().contains("missing scope")
 }
 
 fn followed_streams_url(user_id: &str, after: Option<&str>) -> Url {
@@ -524,15 +518,5 @@ mod tests {
             succeeded + SUCCESS_TTL
         ));
         assert!(!succeeded_recently(None, succeeded));
-    }
-
-    #[test]
-    fn followed_live_missing_scope_needs_the_scope_message() {
-        assert!(is_missing_scope(
-            r#"{"error":"Unauthorized","status":401,"message":"Missing scope: user:read:follows"}"#
-        ));
-        assert!(!is_missing_scope(
-            r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#
-        ));
     }
 }

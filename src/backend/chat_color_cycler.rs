@@ -62,6 +62,10 @@ static LAST_CYCLE_MS: AtomicU64 = AtomicU64::new(0);
 static NEXT_INDEX: AtomicUsize = AtomicUsize::new(0);
 static RAINBOW_STEP: AtomicUsize = AtomicUsize::new(0);
 
+/// The credential generation Twitch refused the color scope for. Requests stop
+/// until a login or account switch replaces it.
+static SCOPE_REJECTED_GENERATION: AtomicU64 = AtomicU64::new(u64::MAX);
+
 fn next_color(mode: ChatColorCycleMode, custom_palette: &[String]) -> String {
     match mode {
         ChatColorCycleMode::Rainbow => {
@@ -124,6 +128,10 @@ pub fn on_chat_message_sent() {
     {
         return;
     }
+    let credential_generation = crate::backend::auth::credential_generation();
+    if SCOPE_REJECTED_GENERATION.load(Ordering::Relaxed) == credential_generation {
+        return;
+    }
 
     let now_ms = EPOCH.elapsed().as_millis() as u64 + 1;
     let prev = LAST_CYCLE_MS.load(Ordering::Relaxed);
@@ -159,12 +167,47 @@ pub fn on_chat_message_sent() {
             "user_id": user_id,
             "color": color,
         });
-        let _ = send_helix_idempotent(&token, |token| {
+        let response = send_helix_idempotent(&token, |token| {
             TWITCH_HTTP_CLIENT
                 .put("https://api.twitch.tv/helix/chat/color")
                 .helix_auth(token)
                 .json(&body)
         })
         .await;
+        match response {
+            Ok(response) if response.status().is_success() => {}
+            Ok(response) => {
+                let status = response.status();
+                let text = crate::backend::http::error_body(response).await;
+                match crate::backend::auth::missing_scope_advice(status.as_u16(), &text) {
+                    Some(advice) => stop_until_next_login(credential_generation, advice),
+                    None => {
+                        crate::log_net!(debug, "Name color cycling was rejected ({})", status)
+                    }
+                }
+            }
+            Err(error) => crate::log_net!(
+                debug,
+                "Name color cycling request failed: {}",
+                crate::backend::http::error_kind(&error)
+            ),
+        }
+    });
+}
+
+/// Stop cycling for the login that lacks the scope, telling the user once.
+fn stop_until_next_login(credential_generation: u64, advice: &str) {
+    if SCOPE_REJECTED_GENERATION.swap(credential_generation, Ordering::Relaxed)
+        == credential_generation
+    {
+        return;
+    }
+    crate::log_net!(
+        warn,
+        "Name color cycling stopped: the login lacks the scope"
+    );
+    crate::backend::push_ui_action(crate::backend::UiAction::ShowWarningToast {
+        message: "Name color cycling stopped".to_string(),
+        detail: Some(format!("Echo cannot change your name color: {advice}")),
     });
 }

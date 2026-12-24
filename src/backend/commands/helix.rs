@@ -2525,10 +2525,7 @@ pub async fn cmd_color(args: &str) -> CommandResult {
         Ok(resp) => {
             let status = resp.status();
             let text = crate::backend::http::error_body(resp).await;
-            CommandResult::http_error(
-                status.as_u16(),
-                format!("Failed to change color to {color} ({status}): {text}"),
-            )
+            helix_rejection(status, &text, &format!("Failed to change color to {color}"))
         }
         Err(error) => CommandResult::DeliveryUnknown(format!("Color request failed: {error}")),
     }
@@ -2805,6 +2802,15 @@ async fn helix_failure(resp: reqwest::Response, token: &str, action: &str) -> Co
     let failure = format!("{action} failed");
     if let Some(error) = renewed_session_error(status, token, &text, &failure).await {
         return error;
+    }
+    helix_rejection(status, &text, &failure)
+}
+
+/// A definite Helix rejection as `"{failure} ({status}): {body}"`, or how to get
+/// the permission when this login lacks the scope.
+fn helix_rejection(status: reqwest::StatusCode, text: &str, failure: &str) -> CommandResult {
+    if let Some(advice) = crate::backend::auth::missing_scope_advice(status.as_u16(), text) {
+        return CommandResult::Error(format!("{failure}: {advice}"));
     }
     CommandResult::http_error(status.as_u16(), format!("{failure} ({status}): {text}"))
 }

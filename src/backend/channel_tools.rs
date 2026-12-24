@@ -302,9 +302,12 @@ pub async fn fetch_moderated_channels() -> Result<Vec<ModeratedChannel>, String>
         if !resp.status().is_success() {
             let status = resp.status();
             let text = crate::backend::http::error_body(resp).await;
-            return Err(format!(
-                "Moderated channels returned {status} (requires user:read:moderated_channels): {text}"
-            ));
+            return Err(
+                match crate::backend::auth::missing_scope_advice(status.as_u16(), &text) {
+                    Some(advice) => format!("Could not list the channels you moderate: {advice}"),
+                    None => format!("Moderated channels returned {status}: {text}"),
+                },
+            );
         }
 
         let parsed: HelixData<ModeratedChannelRow> = resp
