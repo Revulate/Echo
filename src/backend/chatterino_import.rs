@@ -672,6 +672,32 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
         }
     }
 
+    for (group, existing, imported, staged) in [
+        (
+            ImportGroup::LiveAlerts,
+            settings::get_live_alert_channels(),
+            &plan.live_alert_channels,
+            &mut collections.live_alert_channels,
+        ),
+        (
+            ImportGroup::LoggedChannels,
+            settings::get_logged_channels(),
+            &plan.logged_channels,
+            &mut collections.logged_channels,
+        ),
+    ] {
+        if !selection.includes(group) {
+            continue;
+        }
+        for channel in imported {
+            if is_new(&mut outcome, group, &existing, staged, |listed| {
+                listed == channel
+            }) {
+                staged.push(channel.clone());
+            }
+        }
+    }
+
     for (group, count) in [
         (ImportGroup::Tabs, tabs.len()),
         (ImportGroup::Highlights, collections.highlight_rules.len()),
@@ -685,6 +711,14 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
         (
             ImportGroup::DisplayOptions,
             collections.display_options.len(),
+        ),
+        (
+            ImportGroup::LiveAlerts,
+            collections.live_alert_channels.len(),
+        ),
+        (
+            ImportGroup::LoggedChannels,
+            collections.logged_channels.len(),
         ),
     ] {
         outcome.imported[group.index()] = count;
@@ -874,6 +908,23 @@ mod tests {
         assert!(staged.collections.filters.is_empty());
         assert!(staged.tabs[0].layout.filters_at_path(&[]).is_empty());
         assert_eq!(staged.outcome.skipped.len(), 2);
+    }
+
+    #[test]
+    fn channel_lists_import_each_channel_once() {
+        let mut request = request(Vec::new());
+        let mut plan = (*request.plan).clone();
+        plan.live_alert_channels = vec!["alpha".into(), "bravo".into(), "alpha".into()];
+        plan.logged_channels = vec!["alpha".into()];
+        request.plan = Arc::new(plan);
+        request.selection.set(ImportGroup::LoggedChannels, false);
+
+        let staged = stage(&request, &[]);
+        assert_eq!(staged.collections.live_alert_channels, ["alpha", "bravo"]);
+        assert!(staged.collections.logged_channels.is_empty());
+        let index = ImportGroup::LiveAlerts.index();
+        assert_eq!(staged.outcome.imported[index], 2);
+        assert_eq!(staged.outcome.repeated[index], 1);
     }
 
     #[test]

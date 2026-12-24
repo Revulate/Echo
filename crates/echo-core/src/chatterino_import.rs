@@ -51,10 +51,12 @@ pub enum ImportGroup {
     Commands,
     ModButtons,
     DisplayOptions,
+    LiveAlerts,
+    LoggedChannels,
 }
 
 impl ImportGroup {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 11;
 
     pub const ALL: [ImportGroup; Self::COUNT] = [
         ImportGroup::Tabs,
@@ -66,6 +68,8 @@ impl ImportGroup {
         ImportGroup::Commands,
         ImportGroup::ModButtons,
         ImportGroup::DisplayOptions,
+        ImportGroup::LiveAlerts,
+        ImportGroup::LoggedChannels,
     ];
 
     pub const fn index(self) -> usize {
@@ -83,6 +87,8 @@ impl ImportGroup {
             ImportGroup::Commands => "Custom commands",
             ImportGroup::ModButtons => "Moderation buttons",
             ImportGroup::DisplayOptions => "Chat display options",
+            ImportGroup::LiveAlerts => "Go-live notifications",
+            ImportGroup::LoggedChannels => "Channels to log",
         }
     }
 
@@ -98,6 +104,8 @@ impl ImportGroup {
             ImportGroup::Commands => "commands",
             ImportGroup::ModButtons => "mod-buttons",
             ImportGroup::DisplayOptions => "display-options",
+            ImportGroup::LiveAlerts => "live-alerts",
+            ImportGroup::LoggedChannels => "logged-channels",
         }
     }
 
@@ -122,6 +130,8 @@ impl ImportGroup {
             ImportGroup::Commands => ("command", "commands"),
             ImportGroup::ModButtons => ("moderation button", "moderation buttons"),
             ImportGroup::DisplayOptions => ("display option", "display options"),
+            ImportGroup::LiveAlerts => ("go-live channel", "go-live channels"),
+            ImportGroup::LoggedChannels => ("channel to log", "channels to log"),
         };
         format!("{count} {}", if count == 1 { one } else { many })
     }
@@ -371,6 +381,10 @@ pub struct ImportPlan {
     pub commands: Vec<ImportedCommand>,
     pub mod_buttons: Vec<ImportedModButton>,
     pub display_options: Vec<ImportedDisplayOption>,
+    /// Logins that notify when they go live.
+    pub live_alert_channels: Vec<String>,
+    /// Logins whose chat is logged when only chosen channels are.
+    pub logged_channels: Vec<String>,
     pub skipped: Vec<SkippedItem>,
     pub notes: Vec<ImportNote>,
     /// Size and modification time of the source files when they were read;
@@ -397,6 +411,8 @@ impl ImportPlan {
             ImportGroup::Commands => self.commands.len(),
             ImportGroup::ModButtons => self.mod_buttons.len(),
             ImportGroup::DisplayOptions => self.display_options.len(),
+            ImportGroup::LiveAlerts => self.live_alert_channels.len(),
+            ImportGroup::LoggedChannels => self.logged_channels.len(),
         }
     }
 
@@ -793,6 +809,8 @@ struct RawSettings {
     filtering: Option<Value>,
     moderation: Option<Value>,
     appearance: Option<Value>,
+    notifications: Option<Value>,
+    logging: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -854,6 +872,55 @@ fn parse_settings(plan: &mut ImportPlan, settings: &RawSettings) {
     parse_filters(plan, settings.filtering.as_ref());
     parse_mod_buttons(plan, settings.moderation.as_ref());
     parse_display_options(plan, settings.appearance.as_ref());
+    plan.live_alert_channels = parse_channel_list(
+        plan,
+        settings.notifications.as_ref(),
+        "twitch",
+        ImportGroup::LiveAlerts,
+        "Notified channel",
+        Value::as_str,
+    );
+    plan.logged_channels = parse_channel_list(
+        plan,
+        settings.logging.as_ref(),
+        "channels",
+        ImportGroup::LoggedChannels,
+        "Logged channel",
+        |entry| text(entry, "channelName"),
+    );
+    if !plan.logged_channels.is_empty() {
+        plan.note(
+            ImportGroup::LoggedChannels,
+            "Used while \"Log only the channels listed below\" is on.",
+        );
+    }
+}
+
+/// A list of channel names as lowercase logins. Names that are not Twitch
+/// channels, such as Chatterino's `/whispers`, are skipped.
+fn parse_channel_list(
+    plan: &mut ImportPlan,
+    parent: Option<&Value>,
+    key: &str,
+    group: ImportGroup,
+    what: &str,
+    name_of: fn(&Value) -> Option<&str>,
+) -> Vec<String> {
+    let mut channels = Vec::new();
+    for (index, entry) in entries(plan, parent, key, group, what).iter().enumerate() {
+        let Some(name) = name_of(entry).map(str::trim) else {
+            malformed(plan, group, what, index);
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        match normalize_twitch_login(name) {
+            Some(login) => channels.push(login),
+            None => plan.skip(group, name, "isn't a Twitch channel name"),
+        }
+    }
+    channels
 }
 
 /// Chatterino writes only what the user changed, and its defaults match
@@ -2131,6 +2198,28 @@ mod tests {
         );
         assert_eq!(plan.highlight_ignored_users.len(), 2);
         assert!(plan.highlight_ignored_users[1].regex);
+    }
+
+    #[test]
+    fn chatterino_import_reads_notified_and_logged_channels() {
+        let settings = r##"{
+            "notifications": {"twitch": ["Forsen", "#xqc", "", 7, "two words"]},
+            "logging": {"channels": [
+                {"channelName": "Forsen"}, {"channelName": "/whispers"}, {"other": 1}
+            ]}
+        }"##;
+        let plan = plan(Some(settings), None, None);
+        assert_eq!(plan.live_alert_channels, ["forsen", "xqc"]);
+        assert_eq!(plan.logged_channels, ["forsen"]);
+        assert_eq!(
+            skipped_reason(&plan, "Notified channel #4"),
+            "isn't in a format Echo understands"
+        );
+        for name in ["two words", "/whispers"] {
+            assert_eq!(skipped_reason(&plan, name), "isn't a Twitch channel name");
+        }
+        assert_eq!(plan.notes_for(ImportGroup::LoggedChannels).count(), 1);
+        assert_eq!(plan.skipped_in(ImportGroup::LoggedChannels).count(), 2);
     }
 
     #[test]

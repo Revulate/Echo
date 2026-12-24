@@ -6508,6 +6508,8 @@ pub struct ImportedCollections {
     pub custom_commands: Vec<CustomCommand>,
     pub mod_buttons: Vec<crate::backend::mod_buttons::ModButtonConfig>,
     pub display_options: Vec<ImportedDisplayOption>,
+    pub live_alert_channels: Vec<String>,
+    pub logged_channels: Vec<String>,
 }
 
 impl ImportedCollections {
@@ -6518,6 +6520,8 @@ impl ImportedCollections {
             && self.nicknames.is_empty()
             && self.custom_commands.is_empty()
             && self.mod_buttons.is_empty()
+            && self.live_alert_channels.is_empty()
+            && self.logged_channels.is_empty()
             && self.display_options.is_empty()
     }
 }
@@ -6562,6 +6566,16 @@ fn extend_collections(settings: &mut AppSettings, additions: ImportedCollections
     for option in &additions.display_options {
         apply_display_option(settings, option);
     }
+    for (list, channels) in [
+        (
+            &mut settings.live_alert_channels,
+            additions.live_alert_channels,
+        ),
+        (&mut settings.logged_channels, additions.logged_channels),
+    ] {
+        list.extend(channels);
+        normalize_channel_list(list);
+    }
 }
 
 /// The live settings with `additions` appended, for writing to disk before
@@ -6591,6 +6605,7 @@ pub fn append_collections(additions: ImportedCollections) {
         broadcast_settings_event(SettingsEvent::AnimationPerformanceChanged);
     }
     save_settings();
+    super::live_alerts::ensure_polling();
 }
 
 pub fn get_chatterino_import_prompt_dismissed() -> bool {
