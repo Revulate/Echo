@@ -1390,6 +1390,7 @@ async fn refresh_user_scoped_resources(
         return;
     }
     super::followed_live::warm_after_sign_in();
+    super::cheermotes::retry_after_sign_in();
 
     let session = match super::blocked_users::activate_auth_session(
         blocked_users_auth_epoch,

@@ -2,7 +2,8 @@
 //!
 //! A channel's set is fetched the first time one of its rows was sent with
 //! Bits. Until it arrives, and while signed out, the cheer words stay plain
-//! text; the rows that wait for it are parsed again once it is here.
+//! text; the rows that wait for it are parsed again once it is here. After a
+//! failed fetch, a later cheer, a reload of the channel or a sign-in asks again.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -85,6 +86,29 @@ impl ChannelSets {
         true
     }
 
+    /// Let the next load of `channel` fetch at once, however recently one
+    /// failed. Returns whether the channel ever needed its set.
+    fn allow_retry(&mut self, channel: &str) -> bool {
+        let Some(entry) = self.channels.get_mut(channel) else {
+            return false;
+        };
+        entry.retry_at = None;
+        true
+    }
+
+    /// The channels that needed their set and never got one, which may then be
+    /// fetched at once.
+    fn allow_retry_without_set(&mut self) -> Vec<String> {
+        self.channels
+            .iter_mut()
+            .filter(|(_, entry)| entry.set.is_none())
+            .map(|(channel, entry)| {
+                entry.retry_at = None;
+                channel.clone()
+            })
+            .collect()
+    }
+
     /// Store the outcome of a fetch; a failed one keeps the set the channel
     /// had. Returns whether rows can look different now.
     fn finish_load(&mut self, channel: &str, set: Option<CheermoteSet>, now: Instant) -> bool {
@@ -130,11 +154,20 @@ pub(crate) fn apply(slots: Vec<MessageSlot>, channel: &str, bits: u32) -> Vec<Me
     }
 }
 
-/// Fetch the set of `channel` again if it was ever needed.
+/// Fetch the set of `channel` again if it was ever needed, also when the last
+/// fetch has only just failed.
 pub(crate) fn refresh(channel: &str) {
     let channel = normalize_channel_key(channel);
-    let known = CHEERMOTES.lock().get(&channel).is_some();
-    if known {
+    let needed = CHEERMOTES.lock().allow_retry(&channel);
+    if needed {
+        load(channel);
+    }
+}
+
+/// Fetch the sets that rows wait for but could not be had before the sign-in.
+pub(crate) fn retry_after_sign_in() {
+    let waiting = CHEERMOTES.lock().allow_retry_without_set();
+    for channel in waiting {
         load(channel);
     }
 }
@@ -372,6 +405,33 @@ mod tests {
         sets.channels.remove("luna");
         assert!(!sets.finish_load("luna", Some(parse(RESPONSE)), now));
         assert!(sets.channels.is_empty(), "closed while loading");
+    }
+
+    #[test]
+    fn a_reload_asks_again_right_after_a_failure() {
+        let now = Instant::now();
+        let mut sets = ChannelSets::default();
+        assert!(!sets.allow_retry("luna"), "never needed");
+        assert!(sets.begin_load("luna", now));
+        assert!(!sets.finish_load("luna", None, now));
+        assert!(!sets.begin_load("luna", now), "just failed");
+        assert!(sets.allow_retry("luna"));
+        assert!(sets.begin_load("luna", now));
+
+        assert!(sets.allow_retry("luna"));
+        assert!(!sets.begin_load("luna", now), "already loading");
+    }
+
+    #[test]
+    fn a_sign_in_asks_again_for_the_channels_without_a_set() {
+        let now = Instant::now();
+        let mut sets = ChannelSets::default();
+        for (channel, set) in [("luna", None), ("sol", Some(parse(RESPONSE)))] {
+            assert!(sets.begin_load(channel, now));
+            sets.finish_load(channel, set, now);
+        }
+        assert_eq!(sets.allow_retry_without_set(), ["luna"]);
+        assert!(sets.begin_load("luna", now));
     }
 
     #[test]
