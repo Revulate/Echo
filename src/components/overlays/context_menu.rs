@@ -1977,7 +1977,8 @@ fn open_channel_items(login: &str, source_split_id: Option<SplitId>) -> Vec<Cont
 
 /// The channel roles a broadcaster can give or take.
 fn role_items(channel: &str, login: &str) -> Vec<ContextMenuItem> {
-    let changes: [(&str, fn(&str, &str)); 4] = [
+    type RoleChange = fn(&str, &str);
+    let changes: [(&str, RoleChange); 4] = [
         ("Mod", backend::bridge::mod_user),
         ("Unmod", backend::bridge::unmod_user),
         ("VIP", backend::bridge::vip_user),
