@@ -569,6 +569,21 @@ impl<'a> LayoutBuilder<'a> {
         }
     }
 
+    /// Flush the current text segment under a hitbox of `kind`. Does nothing
+    /// when no text is pending.
+    pub(super) fn flush_text_with_hitbox(&mut self, kind: &HitboxKind) {
+        let start_x = self.text_segment_start_x;
+        if self.flush_text_segment() {
+            self.hitboxes.push(HitboxRegion {
+                bounds: Bounds::new(
+                    point(px(start_x), px(self.current_y)),
+                    size(px(self.current_x - start_x), px(self.cached_line_height)),
+                ),
+                kind: kind.clone(),
+            });
+        }
+    }
+
     /// Add a hitbox GUARANTEED - even if text width is 0, creates a minimum clickable area
     /// This is critical for usernames and mentions to always be clickable
     pub(super) fn add_hitbox_guaranteed(&mut self, kind: HitboxKind) {

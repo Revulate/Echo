@@ -236,48 +236,83 @@ fn contains_url(text: &str) -> bool {
 
 #[inline]
 fn push_wrapped_non_whitespace_run(builder: &mut LayoutBuilder<'_>, run: &str, color: Hsla) {
-    let run_width = builder.measure_text_width(run, false);
-    let available_width = builder.right_boundary - builder.current_x;
+    push_wrapped_run(builder, run, color, false, None);
+}
 
-    if run_width > available_width && builder.current_x > MESSAGE_PADDING_LEFT {
-        builder.wrap_line();
-    }
+/// Append a run without whitespace. One that is wider than a line is broken at
+/// its break opportunities, and a stretch between two of them that is itself
+/// wider than a line at grapheme boundaries. With `link`, every line's share
+/// of the run gets its own hitbox of that kind.
+fn push_wrapped_run(
+    builder: &mut LayoutBuilder<'_>,
+    run: &str,
+    color: Hsla,
+    underline: bool,
+    link: Option<&HitboxKind>,
+) {
+    let run_width = builder.measure_text_width(run, false);
+    builder.wrap_unless_fits(run_width);
 
     let line_width = builder.right_boundary - builder.line_start_x;
     if run_width > line_width {
-        let breaks = find_break_opportunities(run);
-        if breaks.len() > 1 {
-            let mut start = 0;
-            for &break_pos in &breaks {
-                if break_pos == 0 || break_pos <= start {
-                    continue;
+        let mut start = 0;
+        // The end of the text is always the last opportunity.
+        for end in find_break_opportunities(run) {
+            let segment = &run[start..end];
+            start = end;
+            if builder.measure_text_width(segment, false) > line_width {
+                for grapheme in segment.graphemes(true) {
+                    push_run_piece(builder, grapheme, color, underline, link);
                 }
-                let segment = run.get(start..break_pos).unwrap_or("");
-                if segment.is_empty() {
-                    start = break_pos;
-                    continue;
-                }
-                let segment_width = builder.measure_text_width(segment, false);
-                builder.wrap_unless_fits(segment_width);
-                builder.add_text_run(segment, color, false, false);
-                start = break_pos;
-            }
-            if start < run.len() {
-                let remaining = run.get(start..).unwrap_or("");
-                let remaining_width = builder.measure_text_width(remaining, false);
-                builder.wrap_unless_fits(remaining_width);
-                builder.add_text_run(remaining, color, false, false);
-            }
-        } else {
-            for grapheme in run.graphemes(true) {
-                let grapheme_width = builder.measure_text_width(grapheme, false);
-                builder.wrap_unless_fits(grapheme_width);
-                builder.add_text_run(grapheme, color, false, false);
+            } else {
+                push_run_piece(builder, segment, color, underline, link);
             }
         }
     } else {
-        builder.add_text_run(run, color, false, false);
+        builder.add_text_run(run, color, false, underline);
     }
+    if let Some(link) = link {
+        builder.flush_text_with_hitbox(link);
+    }
+}
+
+/// Append one unbreakable piece of a run, on a new line if it does not fit.
+fn push_run_piece(
+    builder: &mut LayoutBuilder<'_>,
+    piece: &str,
+    color: Hsla,
+    underline: bool,
+    link: Option<&HitboxKind>,
+) {
+    let width = builder.measure_text_width(piece, false);
+    if builder.current_x + width > builder.right_boundary
+        && let Some(link) = link
+    {
+        builder.flush_text_with_hitbox(link);
+    }
+    builder.wrap_unless_fits(width);
+    builder.add_text_run(piece, color, false, underline);
+}
+
+/// Append a link, wrapped like any long run, with a hitbox for the whole URL
+/// over its part of every line.
+fn add_link(builder: &mut LayoutBuilder<'_>, url: &str, embed_id: u32) {
+    builder.flush_text_segment();
+    advance_before_link_like(builder);
+
+    let color = if crate::utils::is_url_opened(url) {
+        colors::opened_link()
+    } else {
+        colors::link()
+    };
+    let target = SharedString::from(url.to_string());
+    let link = HitboxKind::Url {
+        url: target.clone(),
+        display_text: target,
+        embed_id,
+    };
+    push_wrapped_run(builder, url, color, true, Some(&link));
+    builder.last_token_type = LastTokenType::Link;
 }
 
 /// Append one text fragment while preserving authored horizontal whitespace.
@@ -1023,33 +1058,12 @@ pub fn build_message_layout(
                     builder.flush_text_segment();
                     builder.last_token_type = LastTokenType::Link;
                 } else {
-                    builder.flush_text_segment();
-
-                    advance_before_link_like(&mut builder);
-
-                    let display = SharedString::from(url.clone());
-                    let url_width = builder.measure_text_width(&display, false);
-
-                    builder.wrap_unless_fits(url_width);
-
-                    let link_color = if crate::utils::is_url_opened(url) {
-                        colors::opened_link()
+                    let embed_id = if upload_success_url.is_some() {
+                        crate::backend::upload_history::UPLOAD_LINK_NO_PREVIEW
                     } else {
-                        colors::link()
+                        embed_id
                     };
-                    builder.add_text_run(&display, link_color, false, true);
-                    builder.add_hitbox(HitboxKind::Url {
-                        url: SharedString::from(url.clone()),
-                        display_text: display.clone(),
-                        embed_id: if upload_success_url.is_some() {
-                            crate::backend::upload_history::UPLOAD_LINK_NO_PREVIEW
-                        } else {
-                            embed_id
-                        },
-                    });
-
-                    builder.flush_text_segment();
-                    builder.last_token_type = LastTokenType::Link;
+                    add_link(&mut builder, url, embed_id);
                 }
             }
             SlotRenderUnit::Mention(username) => {
@@ -1895,17 +1909,159 @@ mod tests {
     }
 
     #[test]
-    fn long_url_wraps_and_preserves_source_text() {
+    fn a_long_text_run_wraps_and_preserves_source_text() {
         let run =
             "https://example.com/very/long/path/with-many-segments-and-query?abcdef=1234567890";
         let layout = layout_for_wrapped_run(run, MESSAGE_PADDING_LEFT + 72.0);
 
         assert!(
             layout.line_count > 1,
-            "expected URL to wrap onto multiple lines"
+            "expected the run to wrap onto multiple lines"
         );
         assert_eq!(layout.source_text, run);
         assert_eq!(layout.source_char_len(), run.chars().count());
+    }
+
+    #[test]
+    fn a_stretch_wider_than_the_line_breaks_between_its_neighbours() {
+        let run = format!("ab-{}-cd", "x".repeat(60));
+        let layout = layout_for_wrapped_run(&run, MESSAGE_PADDING_LEFT + 90.0);
+
+        assert_eq!(layout.source_text, run);
+        assert!(layout.shaped_lines.len() > 2);
+        for segment in &layout.segments {
+            if let LayoutSegment::Text { x, width, .. } = segment {
+                assert!(x + width <= MESSAGE_PADDING_LEFT + 90.0);
+            }
+        }
+    }
+
+    /// How far text sits below the top of a hitbox over it.
+    fn text_inset() -> f32 {
+        line_height() - crate::components::chat::canvas_renderer::layout::text_height()
+    }
+
+    /// Lay out `before`, a link to `url` and a trailing word, then check that
+    /// the link is whole in the copied text and that each of its lines stays
+    /// inside the split under a hitbox of its own. Returns the lines' count.
+    fn check_link_lines(before: &str, url: &str, width: f32) -> usize {
+        let right_boundary = width - MESSAGE_PADDING_RIGHT;
+        let mut builder = LayoutBuilder::new_with_y_offset(right_boundary, true, 0.0, None, false);
+        builder.set_x(150.0);
+        builder.mark_content_start();
+        push_text_segment(&mut builder, before, colors::text_primary());
+        add_link(&mut builder, url, 7);
+        push_text_segment(&mut builder, " after", colors::text_primary());
+        let mut layout = CanvasMessageLayout::new("link".to_string(), "test-channel");
+        builder.finalize(&mut layout);
+        assert_eq!(layout.source_text, format!("{before}{url} after"));
+
+        let hitboxes: Vec<_> = layout
+            .hitbox_regions
+            .iter()
+            .filter_map(|region| match &region.kind {
+                HitboxKind::Url {
+                    url: link,
+                    display_text,
+                    embed_id,
+                } => {
+                    assert_eq!(link.as_ref(), url);
+                    assert_eq!(display_text.as_ref(), url);
+                    assert_eq!(*embed_id, 7);
+                    Some(region.bounds)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut fragments = Vec::new();
+        for segment in &layout.segments {
+            let LayoutSegment::Text {
+                line_idx,
+                x,
+                y,
+                width: text_width,
+                ..
+            } = segment
+            else {
+                continue;
+            };
+            assert!(x + text_width <= right_boundary + 0.01);
+            let line = &layout.shaped_lines[*line_idx];
+            if line.gpui_runs.iter().any(|run| run.underline.is_some()) {
+                fragments.push((line.text.clone(), *x, *y, *text_width));
+            }
+        }
+        assert_eq!(hitboxes.len(), fragments.len());
+        for (bounds, (_, x, y, text_width)) in hitboxes.iter().zip(&fragments) {
+            assert!((bounds.origin.x.as_f32() - x).abs() < 0.01);
+            assert!((bounds.size.width.as_f32() - text_width).abs() < 0.01);
+            assert!((bounds.origin.y.as_f32() + text_inset() - y).abs() < 0.01);
+        }
+        let joined: String = fragments.iter().map(|(text, ..)| text.as_ref()).collect();
+        assert_eq!(joined, url);
+        fragments.len()
+    }
+
+    #[test]
+    fn a_long_link_wraps_with_a_hitbox_on_every_line() {
+        let playlist = "https://www.example.com/watch?v=abcdefghijk&list=PLabcdefghijklmnopqrstuvwxyz0123456789&index=12&pp=abcdef";
+        assert!(check_link_lines("look ", playlist, 300.0) > 2);
+
+        let token = format!("https://example.com/{}", "a1".repeat(100));
+        assert!(check_link_lines("look ", &token, 300.0) > 2);
+    }
+
+    #[test]
+    fn a_short_link_is_one_run_with_one_hitbox() {
+        assert_eq!(check_link_lines("", "https://example.com/a", 900.0), 1);
+    }
+
+    #[test]
+    fn a_wrapped_link_keeps_its_hitboxes_beside_tall_media() {
+        let url = format!("https://example.com/{}", "path/".repeat(20));
+        let mut layout = CanvasMessageLayout::new("tall-link".to_string(), "test-channel");
+        let mut builder = LayoutBuilder::new_with_y_offset(300.0, true, 0.0, None, false);
+        builder.set_x(200.0);
+        builder.mark_content_start();
+        let link = HitboxKind::Url {
+            url: url.clone().into(),
+            display_text: url.clone().into(),
+            embed_id: 0,
+        };
+        push_wrapped_run(&mut builder, &url, colors::link(), true, Some(&link));
+        let tall = builder.cached_line_height + 30.0;
+        builder.add_image(
+            "https://example.com/tall.png",
+            10.0,
+            tall,
+            false,
+            ImageType::Emote {
+                name: "tall".into(),
+                tooltip_meta: None,
+            },
+            None,
+        );
+        builder.finalize(&mut layout);
+
+        let text_y: Vec<f32> = layout
+            .segments
+            .iter()
+            .filter_map(|segment| match segment {
+                LayoutSegment::Text { y, .. } => Some(*y),
+                _ => None,
+            })
+            .collect();
+        let hitbox_y: Vec<f32> = layout
+            .hitbox_regions
+            .iter()
+            .filter(|region| matches!(region.kind, HitboxKind::Url { .. }))
+            .map(|region| region.bounds.origin.y.as_f32() + text_inset())
+            .collect();
+        assert!(text_y.len() > 2);
+        assert_eq!(text_y.len(), hitbox_y.len());
+        for (text, hitbox) in text_y.iter().zip(&hitbox_y) {
+            assert!((text - hitbox).abs() < 0.01, "{text_y:?} {hitbox_y:?}");
+        }
     }
 
     #[test]
