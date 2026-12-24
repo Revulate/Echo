@@ -39,13 +39,16 @@ pub(super) struct RowDecorations {
 }
 
 impl RowDecorations {
-    pub(super) fn from_settings() -> Self {
+    /// `see_through` is a canvas without a fill of its own. The veil is the
+    /// chat background, so it would darken such a canvas row by row instead of
+    /// fading the text.
+    pub(super) fn from_settings(see_through: bool) -> Self {
         Self {
             alternate_bg: crate::backend::settings::get_alternate_message_backgrounds()
                 .then(colors::bg_alternate_row),
             separator: crate::backend::settings::get_separate_messages()
                 .then(colors::border_subtle),
-            history_veil: crate::backend::settings::get_fade_message_history()
+            history_veil: (!see_through && crate::backend::settings::get_fade_message_history())
                 .then(colors::history_veil),
         }
     }

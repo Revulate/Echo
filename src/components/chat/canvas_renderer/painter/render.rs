@@ -281,7 +281,8 @@ impl Render for CanvasMessageList {
         }
 
         let paint_prep_start = RenderTimer::start(render_timing_enabled);
-        let row_decorations = super::direct_paint::RowDecorations::from_settings();
+        let row_decorations =
+            super::direct_paint::RowDecorations::from_settings(self.overlay_surface);
         let mut fallback_rows_animate = false;
         let animation_slot_owner = cx.entity_id().as_u64();
         {
@@ -370,6 +371,7 @@ impl Render for CanvasMessageList {
                         rows,
                         container_width,
                         paint_scroll_delta,
+                        row_decorations,
                         Rc::clone(&self.viewport_state.painted_animation_slots),
                         animation_slot_owner,
                     )
@@ -494,6 +496,7 @@ impl Render for CanvasMessageList {
                             paint_rows,
                             container_width,
                             0.0,
+                            row_decorations,
                             Rc::clone(&self.viewport_state.painted_animation_slots),
                             animation_slot_owner,
                         )

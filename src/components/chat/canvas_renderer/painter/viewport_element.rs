@@ -11,6 +11,7 @@ pub(super) fn render_visible_rows_viewport_element(
     rows: Arc<Vec<ViewportPaintRow>>,
     container_width: f32,
     scroll_delta_y: f32,
+    decorations: RowDecorations,
     animation_slots: Rc<RefCell<PaintedAnimationSlots>>,
     slot_owner: u64,
 ) -> impl IntoElement {
@@ -20,7 +21,7 @@ pub(super) fn render_visible_rows_viewport_element(
         scroll_delta_y,
         text_height(),
         colors::mention_bg(),
-        RowDecorations::from_settings(),
+        decorations,
         animation_slots,
         slot_owner,
     )
