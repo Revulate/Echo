@@ -641,9 +641,9 @@ impl ChannelPopup {
         });
     }
 
-    /// Give the keyboard to an open prompt, and back to the composer once a
-    /// prompt or the menu is gone. Both close themselves when something in them
-    /// is picked, so that is noticed here.
+    /// Give the keyboard to an open prompt, and back to the composer, or the
+    /// chat while signed out, once a prompt or the menu is gone. Both close
+    /// themselves when something in them is picked, so that is noticed here.
     fn sync_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (prompt_open, prompt_focus) = {
             let prompt = self.confirmation.read(cx);
@@ -655,11 +655,17 @@ impl ChannelPopup {
             }
             return;
         }
+        // What a closed prompt or menu leaves focused is no longer drawn, and
+        // keys sent there reach nothing in the popup.
+        let overlay_closed = prompt_focus.is_focused(window)
+            || (self.context_menu_focus.is_focused(window)
+                && !self.context_menu.read(cx).is_open());
         if !ChatInputRenderer::composer_accepts_input(&self.channel) {
             // Without a text field, the chat takes the scrolling and copy keys.
-            if window
-                .focused(cx)
-                .is_none_or(|focused| focused == self.input_focus)
+            if overlay_closed
+                || window
+                    .focused(cx)
+                    .is_none_or(|focused| focused == self.input_focus)
             {
                 let chat = self.chat_view.read(cx).canvas_list.clone();
                 let focus = chat.read(cx).focus_handle.clone();
@@ -667,9 +673,7 @@ impl ChannelPopup {
             }
             return;
         }
-        let menu_closed =
-            !self.context_menu.read(cx).is_open() && self.context_menu_focus.is_focused(window);
-        if menu_closed || prompt_focus.is_focused(window) || !self.input_was_focused {
+        if overlay_closed || !self.input_was_focused {
             self.input_was_focused = true;
             window.focus(&self.input_focus, cx);
         }
