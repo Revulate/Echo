@@ -2,6 +2,7 @@
 //! user listed in Windows.
 
 use super::Verdict;
+use std::ops::Range;
 use windows::System::UserProfile::GlobalizationPreferences;
 use windows::Win32::Foundation::S_OK;
 use windows::Win32::Globalization::{
@@ -108,20 +109,24 @@ impl Checker {
     /// because people mix languages in one message.
     pub(super) fn check(&self, word: &str) -> Verdict {
         let checkers = self.checkers_for(word);
-        let word = dictionary_form(word);
-        if checkers.is_empty() || checkers.iter().any(|checker| accepts(checker, &word)) {
-            return Verdict::Correct;
-        }
-        let mut lists: Vec<IEnumString> = checkers
+        let asked = dictionary_form(word);
+        let errors: Option<Vec<Range<usize>>> = checkers
             .iter()
-            // SAFETY: `word` is NUL-terminated and outlives the call.
-            .filter_map(|checker| unsafe { checker.Suggest(&word) }.ok())
+            .map(|checker| first_error(checker, &asked))
+            .collect();
+        let Some(errors) = errors.filter(|errors| !errors.is_empty()) else {
+            return Verdict::Correct;
+        };
+        let mut lists: Vec<Suggestions> = checkers
+            .iter()
+            .zip(errors)
+            .filter_map(|(checker, error)| Suggestions::ask(checker, word, &asked, error))
             .collect();
         // Every language's best guess comes before any second guess.
         let mut suggestions: Vec<String> = Vec::new();
         while !lists.is_empty() && suggestions.len() < MAX_SUGGESTIONS {
             lists.retain(|list| {
-                let Some(suggestion) = next_string(list) else {
+                let Some(suggestion) = list.next() else {
                     return false;
                 };
                 if !suggestions.contains(&suggestion) {
@@ -150,6 +155,41 @@ impl Checker {
                 "Could not add a word to the dictionary"
             );
         }
+    }
+}
+
+/// Replacements for a whole word in which one checker found an error.
+struct Suggestions {
+    /// Replacements for the wrong part, which is one side of the hyphen in a
+    /// word like "well-knwon".
+    parts: IEnumString,
+    before: String,
+    after: String,
+}
+
+impl Suggestions {
+    /// `error` is where `asked`, the dictionary form of `word`, is wrong.
+    fn ask(
+        checker: &ISpellChecker,
+        word: &str,
+        asked: &HSTRING,
+        error: Range<usize>,
+    ) -> Option<Self> {
+        let part = HSTRING::from_wide(asked.get(error.clone())?);
+        // Offsets into `asked` hold for `word` too: the apostrophes that
+        // differ are one UTF-16 unit each.
+        let word: Vec<u16> = word.encode_utf16().collect();
+        Some(Self {
+            before: String::from_utf16(word.get(..error.start)?).ok()?,
+            after: String::from_utf16(word.get(error.end..)?).ok()?,
+            // SAFETY: `part` is NUL-terminated and outlives the call.
+            parts: unsafe { checker.Suggest(&part) }.ok()?,
+        })
+    }
+
+    fn next(&self) -> Option<String> {
+        let part = next_string(&self.parts)?;
+        Some(format!("{}{part}{}", self.before, self.after))
     }
 }
 
@@ -189,18 +229,21 @@ fn script_of(word: &str) -> Option<&'static str> {
     scripts.all(|other| other == Some(script)).then_some(script)
 }
 
-/// Whether `checker` finds nothing wrong with `word`. A failing checker
-/// accepts everything.
-fn accepts(checker: &ISpellChecker, word: &HSTRING) -> bool {
+/// The UTF-16 range of the first error `checker` finds in `word`. A failing
+/// checker accepts everything.
+fn first_error(checker: &ISpellChecker, word: &HSTRING) -> Option<Range<usize>> {
     // SAFETY: `word` is NUL-terminated and outlives the call; `error` is a
     // valid out pointer.
-    unsafe {
-        let Ok(errors) = checker.Check(word) else {
-            return true;
-        };
+    let (start, length) = unsafe {
         let mut error = None;
-        errors.Next(&mut error) != S_OK
-    }
+        if checker.Check(word).ok()?.Next(&mut error) != S_OK {
+            return None;
+        }
+        let error = error?;
+        (error.StartIndex().ok()?, error.Length().ok()?)
+    };
+    let start = usize::try_from(start).ok()?;
+    Some(start..start.checked_add(usize::try_from(length).ok()?)?)
 }
 
 fn next_string(strings: &IEnumString) -> Option<String> {
@@ -249,6 +292,27 @@ mod tests {
         };
         assert_eq!(suggestions.first().map(String::as_str), Some("receive"));
         assert!(suggestions.len() <= MAX_SUGGESTIONS);
+        // Only one part of these is wrong, and the rest stays as it was typed.
+        for (before, typo, after, fixed) in [
+            ("well-", "knwon", "", "known"),
+            ("", "wierd", "-looking", "weird"),
+            ("don’t-", "recieve", "-it", "receive"),
+        ] {
+            let word = format!("{before}{typo}{after}");
+            let Verdict::Misspelled(suggestions) = checker.check(&word) else {
+                panic!("{word} has a typo");
+            };
+            assert!(
+                suggestions.contains(&format!("{before}{fixed}{after}")),
+                "{word}: {suggestions:?}"
+            );
+            assert!(
+                suggestions
+                    .iter()
+                    .all(|whole| whole.starts_with(before) && whole.ends_with(after)),
+                "{word}: {suggestions:?}"
+            );
+        }
         // Words in other scripts are not English typos.
         for word in ["привет", "γειά", "안녕"] {
             assert_eq!(checker.check(word), Verdict::Correct, "{word}");
