@@ -130,9 +130,12 @@ pub(super) fn retain_history_rows_not_buffered(messages: &mut Vec<ChatMessage>, 
     });
 }
 
+/// Merge history rows into the channel's buffer and return how many joined it.
+/// Those of them in `mention_ids` are offered to Activity Mentions.
 pub(super) async fn merge_visible_history_messages(
     channel: &str,
     messages: Vec<ChatMessage>,
+    mention_ids: &HashSet<Arc<str>>,
 ) -> usize {
     if READ_SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
         return 0;
@@ -237,6 +240,11 @@ pub(super) async fn merge_visible_history_messages(
                 track_visible_history_chatter(channel, message);
             }
         }
+        let mentions: Vec<ChatMessage> = messages
+            .iter()
+            .filter(|message| mention_ids.contains(&message.id))
+            .cloned()
+            .collect();
         buffer.merge_history(messages);
         if defer_visibility {
             inserted_ids.retain(|id| buffer.contains_id(id.as_ref()));
@@ -249,6 +257,7 @@ pub(super) async fn merge_visible_history_messages(
                 message_id.as_ref(),
             );
         }
+        record_history_mentions_visibility_commit_held(&visibility_commit, channel, mentions);
         drop(visibility_commit);
         return admitted;
     }
@@ -391,7 +400,7 @@ pub(super) async fn load_channel_history_async(channel: &str) {
         if local.is_empty() {
             return;
         }
-        let n = merge_visible_history_messages(channel, local).await;
+        let n = merge_visible_history_messages(channel, local, &HashSet::new()).await;
         if n > 0 && notify_visible_history_loaded(channel) {
             bump_chat_version();
             crate::diagnostics::startup_metrics::record(
@@ -421,11 +430,14 @@ pub(super) async fn load_channel_history_async(channel: &str) {
                 crate::log_irc!(
                     info,
                     "Loaded {} initial history messages for {} (immediate)",
-                    result.messages.len(),
+                    result.rows.messages.len(),
                     channel
                 );
 
-                if merge_visible_history_messages(channel, result.messages).await > 0 {
+                let rows = result.rows;
+                if merge_visible_history_messages(channel, rows.messages, &rows.mention_ids).await
+                    > 0
+                {
                     crate::backend::history_cache::persist_channel_history_soon(channel);
                 }
                 record_history_loaded_now(&channel_lower);
@@ -489,21 +501,21 @@ pub(super) async fn fill_in_missing_messages(channel: &str) -> Result<usize, Str
         disconnect_state.last_message_time_ms
     );
 
-    let fetched_msgs = match crate::backend::history::fetch_recent_messages_with_limit_tokenized(
+    let fetched = match crate::backend::history::fetch_recent_messages_with_limit_tokenized(
         &channel_lower,
         limit,
         false,
     )
     .await
     {
-        Ok(msgs) => msgs,
+        Ok(rows) => rows,
         Err(error) => {
             restore_channel_disconnect_state(&channel_lower, disconnect_state);
             return Err(error);
         }
     };
 
-    if fetched_msgs.is_empty() {
+    if fetched.messages.is_empty() {
         return Ok(0);
     }
 
@@ -513,7 +525,8 @@ pub(super) async fn fill_in_missing_messages(channel: &str) -> Result<usize, Str
         .unwrap_or_default();
 
     let disconnect_ts = disconnect_state.last_message_time_ms;
-    let gap_messages: Vec<ChatMessage> = fetched_msgs
+    let gap_messages: Vec<ChatMessage> = fetched
+        .messages
         .into_iter()
         .filter(|msg| msg.timestamp > disconnect_ts && !existing_ids.contains(&msg.id))
         .collect();
@@ -541,7 +554,8 @@ pub(super) async fn fill_in_missing_messages(channel: &str) -> Result<usize, Str
         return Ok(0);
     }
 
-    let gap_count = merge_visible_history_messages(&channel_lower, gap_messages).await;
+    let gap_count =
+        merge_visible_history_messages(&channel_lower, gap_messages, &fetched.mention_ids).await;
     if gap_count == 0 {
         crate::log_irc!(
             debug,

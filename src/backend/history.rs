@@ -15,6 +15,8 @@ use backon::Retryable;
 use chrono::Utc;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -47,8 +49,18 @@ const DEFAULT_LIMIT: u32 = 500;
 const HISTORY_EMOTE_PRELOAD_MESSAGE_LIMIT: usize = 80;
 const HISTORY_EMOTE_PRELOAD_URL_LIMIT: usize = 96;
 
-pub struct HistoryFetchResult {
+/// Rows of the recent-messages service, oldest first.
+#[derive(Default)]
+pub struct HistoryRows {
     pub messages: Vec<ChatMessage>,
+    /// Ids of the rows that belong in Activity Mentions.
+    pub mention_ids: HashSet<Arc<str>>,
+}
+
+pub struct HistoryFetchResult {
+    /// Rows of the local cache name no mentions: Activity took those in when
+    /// the rows first arrived.
+    pub rows: HistoryRows,
     pub cache_fallback_error: Option<String>,
 }
 
@@ -128,7 +140,9 @@ struct RecentMessagesResponse {
 
 /// Fetch recent messages with default limit (500)
 pub async fn fetch_recent_messages(channel: &str) -> Result<Vec<ChatMessage>, String> {
-    fetch_recent_messages_with_limit(channel, DEFAULT_LIMIT).await
+    fetch_recent_messages_with_limit_tokenized(channel, DEFAULT_LIMIT, true)
+        .await
+        .map(|rows| rows.messages)
 }
 
 pub(crate) fn apply_blocked_visibility(
@@ -172,8 +186,8 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
     // `merge_visible_history_messages`, which tokenizes once against the
     // channel's resolved emote catalogs and triggers history emote preloading.
     match fetch_recent_messages_with_limit_tokenized(channel, HISTORY_FETCH_LIMIT, false).await {
-        Ok(messages) if !messages.is_empty() => {
-            let count = messages.len();
+        Ok(rows) if !rows.messages.is_empty() => {
+            let count = rows.messages.len();
 
             crate::log_net!(
                 info,
@@ -183,7 +197,7 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
             );
 
             Ok(HistoryFetchResult {
-                messages,
+                rows,
                 cache_fallback_error: None,
             })
         }
@@ -201,7 +215,7 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
                     channel
                 );
                 Ok(HistoryFetchResult {
-                    messages: vec![],
+                    rows: HistoryRows::default(),
                     cache_fallback_error: None,
                 })
             } else {
@@ -213,7 +227,10 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
                     channel
                 );
                 Ok(HistoryFetchResult {
-                    messages: cached,
+                    rows: HistoryRows {
+                        messages: cached,
+                        ..Default::default()
+                    },
                     cache_fallback_error: None,
                 })
             }
@@ -243,7 +260,10 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
                     e
                 );
                 Ok(HistoryFetchResult {
-                    messages: cached,
+                    rows: HistoryRows {
+                        messages: cached,
+                        ..Default::default()
+                    },
                     cache_fallback_error: Some(e),
                 })
             }
@@ -251,23 +271,14 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
     }
 }
 
-/// Fetch recent messages with custom limit (for adaptive reconnect loading)
-/// Limit is clamped to API max of 800
-pub async fn fetch_recent_messages_with_limit(
-    channel: &str,
-    limit: u32,
-) -> Result<Vec<ChatMessage>, String> {
-    fetch_recent_messages_with_limit_tokenized(channel, limit, true).await
-}
-
-/// Fetch recent messages with custom limit, optionally skipping initial slot
-/// tokenization when the caller will filter and tokenize against resolved
-/// channel emote catalogs in a single pass.
+/// Fetch recent messages with custom limit (clamped to the API's 800),
+/// optionally skipping initial slot tokenization when the caller will filter
+/// and tokenize against resolved channel emote catalogs in a single pass.
 pub async fn fetch_recent_messages_with_limit_tokenized(
     channel: &str,
     limit: u32,
     tokenize: bool,
-) -> Result<Vec<ChatMessage>, String> {
+) -> Result<HistoryRows, String> {
     let clamped_limit = std::cmp::min(limit, 800);
     let custom_url = crate::backend::settings::get_recent_messages_url();
     let custom_base = custom_url.trim().trim_end_matches('/');
@@ -345,18 +356,22 @@ pub async fn fetch_recent_messages_with_limit_tokenized(
         let username_lower = super::settings::get_username_lowercase();
         let channel_arc: std::sync::Arc<str> = std::sync::Arc::from(channel_owned.as_str());
         let mut messages = Vec::with_capacity(raw_messages.len());
+        let mut mention_ids = HashSet::new();
 
         for raw in raw_messages {
             match twitch_irc::message::IRCMessage::parse(&raw) {
                 Ok(msg) => {
-                    if let Some(chat_msg) = convert_history_irc_message(
+                    if let Some((message, in_mentions)) = convert_history_irc_message(
                         msg,
                         &channel_owned,
                         &channel_arc,
                         &username_lower,
                         tokenize,
                     ) {
-                        messages.push(chat_msg);
+                        if in_mentions {
+                            mention_ids.insert(message.id.clone());
+                        }
+                        messages.push(message);
                     }
                 }
                 Err(e) => {
@@ -365,7 +380,10 @@ pub async fn fetch_recent_messages_with_limit_tokenized(
             }
         }
 
-        apply_blocked_visibility(messages, &channel_owned)
+        HistoryRows {
+            messages: apply_blocked_visibility(messages, &channel_owned),
+            mention_ids,
+        }
     })
     .await
     .map_err(|err| format!("History parse task failed: {err}"))
@@ -468,7 +486,7 @@ pub async fn parse_raw_irc_message_for_channel(raw: &str, channel: &str) -> Opti
     let msg = twitch_irc::message::IRCMessage::parse(raw).ok()?;
     let username_lower = super::settings::get_username_lowercase();
     let channel_arc: std::sync::Arc<str> = std::sync::Arc::from(channel);
-    let message = convert_irc_message(
+    let (message, _) = convert_irc_message(
         msg,
         channel,
         &channel_arc,
@@ -479,13 +497,14 @@ pub async fn parse_raw_irc_message_for_channel(raw: &str, channel: &str) -> Opti
     apply_blocked_visibility(vec![message], channel).pop()
 }
 
+/// The row, and whether it belongs in Activity Mentions.
 fn convert_history_irc_message(
     msg: twitch_irc::message::IRCMessage,
     channel: &str,
     channel_arc: &std::sync::Arc<str>,
     username_lower: &str,
     tokenize: bool,
-) -> Option<ChatMessage> {
+) -> Option<(ChatMessage, bool)> {
     if super::history_filter::is_history_state_only_command(&msg.command) {
         return None;
     }
@@ -507,7 +526,7 @@ fn convert_irc_message(
     username_lower: &str,
     tokenize: bool,
     source: MessageSource,
-) -> Option<ChatMessage> {
+) -> Option<(ChatMessage, bool)> {
     match msg.command.as_str() {
         "PRIVMSG" => {
             // The login, as live rows have it: a localized display name is not one.
@@ -605,7 +624,7 @@ fn convert_irc_message(
                 return None;
             }
             // Only the row's look: history plays no sound and sends no alert.
-            let (decision, _) = rules.decide_highlight(false);
+            let (decision, in_mentions) = rules.decide_highlight(false);
 
             let source_room_id = tag_value(&msg, "source-room-id");
             let source_broadcaster_login = tag_value(&msg, "source-broadcaster-user-login");
@@ -681,7 +700,7 @@ fn convert_irc_message(
                 display_name.into()
             };
 
-            Some(ChatMessage {
+            let message = ChatMessage {
                 id: id.into(),
                 channel: std::sync::Arc::clone(channel_arc),
                 emote_lookup_channel: (emote_lookup_channel != channel)
@@ -722,10 +741,12 @@ fn convert_irc_message(
                 } else {
                     reply_mention_strip_len
                 },
-            })
+            };
+            Some((message, in_mentions))
         }
-        "USERNOTICE" => convert_history_usernotice(&msg, channel, channel_arc, tokenize, source),
-        _ => convert_fake_system_event(&msg, channel),
+        "USERNOTICE" => convert_history_usernotice(&msg, channel, channel_arc, tokenize, source)
+            .map(|message| (message, false)),
+        _ => convert_fake_system_event(&msg, channel).map(|message| (message, false)),
     }
 }
 
@@ -966,6 +987,7 @@ mod tests {
             false,
             source,
         )
+        .map(|(message, _)| message)
     }
 
     /// A PRIVMSG line from `login`, whose display name is localized.
@@ -1118,6 +1140,25 @@ mod tests {
         let matched = highlight("luna", plain, "a histphrase here");
         settings::remove_highlight_rule(&rule.id);
         assert!(matches!(matched, Some(HighlightType::CustomPhrase { .. })));
+    }
+
+    #[test]
+    fn only_mentions_among_history_rows_are_offered_to_activity() {
+        let in_mentions = |text: &str| {
+            let message = twitch_irc::message::IRCMessage::parse(&privmsg("luna", "bits=1", text))
+                .expect("valid IRC line");
+            convert_history_irc_message(
+                message,
+                CHANNEL,
+                &std::sync::Arc::from(CHANNEL),
+                "me_login",
+                false,
+            )
+            .expect("a visible row")
+            .1
+        };
+        assert!(in_mentions("hello me_login"));
+        assert!(!in_mentions("hello"), "highlighted for its bits only");
     }
 
     #[test]

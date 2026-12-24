@@ -1845,6 +1845,7 @@ pub fn unread_global_mention_keys() -> HashSet<(String, String)> {
 /// Clear the retained Activity Mentions history.
 pub fn clear_global_mentions() {
     crate::backend::irc::GLOBAL_MENTIONS.write().clear();
+    crate::backend::irc::forget_history_mentions();
     crate::backend::irc::clear_global_mention_unread();
     crate::state::ui_invalidation::request(
         crate::state::ui_invalidation::UiInvalidation::TopBarState,
@@ -1862,6 +1863,7 @@ pub fn remove_global_mention(channel: &str, message_id: &str) -> bool {
     });
     let changed = mentions.len() != before;
     if changed {
+        crate::backend::irc::forget_history_mention(&channel, message_id);
         crate::backend::irc::remove_global_mention_unread(&channel, message_id);
         crate::state::ui_invalidation::request(
             crate::state::ui_invalidation::UiInvalidation::TopBarState,

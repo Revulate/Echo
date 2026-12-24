@@ -1051,6 +1051,7 @@ fn clear_channel_runtime_state(channel: &str) {
         .lock()
         .retain(|(channel, _), _| channel != &channel_norm);
     forget_channel_threads(&channel_norm);
+    drop_waiting_history_mentions(&channel_norm);
 
     {
         let mut mentions = GLOBAL_MENTIONS.write();
@@ -1317,11 +1318,14 @@ fn handle_session_channel_joined(channel: String, announce: bool) {
                 crate::log_irc!(
                     info,
                     "Loaded {} initial history messages for {} (streaming)",
-                    result.messages.len(),
+                    result.rows.messages.len(),
                     channel
                 );
 
-                if merge_visible_history_messages(&channel, result.messages).await > 0 {
+                let rows = result.rows;
+                if merge_visible_history_messages(&channel, rows.messages, &rows.mention_ids).await
+                    > 0
+                {
                     crate::backend::history_cache::persist_channel_history_soon(&channel);
                 }
                 record_history_loaded_now(&channel);
