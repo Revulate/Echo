@@ -22,8 +22,9 @@ pub(super) struct MisspelledWord {
 
 /// The spelling of one split's draft.
 pub(super) struct ComposerSpelling {
+    text: String,
     /// The preview resolved for the draft. A new one stands for new text,
-    /// another channel or other emotes.
+    /// another channel, other emotes or another layout.
     draft: Arc<DraftPreview>,
     /// Where the last edit left the caret, until it moves. The word there is
     /// still being typed.
@@ -33,6 +34,18 @@ pub(super) struct ComposerSpelling {
     misspelled: Option<Arc<[MisspelledWord]>>,
     /// Asks about the words without a verdict. Dropping it cancels the wait.
     _check: Option<Task<()>>,
+}
+
+impl ComposerSpelling {
+    /// [`Self::typing_at`] once the draft is `text` with the caret at
+    /// `cursor`.
+    fn typing_at(&self, text: &str, cursor: usize) -> Option<usize> {
+        if self.text == text {
+            self.typing_at.filter(|typing_at| *typing_at == cursor)
+        } else {
+            Some(cursor)
+        }
+    }
 }
 
 impl ChatInputRenderer {
@@ -54,16 +67,9 @@ impl ChatInputRenderer {
 
         let revision = spellcheck::revision();
         let previous = self.spelling.get(&split_id);
-        let edited = previous.is_some_and(|spelling| !Arc::ptr_eq(&spelling.draft, draft));
-        let typing_at = if edited {
-            Some(cursor)
-        } else {
-            previous
-                .and_then(|spelling| spelling.typing_at)
-                .filter(|typing_at| *typing_at == cursor)
-        };
+        let typing_at = previous.and_then(|spelling| spelling.typing_at(text, cursor));
         if let Some(spelling) = previous
-            && !edited
+            && Arc::ptr_eq(&spelling.draft, draft)
             && spelling.revision == revision
             && spelling.typing_at == typing_at
         {
@@ -81,6 +87,7 @@ impl ChatInputRenderer {
         self.spelling.insert(
             split_id,
             ComposerSpelling {
+                text: text.to_string(),
                 draft: Arc::clone(draft),
                 typing_at,
                 revision,
@@ -178,6 +185,28 @@ fn is_name(channel: &str, text: &str, word: &DraftWord) -> bool {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn only_an_edit_makes_the_word_at_the_caret_one_being_typed() {
+        let spelling = |typing_at| ComposerSpelling {
+            text: "i recieve it".to_string(),
+            draft: Arc::new(DraftPreview {
+                items: Vec::new(),
+                overflow_count: 0,
+            }),
+            typing_at,
+            revision: 0,
+            misspelled: None,
+            _check: None,
+        };
+        // The caret rests in a word. A review for other emotes or another
+        // layout brings the same text.
+        assert_eq!(spelling(None).typing_at("i recieve it", 5), None);
+        assert_eq!(spelling(None).typing_at("i recieves it", 9), Some(9));
+        // The word stays the one being typed until the caret moves.
+        assert_eq!(spelling(Some(9)).typing_at("i recieve it", 9), Some(9));
+        assert_eq!(spelling(Some(9)).typing_at("i recieve it", 5), None);
+    }
 
     #[test]
     fn the_word_being_typed_and_names_are_not_asked_about() {
