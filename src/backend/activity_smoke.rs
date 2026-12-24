@@ -88,6 +88,7 @@ pub fn seed() -> ActivitySmokeFixture {
     GLOBAL_MENTIONS
         .write()
         .push_back((mention_channel.clone(), mention));
+    crate::backend::irc::notify_mentions_changed();
     crate::backend::irc::mark_global_mention_unread(&mention_channel, &mention_id);
 
     let inserted_whisper = whispers::insert_activity_smoke_thread(
@@ -141,6 +142,7 @@ pub fn cleanup(fixture: &ActivitySmokeFixture) -> ActivitySmokeSnapshot {
     GLOBAL_MENTIONS.write().retain(|(channel, message)| {
         channel != &fixture.mention_channel || message.id.as_ref() != fixture.mention_id.as_str()
     });
+    crate::backend::irc::notify_mentions_changed();
     crate::backend::irc::remove_global_mention_unread(
         &fixture.mention_channel,
         &fixture.mention_id,

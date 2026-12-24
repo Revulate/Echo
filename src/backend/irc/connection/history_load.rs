@@ -455,6 +455,8 @@ pub(super) fn notify_visible_history_loaded(channel: &str) -> bool {
         channel,
         crate::backend::observers::ChannelEvent::HistoryLoaded(messages_for_observers),
     );
+    // The channel's emotes are known by now.
+    parse_restored_mentions(Some(channel.to_lowercase()));
     if blocked_rows_changed {
         dispatch_blocked_channel_refreshes(HashSet::from([channel.to_lowercase()]));
     }

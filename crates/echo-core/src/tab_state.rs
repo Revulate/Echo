@@ -169,6 +169,12 @@ pub struct TabState {
     pub always_show: bool,
 }
 
+/// The name a tab shows for a layout value.
+fn channel_label(channel: &str) -> String {
+    crate::channel_identity::special_channel_label(channel)
+        .map_or_else(|| channel.to_string(), str::to_string)
+}
+
 impl TabState {
     /// Create a new tab with a single placeholder pane
     pub fn new() -> Self {
@@ -218,22 +224,9 @@ impl TabState {
         if channels.is_empty() {
             "New tab".to_string()
         } else if channels.len() == 1 {
-            if crate::channel_identity::is_watching_channel(&channels[0]) {
-                "Watching".to_string()
-            } else if crate::channel_identity::is_whispers_channel(&channels[0]) {
-                "Whispers".to_string()
-            } else {
-                channels[0].clone()
-            }
+            channel_label(&channels[0])
         } else {
-            let first = if crate::channel_identity::is_watching_channel(&channels[0]) {
-                "Watching".to_string()
-            } else if crate::channel_identity::is_whispers_channel(&channels[0]) {
-                "Whispers".to_string()
-            } else {
-                channels[0].clone()
-            };
-            format!("{} +{}", first, channels.len() - 1)
+            format!("{} +{}", channel_label(&channels[0]), channels.len() - 1)
         }
     }
 
@@ -257,7 +250,8 @@ impl TabState {
     /// Unlike [`Self::channels`], this keeps duplicate leaves and their exact
     /// split paths. The paths let tab-level affordances focus the intended
     /// split without guessing from a channel name, while the labels preserve
-    /// the user-facing identity of virtual Watching and Whispers leaves.
+    /// the user-facing identity of virtual Watching, Whispers and Mentions
+    /// leaves.
     pub fn channel_targets(&self) -> Vec<(Vec<usize>, String)> {
         fn walk(node: &SplitNode, path: &mut Vec<usize>, targets: &mut Vec<(Vec<usize>, String)>) {
             match node {
@@ -266,14 +260,7 @@ impl TabState {
                         return;
                     }
 
-                    let label = if crate::channel_identity::is_watching_channel(channel) {
-                        "Watching".to_string()
-                    } else if crate::channel_identity::is_whispers_channel(channel) {
-                        "Whispers".to_string()
-                    } else {
-                        channel.clone()
-                    };
-                    targets.push((path.clone(), label));
+                    targets.push((path.clone(), channel_label(channel)));
                 }
                 SplitNode::Split { children, .. } => {
                     for (idx, child) in children.iter().enumerate() {

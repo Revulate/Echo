@@ -1,8 +1,8 @@
 //! GPUI-free identity policy for Echo's virtual channel leaves.
 //!
 //! A layout leaf can hold an ordinary Twitch login, the stable Watching
-//! sentinel, or the Whispers channel. The two sentinel predicates are pure, so
-//! they live here directly. Resolving the Watching sentinel to the login the
+//! sentinel, the Whispers channel, or the Mentions feed. Their predicates are
+//! pure, so they live here directly. Resolving the Watching sentinel to the login the
 //! browser currently reports is a runtime lookup, so the root installs it as a
 //! port; without an installed port a Watching leaf simply resolves to nothing,
 //! which is also what it does before the browser reports a selection.
@@ -14,6 +14,9 @@ pub const WATCHING_CHANNEL: &str = "__echo_watching__";
 
 /// Stable channel name for the Whispers leaf.
 pub const WHISPERS_CHANNEL: &str = "whispers";
+
+/// Stable persisted layout value for the Mentions leaf.
+pub const MENTIONS_CHANNEL: &str = "__echo_mentions__";
 
 static CURRENT_WATCHING_CHANNEL: OnceLock<fn() -> Option<String>> = OnceLock::new();
 
@@ -33,6 +36,31 @@ pub fn is_whispers_channel(channel: &str) -> bool {
         .trim()
         .trim_start_matches('#')
         .eq_ignore_ascii_case(WHISPERS_CHANNEL)
+}
+
+/// Whether this layout value addresses the Mentions feed.
+pub fn is_mentions_channel(channel: &str) -> bool {
+    channel.trim_start_matches('#') == MENTIONS_CHANNEL
+}
+
+/// Whether this layout value shows one of Echo's own feeds, Whispers or
+/// Mentions, instead of a Twitch room. There is nothing to join, fetch,
+/// moderate or count as live behind it.
+pub fn is_feed_channel(channel: &str) -> bool {
+    is_whispers_channel(channel) || is_mentions_channel(channel)
+}
+
+/// The name shown for a layout value that is not a Twitch login.
+pub fn special_channel_label(channel: &str) -> Option<&'static str> {
+    if is_watching_channel(channel) {
+        Some("Watching")
+    } else if is_whispers_channel(channel) {
+        Some("Whispers")
+    } else if is_mentions_channel(channel) {
+        Some("Mentions")
+    } else {
+        None
+    }
 }
 
 /// The normalized Twitch login currently selected for the Watching leaf.
@@ -73,8 +101,7 @@ pub fn channel_key_cow(channel: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel_key_cow, normalize_channel_key};
-    use std::borrow::Cow;
+    use super::*;
 
     const INPUTS: &[&str] = &[
         "",
@@ -87,6 +114,26 @@ mod tests {
         "ﬁx",
         "#İstanbul",
     ];
+
+    #[test]
+    fn feeds_and_logins_are_told_apart() {
+        for (channel, feed, label) in [
+            (MENTIONS_CHANNEL, true, Some("Mentions")),
+            ("#Whispers", true, Some("Whispers")),
+            (WATCHING_CHANNEL, false, Some("Watching")),
+            // A real Twitch login, which stays an ordinary channel.
+            ("mentions", false, None),
+            ("forsen", false, None),
+        ] {
+            assert_eq!(is_feed_channel(channel), feed, "{channel}");
+            assert_eq!(special_channel_label(channel), label, "{channel}");
+        }
+        assert_eq!(
+            normalize_channel_key(MENTIONS_CHANNEL),
+            MENTIONS_CHANNEL,
+            "layout and chat state use one key"
+        );
+    }
 
     #[test]
     fn key_strips_every_leading_hash_and_lowercases_ascii() {

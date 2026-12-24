@@ -104,10 +104,17 @@ pub(crate) fn apply_blocked_user_filter_to_buffers_visibility_commit_held(
         return HashSet::new();
     }
 
-    let channels: Vec<String> = CHAT_MESSAGES
+    let mut channels: HashSet<String> = CHAT_MESSAGES
         .iter()
         .map(|entry| entry.key().clone())
         .collect();
+    // Restored mentions may be from channels that are not open.
+    channels.extend(
+        GLOBAL_MENTIONS
+            .read()
+            .iter()
+            .map(|(channel, _)| channel.to_lowercase()),
+    );
     let expected_changed_channels: HashSet<String> = channels
         .iter()
         .filter(|channel| blocked_user_filter_would_change_channel(channel, &policy))
@@ -167,6 +174,7 @@ pub(crate) fn notify_blocked_resident_visibility_revoked() {
         .collect();
     mark_blocked_channel_refresh_handoff(&channels);
     dispatch_blocked_channel_refreshes(channels);
+    notify_mentions_changed();
 }
 
 pub(super) fn remove_pending_blocked_visibility_rows(
@@ -288,6 +296,7 @@ pub(crate) fn dispatch_blocked_visibility_effects(effects: BlockedVisibilityEffe
         crate::backend::history_cache::schedule_visible_channel_history_persist(channel);
     }
     dispatch_blocked_channel_refreshes(effects.channels);
+    notify_mentions_changed();
     if !effects.whispers.is_empty() {
         crate::state::ui_invalidation::request(
             crate::state::ui_invalidation::UiInvalidation::TopBarState,
@@ -386,6 +395,10 @@ pub(super) fn apply_blocked_user_filter_to_channel_with_policy(
 
     if mentions_changed {
         reconcile_global_mention_unread();
+        mark_blocked_channel_refresh_handoff(&HashSet::from([
+            echo_core::channel_identity::MENTIONS_CHANNEL.to_string(),
+        ]));
+        notify_mentions_changed();
     }
 
     if result.removed > 0 || result.mutated > 0 {

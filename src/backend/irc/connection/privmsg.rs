@@ -496,21 +496,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     mark_channel_tab_activity(&msg.channel_login, tab_activity, &chat_msg);
 
     if is_mention_activity {
-        let evicted = {
-            let mut mentions = GLOBAL_MENTIONS.write();
-            let evicted = (mentions.len() >= MAX_ACTIVITY_MENTIONS)
-                .then(|| mentions.pop_front())
-                .flatten();
-            mentions.push_back((msg.channel_login.clone(), chat_msg.clone()));
-            evicted
-        };
-        if let Some((evicted_channel, evicted_message)) = evicted {
-            remove_global_mention_unread(&evicted_channel, evicted_message.id.as_ref());
-        }
-        mark_global_mention_unread(&msg.channel_login, chat_msg.id.as_ref());
-        crate::state::ui_invalidation::request(
-            crate::state::ui_invalidation::UiInvalidation::TopBarState,
-        );
+        push_mention(msg.channel_login.clone(), chat_msg.clone());
     }
 
     let slots_for_preload = Arc::clone(&chat_msg.slots);

@@ -324,8 +324,10 @@ pub(super) fn moderation_row_filter_verdict(
 /// Tell the channel's views which rows a moderator removed. A filtered split
 /// shows rows this channel's buffer has dropped, and the stream overlay may
 /// show a reply that quotes a message the buffer does not hold; no buffered
-/// row says that those were removed.
+/// row says that those were removed. The retained mentions among them are marked
+/// too: they outlive the channel's buffer.
 fn notify_rows_removed(channel_key: &str, removed: RemovedRows) {
+    mark_mentions_removed(channel_key, &removed);
     crate::backend::observers::get_observer_registry().notify(
         channel_key,
         crate::backend::observers::ChannelEvent::RowsRemoved(removed),

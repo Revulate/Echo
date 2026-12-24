@@ -408,7 +408,7 @@ impl TwitchBadgeCache {
         }
         self.ffz_channel_badges.insert(channel_login.clone(), next);
 
-        crate::backend::observers::get_observer_registry().notify(
+        crate::backend::observers::notify_decorations_changed(
             &channel_login,
             crate::backend::observers::ChannelEvent::BadgeDecorationsChanged,
         );
@@ -508,7 +508,7 @@ impl TwitchBadgeCache {
             TWITCH_BADGE_CACHE.bttv_pro_loading.remove(&user_id);
 
             if changed {
-                crate::backend::observers::get_observer_registry().notify(
+                crate::backend::observers::notify_decorations_changed(
                     &channel_login,
                     crate::backend::observers::ChannelEvent::UserDecorationsChanged {
                         user_login: Arc::from(user_login.to_ascii_lowercase()),
@@ -726,7 +726,7 @@ impl TwitchBadgeCache {
             publish();
         }
         if changed {
-            crate::backend::observers::get_observer_registry().notify(
+            crate::backend::observers::notify_decorations_changed(
                 cache_key,
                 crate::backend::observers::ChannelEvent::BadgeDecorationsChanged,
             );

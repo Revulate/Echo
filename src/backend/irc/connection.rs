@@ -1066,7 +1066,12 @@ fn clear_channel_runtime_state(channel: &str) {
 
     {
         let mut mentions = GLOBAL_MENTIONS.write();
+        let before = mentions.len();
         mentions.retain(|(mention_channel, _)| mention_channel != &channel_norm);
+        if mentions.len() != before {
+            drop(mentions);
+            notify_mentions_changed();
+        }
     }
     GLOBAL_UNREAD_MENTIONS
         .write()

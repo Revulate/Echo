@@ -1,6 +1,9 @@
 //! Account-mention matching, the global mentions feed and per-channel tab activity.
 
 use super::*;
+use crate::backend::observers::{ChannelEvent, get_observer_registry};
+use echo_core::channel_identity::MENTIONS_CHANNEL;
+use echo_core::filtered_rows::RemovedRows;
 
 pub(super) struct AccountMentionMatcher {
     pub(super) login: String,
@@ -90,6 +93,9 @@ pub(crate) fn contains_account_mention(text: &str, login: &str) -> bool {
 
 pub(super) const MAX_ACTIVITY_MENTIONS: usize = 500;
 
+/// The retained mentions of every channel, oldest first. Activity lists them
+/// and a Mentions split shows them as chat rows, so each change to them is
+/// followed by [`notify_mentions_changed`], or by the new row itself.
 pub static GLOBAL_MENTIONS: LazyLock<RwLock<VecDeque<(String, ChatMessage)>>> =
     LazyLock::new(|| RwLock::new(VecDeque::with_capacity(MAX_ACTIVITY_MENTIONS)));
 
@@ -142,22 +148,91 @@ pub fn record_activity_mention(channel: &str, msg: ChatMessage) {
     if channel_key.is_empty() {
         return;
     }
-    let msg_id = msg.id.clone();
+    push_mention(channel_key, msg);
+}
+
+/// Take a mention that just arrived in `channel` into Activity, unread, and
+/// into an open Mentions split.
+pub(super) fn push_mention(channel: String, mut message: ChatMessage) {
     let evicted = {
         let mut mentions = GLOBAL_MENTIONS.write();
         let evicted = (mentions.len() >= MAX_ACTIVITY_MENTIONS)
             .then(|| mentions.pop_front())
             .flatten();
-        mentions.push_back((channel_key.clone(), msg));
+        message.flags.is_alternate_row = mentions
+            .back()
+            .is_some_and(|(_, newest)| !newest.flags.is_alternate_row);
+        mentions.push_back((channel.clone(), message.clone()));
         evicted
     };
     if let Some((evicted_channel, evicted_message)) = evicted {
         remove_global_mention_unread(&evicted_channel, evicted_message.id.as_ref());
     }
-    mark_global_mention_unread(&channel_key, msg_id.as_ref());
+    mark_global_mention_unread(&channel, message.id.as_ref());
     crate::state::ui_invalidation::request(
         crate::state::ui_invalidation::UiInvalidation::TopBarState,
     );
+    if !crate::backend::streamer_mode::should_hide_mention_content() {
+        get_observer_registry().notify(MENTIONS_CHANNEL, ChannelEvent::NewMessage(message));
+    }
+}
+
+/// The retained mentions, or which of them may be shown, changed other than by
+/// a new one: an open Mentions split takes them again.
+pub(crate) fn notify_mentions_changed() {
+    get_observer_registry().notify(MENTIONS_CHANNEL, ChannelEvent::MessagesRetokenized);
+}
+
+/// Whether a split shows the mentions as chat rows. Activity lists plain text,
+/// so only then do restored ones need their emotes.
+pub(super) fn mentions_split_open() -> bool {
+    get_observer_registry().has_live_observers(MENTIONS_CHANNEL)
+}
+
+/// The newest `limit` rows of a Mentions split, oldest first. Streamer mode
+/// hides them all when it hides mentions.
+pub(super) fn mention_rows(limit: usize) -> Vec<ChatMessage> {
+    if crate::backend::streamer_mode::should_hide_mention_content() {
+        return Vec::new();
+    }
+    let mentions = GLOBAL_MENTIONS.read();
+    mentions
+        .iter()
+        .skip(mentions.len().saturating_sub(limit))
+        .map(|(_, message)| message.clone())
+        .collect()
+}
+
+/// Stripe the rows alternately from the newest, which keeps its background.
+fn restripe(mentions: &mut VecDeque<(String, ChatMessage)>) {
+    let mut alternate = mentions
+        .back()
+        .is_some_and(|(_, newest)| newest.flags.is_alternate_row);
+    for (_, message) in mentions.iter_mut().rev() {
+        message.flags.is_alternate_row = alternate;
+        alternate = !alternate;
+    }
+}
+
+/// Mark the retained mentions in `channel` that a moderator `removed`, like the
+/// rows of the channel itself. They keep their text; each split decides how to
+/// present them.
+pub(super) fn mark_mentions_removed(channel: &str, removed: &RemovedRows) {
+    let mut changed = false;
+    for (mention_channel, message) in GLOBAL_MENTIONS.write().iter_mut() {
+        if mention_channel == channel && !message.flags.is_deleted && removed.includes(message) {
+            message.flags.is_deleted = true;
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    crate::backend::activity_persistence::mark_dirty();
+    crate::state::ui_invalidation::request(
+        crate::state::ui_invalidation::UiInvalidation::TopBarState,
+    );
+    notify_mentions_changed();
 }
 
 /// What the user dismissed from Activity, which message history would
@@ -306,6 +381,7 @@ pub(crate) fn admit_history_mentions_visibility_commit_held(
     crate::state::ui_invalidation::request(
         crate::state::ui_invalidation::UiInvalidation::TopBarState,
     );
+    notify_mentions_changed();
 }
 
 /// Insert `rows` by time, without those `mentions` already holds, and keep the
@@ -338,6 +414,7 @@ fn merge_history_mentions(
         .drain(..excess)
         .map(|(channel, row)| global_mention_key(&channel, row.id.as_ref()))
         .collect();
+    restripe(mentions);
     (true, evicted)
 }
 
@@ -454,6 +531,7 @@ pub(crate) fn clear_activity_mentions_visibility_commit_held(
     crate::state::ui_invalidation::request(
         crate::state::ui_invalidation::UiInvalidation::TopBarState,
     );
+    notify_mentions_changed();
 }
 
 pub(crate) fn restore_activity_mentions_visibility_commit_held(
@@ -500,6 +578,7 @@ pub(crate) fn restore_activity_mentions_visibility_commit_held(
         }
         mentions.push_back((channel, message));
     }
+    restripe(&mut mentions);
 }
 
 /// Tab-activity flag: a new message arrived in the channel.
@@ -550,6 +629,9 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
+    /// Held by the tests that dismiss mentions, which one list records.
+    static DISMISSING: Mutex<()> = Mutex::new(());
+
     fn row(id: &str, timestamp: i64) -> ChatMessage {
         ChatMessage {
             id: id.into(),
@@ -594,7 +676,98 @@ mod tests {
     }
 
     #[test]
+    fn a_mentions_split_follows_every_change_to_the_mentions() {
+        use crate::backend::observers::ChannelObserver;
+
+        let _dismissing = DISMISSING.lock();
+        const CHANNEL: &str = "mentions_split_test";
+        struct Split(Mutex<Vec<ChannelEvent>>);
+        impl ChannelObserver for Split {
+            fn on_event(&self, _channel: &str, event: ChannelEvent) {
+                self.0.lock().push(event);
+            }
+        }
+        // Auto hides mentions until its first scan, which tests never run.
+        let hide_mentions = |hide: bool| {
+            use crate::backend::lock_utils::MutexExt;
+            crate::backend::settings::SETTINGS
+                .lock_or_recover()
+                .streamer_mode
+                .get_or_insert_default()
+                .hide_mention_content = hide;
+        };
+        hide_mentions(false);
+        let split = Arc::new(Split(Mutex::new(Vec::new())));
+        get_observer_registry().subscribe(MENTIONS_CHANNEL, split.clone());
+        // Other tests may change the mentions of their own channels meanwhile.
+        let told_to_refresh = || {
+            let events = std::mem::take(&mut *split.0.lock());
+            events
+                .iter()
+                .any(|event| matches!(event, ChannelEvent::MessagesRetokenized))
+        };
+        let shown = || {
+            super::super::visible_channel_messages(MENTIONS_CHANNEL)
+                .into_iter()
+                .filter(|row| row.channel.as_ref() == CHANNEL)
+                .collect::<Vec<_>>()
+        };
+        let mention = |id: &str, sender: &str, timestamp: i64| ChatMessage {
+            channel: CHANNEL.into(),
+            sender: sender.into(),
+            ..row(id, timestamp)
+        };
+
+        push_mention(CHANNEL.to_string(), mention("first", "luna", 1));
+        push_mention(CHANNEL.to_string(), mention("second", "alice", 2));
+        let arrived: Vec<_> = split
+            .0
+            .lock()
+            .iter()
+            .filter_map(|event| match event {
+                ChannelEvent::NewMessage(row) if row.channel.as_ref() == CHANNEL => {
+                    Some(row.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(arrived.len(), 2);
+        let rows = shown();
+        assert_eq!(rows.len(), 2);
+        for (arrived, kept) in arrived.iter().zip(&rows) {
+            assert_eq!(arrived.id, kept.id);
+            assert_eq!(arrived.flags, kept.flags, "both carry the same stripe");
+        }
+
+        told_to_refresh();
+        mark_mentions_removed("another_channel", &RemovedRows::All);
+        assert!(shown().iter().all(|row| !row.flags.is_deleted));
+        mark_mentions_removed(CHANNEL, &RemovedRows::Sender("Alice".into()));
+        assert!(told_to_refresh());
+        let removed: Vec<_> = shown()
+            .into_iter()
+            .map(|row| (row.id.to_string(), row.flags.is_deleted))
+            .collect();
+        assert_eq!(
+            removed,
+            [("first".to_string(), false), ("second".to_string(), true)]
+        );
+
+        assert!(crate::backend::remove_global_mention(CHANNEL, "first"));
+        assert!(told_to_refresh());
+        assert_eq!(shown().len(), 1);
+        hide_mentions(true);
+        assert!(shown().is_empty(), "streamer mode hides them");
+        hide_mentions(false);
+        assert!(crate::backend::remove_global_mention(CHANNEL, "second"));
+        assert!(shown().is_empty());
+        hide_mentions(true);
+        HISTORY_MENTIONS.lock().removed.clear();
+    }
+
+    #[test]
     fn cleared_and_removed_mentions_do_not_come_back_from_history() {
+        let _dismissing = DISMISSING.lock();
         const CHANNEL: &str = "history_mentions_test";
         let commit = crate::backend::blocked_users::visibility_commit_guard();
         let account = get_username_lowercase();

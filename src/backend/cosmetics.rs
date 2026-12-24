@@ -875,14 +875,13 @@ fn publish_user_decorations(user: &QueuedCosmeticUser, next_visible: bool, batch
         elapsed_ms = batch_started.elapsed().as_millis() as u64,
         "Published resolved 7TV user decorations"
     );
+    let event = crate::backend::observers::ChannelEvent::UserDecorationsChanged {
+        user_login: Arc::from(user.username.to_ascii_lowercase()),
+        user_id: Some(Arc::clone(&user.user_id)),
+    };
+    crate::backend::observers::notify_mentions_decorations_changed(event.clone());
     for channel in &user.channels {
-        crate::backend::observers::get_observer_registry().notify(
-            channel.as_ref(),
-            crate::backend::observers::ChannelEvent::UserDecorationsChanged {
-                user_login: Arc::from(user.username.to_ascii_lowercase()),
-                user_id: Some(Arc::clone(&user.user_id)),
-            },
-        );
+        crate::backend::observers::get_observer_registry().notify(channel.as_ref(), event.clone());
     }
 }
 

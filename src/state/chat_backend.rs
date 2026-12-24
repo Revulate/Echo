@@ -9,6 +9,7 @@ use crate::state::{
     ChatState, ChatStateEvent, ChatStateObserver, VersionRegistry,
     chat_observer_recovery::{ObserverDrainAction, observer_drain_action},
 };
+use echo_core::channel_identity::{is_feed_channel, is_mentions_channel};
 use gpui::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -97,7 +98,10 @@ impl ChatBackend {
         self.channels
             .insert(channel_lower.clone(), channel_entity.clone());
 
-        if !crate::backend::whispers::is_whispers_channel(&channel_lower) {
+        if is_mentions_channel(&channel_lower) {
+            backend::irc::parse_restored_mentions(None);
+        }
+        if !is_feed_channel(&channel_lower) {
             let has_emotes = crate::backend::emotes::channel_has_lookup_entry(&channel_lower);
             if !has_emotes {
                 if crate::backend::emotes::EMOTE_CACHE.channel_emote_count(&channel_lower) > 0 {
@@ -475,7 +479,7 @@ impl ChatBackend {
         self.channels.remove(&channel_lower);
         self.observers.remove(&channel_lower);
         self.last_seen_channel_versions.remove(&channel_lower);
-        if !crate::backend::whispers::is_whispers_channel(&channel_lower) {
+        if !is_feed_channel(&channel_lower) {
             crate::backend::irc::leave_channel_immediately(&channel_lower);
             crate::backend::emotes::seventv_eventapi::unsubscribe_channel(&channel_lower);
             crate::backend::emotes::bttv_live::note_channel_closed(&channel_lower);
@@ -510,11 +514,14 @@ impl ChatBackend {
 
         let mut trimmed_channels = 0;
         for (channel, entity) in channels {
-            let target_capacity = if active_channels.contains(&channel) {
-                full_capacity
-            } else {
-                inactive_capacity
-            };
+            // The mentions are bounded where they are kept, and nothing would
+            // bring trimmed ones back when the tab is shown again.
+            let target_capacity =
+                if active_channels.contains(&channel) || is_mentions_channel(&channel) {
+                    full_capacity
+                } else {
+                    inactive_capacity
+                };
 
             let changed =
                 entity.update(cx, |state, _cx| state.set_message_capacity(target_capacity));

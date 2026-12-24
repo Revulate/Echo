@@ -310,6 +310,7 @@ fn sidebar_cache_signature(state: &AppState) -> u64 {
         channel.hash(&mut hasher);
         message.id.hash(&mut hasher);
         (Arc::as_ptr(&message.slots).cast::<()>() as usize).hash(&mut hasher);
+        message.flags.is_deleted.hash(&mut hasher);
     }
     state.cached_whispers.len().hash(&mut hasher);
     for thread in state.cached_whispers.iter() {

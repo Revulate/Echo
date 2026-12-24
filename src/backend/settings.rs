@@ -1120,6 +1120,8 @@ pub fn broadcast_streamer_mode_changed() {
         bump_layout_settings_version();
     }
     request_top_bar_state_refresh();
+    // Streamer mode may hide or show what a Mentions split lists.
+    crate::backend::irc::notify_mentions_changed();
     broadcast_settings_event(SettingsEvent::StreamerModeChanged);
 }
 

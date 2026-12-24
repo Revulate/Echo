@@ -3,27 +3,10 @@
 //! Implements on-demand channel connection with adjacent tab prefetching
 //! to minimize startup time while maintaining instant tab switching.
 
+use crate::channel_identity::is_feed_channel;
 use crate::sync::RwLockExt;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::OnceLock;
 use std::sync::RwLock;
-
-static IS_WHISPERS_CHANNEL: OnceLock<fn(&str) -> bool> = OnceLock::new();
-
-/// Install the application's whispers-channel predicate.
-///
-/// The whispers pseudo-channel is an application concept, not a Twitch room, so
-/// it must never be queued for an IRC connection. Without an installed
-/// predicate no channel name is treated as the whispers channel.
-pub fn install_whispers_channel_predicate(callback: fn(&str) -> bool) {
-    let _ = IS_WHISPERS_CHANNEL.set(callback);
-}
-
-fn is_whispers_channel(channel: &str) -> bool {
-    IS_WHISPERS_CHANNEL
-        .get()
-        .is_some_and(|callback| callback(channel))
-}
 
 /// Priority levels for channel loading
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,7 +54,8 @@ impl ChannelLifecycleManager {
     /// Request channel connection with given priority
     /// Returns true if channel was queued (not already connected/connecting)
     pub fn request_connection(&self, channel: String, priority: LoadPriority) -> bool {
-        if is_whispers_channel(&channel) {
+        // Echo's own feeds have no Twitch room to join.
+        if is_feed_channel(&channel) {
             return false;
         }
         let state = {
@@ -230,6 +214,17 @@ mod tests {
             manager.next_to_connect(),
             Some((LoadPriority::Background, "low".to_string()))
         );
+        assert_eq!(manager.next_to_connect(), None);
+    }
+
+    #[test]
+    fn feeds_are_never_queued() {
+        use crate::channel_identity::{MENTIONS_CHANNEL, WHISPERS_CHANNEL};
+
+        let manager = ChannelLifecycleManager::new();
+        for feed in [WHISPERS_CHANNEL, MENTIONS_CHANNEL] {
+            assert!(!manager.request_connection(feed.to_string(), LoadPriority::Immediate));
+        }
         assert_eq!(manager.next_to_connect(), None);
     }
 

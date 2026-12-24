@@ -658,14 +658,13 @@ fn publish_user_live_status(request: &UserLiveStatusRequest, is_live: bool) {
             channels: request.channels.clone(),
             observed_at: Instant::now(),
         });
+    let event = crate::backend::observers::ChannelEvent::UserDecorationsChanged {
+        user_login: Arc::clone(&request.username),
+        user_id: observed.user_id,
+    };
+    crate::backend::observers::notify_mentions_decorations_changed(event.clone());
     for channel in &observed.channels {
-        crate::backend::observers::get_observer_registry().notify(
-            channel.as_ref(),
-            crate::backend::observers::ChannelEvent::UserDecorationsChanged {
-                user_login: Arc::clone(&request.username),
-                user_id: observed.user_id.clone(),
-            },
-        );
+        crate::backend::observers::get_observer_registry().notify(channel.as_ref(), event.clone());
     }
 }
 

@@ -121,7 +121,9 @@ impl ChatState {
         let blocked_reconcile_generation =
             crate::backend::blocked_users::chat_state_reconcile_generation(&channel_lower);
         let backend_messages = crate::backend::irc::visible_channel_messages(&channel_lower);
+        // An empty Mentions feed is one that was cleared, not one never filled.
         if backend_messages.is_empty()
+            && !echo_core::channel_identity::is_mentions_channel(&channel_lower)
             && !crate::backend::irc::CHAT_MESSAGES.contains_key(&channel_lower)
             && blocked_reconcile_generation.is_none()
         {

@@ -19,6 +19,9 @@ pub fn retokenize_all_channels_if_current(is_current: impl Fn() -> bool) {
         }
         retokenize_channel_messages_if_current(&channel, &is_current);
     }
+    if is_current() {
+        retokenize_mentions(|_, _| true);
+    }
 }
 
 pub(super) fn snapshot_channel_messages_for_observers(
@@ -57,6 +60,9 @@ pub(crate) fn visible_channel_messages(channel: &str) -> Vec<ChatMessage> {
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     if crate::backend::blocked_users::resident_visibility_revoked() {
         return Vec::new();
+    }
+    if echo_core::channel_identity::is_mentions_channel(channel) {
+        return mention_rows(usize::MAX);
     }
     let channel = channel.to_lowercase();
     let pending_ids = crate::backend::blocked_users::pending_channel_row_ids_commit_held(
@@ -108,6 +114,9 @@ pub(crate) fn visible_channel_messages_tail(channel: &str, limit: usize) -> Vec<
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     if crate::backend::blocked_users::resident_visibility_revoked() {
         return Vec::new();
+    }
+    if echo_core::channel_identity::is_mentions_channel(channel) {
+        return mention_rows(limit);
     }
     let channel = channel.to_lowercase();
     let pending_ids = crate::backend::blocked_users::pending_channel_row_ids_commit_held(
@@ -240,14 +249,7 @@ fn install_reparsed_slots(
     index_hint: Option<usize>,
     reparsed: &ChatMessage,
 ) -> bool {
-    let install = |row: &mut ChatMessage| {
-        if row.content == reparsed.content
-            && row.emote_lookup_channel == reparsed.emote_lookup_channel
-        {
-            row.slots = reparsed.slots.clone();
-            row.structure_hash = reparsed.structure_hash;
-        }
-    };
+    let install = |row: &mut ChatMessage| take_reparsed_slots(row, reparsed);
     let id = reparsed.id.as_ref();
     if index_hint.is_some_and(|index| buffer.update_at_with(index, id, install)) {
         return true;
@@ -257,13 +259,67 @@ fn install_reparsed_slots(
         .is_some_and(|index| buffer.update_at_with(index, id, install))
 }
 
+fn take_reparsed_slots(row: &mut ChatMessage, reparsed: &ChatMessage) {
+    if row.content == reparsed.content && row.emote_lookup_channel == reparsed.emote_lookup_channel
+    {
+        row.slots = reparsed.slots.clone();
+        row.structure_hash = reparsed.structure_hash;
+    }
+}
+
+/// Reparse the retained mentions `matches` picks. Returns whether any changed.
+fn retokenize_mentions(matches: impl Fn(&str, &ChatMessage) -> bool) -> bool {
+    let candidates: Vec<(String, ChatMessage)> = GLOBAL_MENTIONS
+        .read()
+        .iter()
+        .filter(|(channel, message)| !message.flags.is_system && matches(channel, message))
+        .cloned()
+        .collect();
+    let reparsed: HashMap<(String, Arc<str>), ChatMessage> = candidates
+        .into_iter()
+        .filter_map(|(channel, mut message)| {
+            reparse_message_slots(&mut message, &channel, false)
+                .then(|| ((channel, Arc::clone(&message.id)), message))
+        })
+        .collect();
+    if reparsed.is_empty() {
+        return false;
+    }
+    for (channel, message) in GLOBAL_MENTIONS.write().iter_mut() {
+        let key = (channel.clone(), Arc::clone(&message.id));
+        if let Some(reparsed) = reparsed.get(&key) {
+            take_reparsed_slots(message, reparsed);
+        }
+    }
+    notify_mentions_changed();
+    true
+}
+
+/// Parse the mentions restored from disk, of `channel` or of all, while a split
+/// shows them: they are saved without their emotes. Rows that arrived this
+/// session keep the emotes they came with.
+pub(crate) fn parse_restored_mentions(channel: Option<String>) {
+    if !mentions_split_open() {
+        return;
+    }
+    crate::backend::bridge::RUNTIME.spawn_blocking(move || {
+        retokenize_mentions(|mention_channel, message| {
+            message.flags.is_from_cache
+                && channel
+                    .as_deref()
+                    .is_none_or(|channel| channel == mention_channel)
+        });
+    });
+}
+
 /// Reparse the resident rows `user_id` sent in `channels` after that user's
 /// 7TV personal emote set loaded or changed.
 pub fn retokenize_user_messages(user_id: &str, channels: &[Arc<str>]) {
     let channels = channels.iter().map(|channel| channel.to_lowercase());
-    if retokenize_matching_messages(channels, |_, msg| {
+    let sent_by_user = |_: &str, msg: &ChatMessage| {
         !msg.flags.is_system && msg.user_id.as_deref() == Some(user_id)
-    }) {
+    };
+    if retokenize_matching_messages(channels, sent_by_user) | retokenize_mentions(sent_by_user) {
         bump_chat_version();
     }
 }
@@ -276,13 +332,7 @@ pub(crate) fn retokenize_cheers(source_channel: &str) {
         msg.flags.bits > 0 && message_emote_lookup_channel(msg, channel) == source_channel
     };
     let channels: Vec<String> = CHAT_MESSAGES.iter().map(|r| r.key().clone()).collect();
-    let mut any_updated = retokenize_matching_messages(channels, uses_set);
-    for (channel, msg) in GLOBAL_MENTIONS.write().iter_mut() {
-        if uses_set(channel, msg) {
-            any_updated |= reparse_message_slots(msg, channel, false);
-        }
-    }
-    if any_updated {
+    if retokenize_matching_messages(channels, uses_set) | retokenize_mentions(uses_set) {
         bump_chat_version();
     }
 }

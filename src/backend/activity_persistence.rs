@@ -245,6 +245,8 @@ pub(crate) fn hydrate_current_account() {
             crate::backend::whispers::WHISPERS_CHANNEL,
             crate::backend::observers::ChannelEvent::MessagesRetokenized,
         );
+        crate::backend::irc::notify_mentions_changed();
+        crate::backend::irc::parse_restored_mentions(None);
         crate::state::ui_invalidation::request(
             crate::state::ui_invalidation::UiInvalidation::TopBarState,
         );
@@ -1125,6 +1127,7 @@ impl StoredFlags {
             is_similar: self.is_similar,
             is_alternate_row: self.is_alternate_row,
             bits: self.bits,
+            is_from_cache: true,
             ..Default::default()
         }
     }

@@ -25,6 +25,8 @@ enum ActivityFeedItem {
         sender: String,
         sender_color: Hsla,
         preview: String,
+        /// A moderator removed the message.
+        removed: bool,
         timestamp: i64,
         unread: bool,
     },
@@ -105,6 +107,7 @@ fn merged_feed_signature(
             ))
             .hash(&mut hasher);
         (Arc::as_ptr(&message.slots).cast::<()>() as usize).hash(&mut hasher);
+        message.flags.is_deleted.hash(&mut hasher);
     }
 
     whispers.len().hash(&mut hasher);
@@ -182,6 +185,7 @@ fn merged_activity_items(
                 ))
             },
             preview: mention_preview(message, hide_mentions),
+            removed: message.flags.is_deleted && !hide_mentions,
             timestamp: message.timestamp,
             unread: is_unread,
         }
@@ -369,6 +373,7 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
             sender,
             sender_color,
             preview,
+            removed,
             timestamp,
             unread,
         } => {
@@ -384,6 +389,7 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
                 title_color: sender_color,
                 context: visible_channel,
                 preview,
+                removed,
                 timestamp,
                 status: None,
                 unread,
@@ -430,6 +436,7 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
                 title_color: colors::text_primary(),
                 context: "Whisper".to_string(),
                 preview,
+                removed: false,
                 timestamp,
                 status: unread_label,
                 unread: unread > 0,
@@ -480,6 +487,7 @@ fn render_feed_item(index: usize, item: ActivityFeedItem, can_compose_whisper: b
                 title_color: colors::text_primary(),
                 context: channel,
                 preview,
+                removed: false,
                 timestamp,
                 status: None,
                 unread: false,
@@ -514,6 +522,8 @@ struct FeedRow {
     title_color: Hsla,
     context: String,
     preview: String,
+    /// Strike the preview through.
+    removed: bool,
     timestamp: i64,
     status: Option<String>,
     unread: bool,
@@ -529,6 +539,7 @@ impl FeedRow {
             title_color,
             context,
             preview,
+            removed,
             timestamp,
             status,
             unread,
@@ -643,6 +654,7 @@ impl FeedRow {
                             } else {
                                 colors::text_secondary()
                             })
+                            .when(removed, |preview| preview.line_through())
                             .child(preview),
                     ),
             )

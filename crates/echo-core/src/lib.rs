@@ -11,7 +11,6 @@
 //! | --- | --- |
 //! | [`install_log_category_enabled`] | every `log_*!` category is enabled |
 //! | [`channel_identity::install_current_watching_channel`] | no channel is being watched |
-//! | [`channel_lifecycle::install_whispers_channel_predicate`] | no channel is the whispers channel |
 //! | [`emote_preferences::install_emote_preferences_ports`] | preferences are not persisted |
 //! | [`message_buffer::install_message_buffer_ports`] | default capacity, no layout-cache or embed bookkeeping |
 //! | [`slot_resolver::install_twitch_emote_lookup`] | Twitch emotes resolve by id only |

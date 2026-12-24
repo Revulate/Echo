@@ -157,6 +157,7 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                         ))
                     };
                     let preview = mention_preview_text(msg, hide_mention_content);
+                    let removed = msg.flags.is_deleted && !hide_mention_content;
 
                     div()
                         .id(SharedString::from(format!("mention-{}", idx)))
@@ -265,6 +266,7 @@ fn render_mentions_list(mentions: std::sync::Arc<Vec<(String, ChatMessage)>>) ->
                                         })
                                         .overflow_hidden()
                                         .text_ellipsis()
+                                        .when(removed, |preview| preview.line_through())
                                         .child(preview),
                                 ),
                         )
