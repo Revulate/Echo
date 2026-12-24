@@ -225,6 +225,11 @@ impl StoredMessage {
     fn into_chat_message(self, channel: &str, tokenize: bool) -> ChatMessage {
         let stored_emote_lookup_channel = self.emote_lookup_channel.map(Arc::from);
         let stored_emote_lookup_source_id = self.emote_lookup_source_id.map(Arc::from);
+        // Formats before V6 did not store the flag, but a row has an emote scope
+        // of its own only when it came from a Shared Chat partner's channel.
+        let is_shared_chat = self.is_shared_chat
+            || stored_emote_lookup_channel.is_some()
+            || stored_emote_lookup_source_id.is_some();
         let slots = if tokenize {
             let twitch_emotes: FxHashMap<usize, (String, usize)> = self
                 .twitch_emotes_tag
@@ -310,7 +315,7 @@ impl StoredMessage {
                 is_usernotice,
                 is_first_message: self.is_first_message,
                 system_type: None,
-                is_shared_chat: self.is_shared_chat,
+                is_shared_chat,
                 is_deleted: false,
                 deleted_presentation: Default::default(),
                 is_elevated_message: self.is_elevated_message,
@@ -1745,6 +1750,30 @@ mod tests {
         assert_eq!(bare.user_id, tokenized.user_id);
         assert_eq!(bare.reply_emote_offset, tokenized.reply_emote_offset);
         assert_eq!(bare.flags.highlight_type, tokenized.flags.highlight_type);
+    }
+
+    #[test]
+    fn a_restored_shared_chat_partner_row_stays_one() {
+        let restored = |channel: Option<&str>, source_id: Option<&str>| {
+            let mut stored = stored_message_fixture();
+            stored.emote_lookup_channel = channel.map(str::to_string);
+            stored.emote_lookup_source_id = source_id.map(str::to_string);
+            // As the formats before V6 load.
+            stored.is_shared_chat = false;
+            stored.into_chat_message("host", false)
+        };
+        // A partner whose login was not known yet is stored with an empty
+        // channel and its room id.
+        for partner in [
+            restored(Some("partner"), None),
+            restored(Some(""), Some("42")),
+        ] {
+            assert!(partner.flags.is_shared_chat);
+            assert!(!partner.allows_pinning());
+        }
+        let own = restored(None, None);
+        assert!(!own.flags.is_shared_chat);
+        assert!(own.allows_pinning());
     }
 
     fn stored_message_fixture() -> StoredMessage {
