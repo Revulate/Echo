@@ -36,13 +36,14 @@ fn open_search_for_active_tab(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
     };
     let _ = app_state;
     let selection = app.active_chat_search_text(cx);
+    let chat_view = app.active_chat_view(cx);
 
     app.overlay_manager
         .read(cx)
         .search_modal
         .clone()
         .update(cx, |modal, cx| {
-            modal.open_docked(current_channel, &selection, cx);
+            modal.open_docked(current_channel, chat_view.as_ref(), &selection, cx);
             cx.notify();
         });
     cx.notify();

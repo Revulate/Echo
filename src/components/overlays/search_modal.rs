@@ -4,6 +4,7 @@
 use super::traits::{Openable, block_overlay_pointer_passthrough};
 use crate::EchoApp;
 use crate::backend::{self, ChatMessage};
+use crate::components::chat::ChatView;
 use crate::components::ui::input::{Input, InputEvent, InputState};
 use crate::components::ui::{Button, ButtonExt, ButtonVariant};
 use crate::theme::colors;
@@ -11,6 +12,7 @@ use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::{format_date_time, parse_user_color_opt};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use std::sync::Arc;
 use std::time::Duration;
 
 const RESULTS_PER_PAGE: usize = 50;
@@ -84,6 +86,9 @@ struct SearchRequest {
     use_regex: bool,
     case_sensitive: bool,
     channels: Vec<String>,
+    /// The rows to search instead, for the docked bar of a split that shows
+    /// its channel through filters of its own.
+    split_rows: Option<Arc<Vec<Arc<ChatMessage>>>>,
 }
 
 struct SearchMatches {
@@ -106,6 +111,19 @@ impl SearchRequest {
             self.case_sensitive,
         )
         .map(|compiled| {
+            if let Some(rows) = &self.split_rows {
+                let messages: Vec<ChatMessage> = rows
+                    .iter()
+                    .rev()
+                    .filter(|msg| msg.day_divider_date().is_none())
+                    .filter(|msg| {
+                        compiled.matches(&backend::search::ResolvedSearchMessage::new(msg))
+                    })
+                    .map(|msg| (**msg).clone())
+                    .collect();
+                let markers = backend::search::search_marker_ids(&messages);
+                return SearchMatches { messages, markers };
+            }
             let mut messages: Vec<ChatMessage> = Vec::new();
             let mut seen_ids: std::collections::HashSet<std::sync::Arc<str>> =
                 std::collections::HashSet::new();
@@ -162,6 +180,10 @@ pub struct SearchModal {
     expanded: bool,
     docked_channel: Option<String>,
     docked_owner: Option<WeakEntity<EchoApp>>,
+    /// The split the bar is docked in, and the filters it showed its rows
+    /// through when the results were asked for.
+    docked_split: Option<WeakEntity<ChatView>>,
+    docked_filter: Option<usize>,
     query_input: Option<Entity<InputState>>,
     focus_query_on_open: bool,
     /// Select the query when it takes focus, so typing replaces it.
@@ -196,6 +218,8 @@ impl SearchModal {
             expanded: false,
             docked_channel: None,
             docked_owner: None,
+            docked_split: None,
+            docked_filter: None,
             query_input: None,
             focus_query_on_open: false,
             select_query_on_open: false,
@@ -222,9 +246,16 @@ impl SearchModal {
     }
 
     /// `selection` is the selected chat text, which becomes the query.
-    pub fn open_docked(&mut self, channel: String, selection: &str, cx: &mut Context<Self>) {
+    pub fn open_docked(
+        &mut self,
+        channel: String,
+        split: Option<&Entity<ChatView>>,
+        selection: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.set_docked_channel(channel, cx);
         self.expanded = false;
+        self.set_docked_split(split, cx);
         self.open_with_query(selection, cx);
     }
 
@@ -253,6 +284,9 @@ impl SearchModal {
         }
         self.docked_channel = None;
         self.docked_owner = None;
+        self.docked_split = None;
+        // Results of a filtered split's rows do not answer for whole channels.
+        self.results_outdated |= self.docked_filter.take().is_some();
         self.expanded = true;
         self.scroll_results_to_top();
         self.open_with_query(selection, cx);
@@ -277,18 +311,50 @@ impl SearchModal {
         self.schedule_search(cx);
     }
 
-    fn expand(&mut self) {
+    /// Follow the split the bar is docked in. Another split of the channel, or
+    /// the same one after its filters changed, can show other rows.
+    fn set_docked_split(&mut self, split: Option<&Entity<ChatView>>, cx: &mut Context<Self>) {
+        self.docked_split = split.map(Entity::downgrade);
+        let filter = split.and_then(|split| split.read(cx).split_filter_key());
+        if self.docked_filter != filter {
+            self.docked_filter = filter;
+            self.refresh_for_changed_filter(cx);
+        }
+    }
+
+    /// The rows of the split the bar is docked in, if it filters them. The
+    /// dialog searches whole channels.
+    fn docked_split_rows(&self, cx: &App) -> Option<Arc<Vec<Arc<ChatMessage>>>> {
+        if !self.is_docked_open() {
+            return None;
+        }
+        self.docked_split
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .and_then(|split| split.read(cx).filtered_rows())
+    }
+
+    fn expand(&mut self, cx: &mut Context<Self>) {
         if self.is_docked_open() {
             self.expanded = true;
             self.focus_query_on_open = true;
             self.scroll_results_to_top();
+            self.refresh_split_results(cx);
         }
     }
 
-    fn collapse(&mut self) {
+    fn collapse(&mut self, cx: &mut Context<Self>) {
         if self.is_expanded() && self.docked_channel.is_some() {
             self.expanded = false;
             self.focus_query_on_open = true;
+            self.refresh_split_results(cx);
+        }
+    }
+
+    /// The bar of a filtered split and the dialog search different rows.
+    fn refresh_split_results(&mut self, cx: &mut Context<Self>) {
+        if self.docked_filter.is_some() {
+            self.refresh_for_changed_filter(cx);
         }
     }
 
@@ -362,6 +428,8 @@ impl SearchModal {
         self.page_rows = Vec::new();
         self.expanded = false;
         self.docked_channel = None;
+        self.docked_split = None;
+        self.docked_filter = None;
         match self
             .focus_return
             .take()
@@ -422,6 +490,7 @@ impl SearchModal {
                 Some(channel) => vec![channel.clone()],
                 None => self.channels.clone(),
             },
+            split_rows: self.docked_split_rows(cx),
         })
     }
 
@@ -734,6 +803,7 @@ impl SearchModal {
     pub fn render_docked(
         &mut self,
         channel: &str,
+        split: Option<&Entity<ChatView>>,
         pane_width: f32,
         owner: WeakEntity<EchoApp>,
         window: &mut Window,
@@ -744,6 +814,7 @@ impl SearchModal {
         }
 
         self.set_docked_channel(channel.to_string(), cx);
+        self.set_docked_split(split, cx);
         self.docked_owner = Some(owner);
         self.ensure_query_input(window, cx);
 
@@ -904,7 +975,7 @@ impl SearchModal {
                     .text_color(colors::text_secondary())
                     .hover(|style| style.bg(colors::bg_hover()))
                     .on_activate(cx.listener(|this, _, _window, cx| {
-                        this.expand();
+                        this.expand(cx);
                         this.notify_docked_owner(cx);
                         cx.notify();
                     }))
@@ -1118,7 +1189,7 @@ impl SearchModal {
                                 .text_color(colors::text_secondary())
                                 .hover(|s| s.bg(colors::bg_hover()))
                                 .on_activate(cx.listener(|this, _, _window, cx| {
-                                    this.collapse();
+                                    this.collapse(cx);
                                     this.notify_docked_owner(cx);
                                     cx.notify();
                                 }))
@@ -1126,7 +1197,7 @@ impl SearchModal {
                                     let entity = entity.clone();
                                     move |_data, _window, app| {
                                         entity.update(app, |this, cx| {
-                                            this.collapse();
+                                            this.collapse(cx);
                                             this.notify_docked_owner(cx);
                                             cx.notify();
                                         });
@@ -1690,6 +1761,31 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_of_a_filtered_split_searches_the_rows_it_shows() {
+        let row = |id: &str, content: &str| {
+            Arc::new(ChatMessage {
+                id: id.into(),
+                content: content.into(),
+                ..ChatMessage::default()
+            })
+        };
+        let request = SearchRequest {
+            query: "game".to_string(),
+            use_regex: false,
+            case_sensitive: false,
+            channels: vec!["search_split_rows".to_string()],
+            split_rows: Some(Arc::new(vec![
+                row("old", "good game"),
+                row("other", "hello"),
+                row("new", "next game"),
+            ])),
+        };
+        let matches = request.run().result.expect("a valid query");
+        let ids: Vec<&str> = matches.messages.iter().map(|msg| msg.id.as_ref()).collect();
+        assert_eq!(ids, ["new", "old"], "newest first");
+    }
+
+    #[test]
     fn a_chat_selection_becomes_a_one_line_query() {
         assert_eq!(selection_query(""), None);
         assert_eq!(selection_query(" \n\t"), None);
@@ -1754,6 +1850,7 @@ mod tests {
             use_regex: false,
             case_sensitive: false,
             channels: Vec::new(),
+            split_rows: None,
         }
         .run();
         modal.publish_search(outcome);
@@ -1769,6 +1866,7 @@ mod tests {
             use_regex: true,
             case_sensitive: false,
             channels: Vec::new(),
+            split_rows: None,
         }
         .run();
         modal.publish_search(outcome);

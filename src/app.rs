@@ -5254,6 +5254,15 @@ impl EchoApp {
         self.chat_views.get(&split_id)
     }
 
+    /// The chat view of the active split, if its tab has been drawn.
+    pub(crate) fn active_chat_view(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<Entity<crate::components::chat::ChatView>> {
+        let (_, _, split_id) = self.active_split_target(cx)?;
+        self.chat_views.get(&split_id).cloned()
+    }
+
     /// Toggle moderation mode (inline mod buttons) for the active split.
     pub fn toggle_active_split_mod_mode(&mut self, cx: &mut Context<Self>) {
         let Some((_, _, split_id)) = self.active_split_target(cx) else {

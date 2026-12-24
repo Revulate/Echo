@@ -542,9 +542,14 @@ fn render_split_leaf_contents<T: 'static>(
     let header_input_height = header_height + params.search_height + input_height;
     let docked_search = if params.search_height > 0.0 {
         let search = handles.overlay_manager.read(cx).search_modal.clone();
+        let chat_view = app_entity
+            .read(cx)
+            .split_chat_view(params.split_id)
+            .cloned();
         Some(search.update(cx, |search, cx| {
             search.render_docked(
                 &params.channel,
+                chat_view.as_ref(),
                 params.pane_width,
                 handles.app.clone(),
                 window,
@@ -1454,8 +1459,9 @@ pub fn render_chat_pane(
     let header_input_height = header_height + search_height + input_height;
     let docked_search = if search_height > 0.0 {
         let owner = cx.entity().downgrade();
+        let chat_view = app.split_chat_view(split_id).cloned();
         Some(search.update(cx, |search, cx| {
-            search.render_docked(channel, pane_width, owner, window, cx)
+            search.render_docked(channel, chat_view.as_ref(), pane_width, owner, window, cx)
         }))
     } else {
         None

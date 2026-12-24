@@ -477,6 +477,20 @@ impl ChatView {
             .map_or(&[], |split| split.filter.labels())
     }
 
+    /// Identifies the split's own filters while they stay the same.
+    pub fn split_filter_key(&self) -> Option<usize> {
+        self.split_filter
+            .as_ref()
+            .map(|split| Arc::as_ptr(&split.filter) as usize)
+    }
+
+    /// The rows the split's own filters show, or `None` without any.
+    pub fn filtered_rows(&self) -> Option<Arc<Vec<Arc<ChatMessage>>>> {
+        self.split_filter
+            .as_ref()
+            .map(|split| Arc::clone(split.rows.rows()))
+    }
+
     /// Whether the channel holds a row that the split's own filters hide.
     pub fn filters_hide(&self, message_id: &str, cx: &App) -> bool {
         self.split_filter.as_ref().is_some_and(|split| {
