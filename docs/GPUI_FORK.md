@@ -698,8 +698,9 @@ what it evicts.
 
 `patch_animated_image` calls both `schedule_frame` and `wake_platform`. The wake
 is not redundant: without it a patch waits for the deadline of a frame deferred
-by throttling, and the title-bar logo's 10 fps pulse holds every animated emote
-in the window to about 10 fps. On Windows the second call finds the paint the
+by throttling, and the title-bar logo's 20 fps pulse, which runs while Echo is
+disconnected or a mention is unread, holds every animated emote in the window to
+about 20 fps. On Windows the second call finds the paint the
 first one asked for outstanding and makes no system call.
 
 ### High-resolution short timers (`gpui-windows-high-resolution-timers.patch`)

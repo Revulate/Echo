@@ -402,11 +402,12 @@ pub(crate) struct UsernoticeFacts<'a> {
     pub(crate) is_shared_chat: bool,
 }
 
-/// Twitch's notice text of a USERNOTICE.
-pub(crate) fn usernotice_system_text(tags: &IRCTags) -> Option<&str> {
+/// Twitch's notice text of a USERNOTICE. `notice_id` is its resolved id, since
+/// a notice mirrored by Shared Chat carries another `msg-id`.
+pub(crate) fn usernotice_system_text<'a>(notice_id: &str, tags: &'a IRCTags) -> Option<&'a str> {
     tag(tags, "system-msg")
         .filter(|text| !text.trim().is_empty())
-        .or_else(|| (tag(tags, "msg-id") == Some("announcement")).then_some("Announcement"))
+        .or_else(|| (notice_id == "announcement").then_some("Announcement"))
 }
 
 pub(crate) fn run_usernotice_filters(facts: &UsernoticeFacts<'_>) -> PrivmsgFilterOutcome {

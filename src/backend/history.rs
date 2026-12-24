@@ -797,7 +797,7 @@ fn convert_history_usernotice(
             .get("color")
             .map(String::as_str)
             .filter(|color| !color.is_empty()),
-        system_text: usernotice_system_text(&msg.tags),
+        system_text: usernotice_system_text(notice_id, &msg.tags),
         authored_text: authored_text.map(String::as_str),
         highlight_type: highlight_type.as_ref(),
         is_shared_chat,
@@ -1110,7 +1110,7 @@ mod tests {
     fn history_rows_get_the_highlights_of_live_chat() {
         use settings::{HighlightRuleTarget, is_builtin_highlight_enabled};
 
-        let _switches = crate::backend::highlight_decision::tests::SWITCHES
+        let _switches = crate::backend::highlight_decision::SWITCHES
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let highlight = |login: &str, tags: &str, text: &str| {

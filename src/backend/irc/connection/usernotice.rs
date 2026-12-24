@@ -56,7 +56,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         .message_text
         .as_deref()
         .filter(|text| !text.trim().is_empty());
-    let system_text = usernotice_system_text(&msg.source.tags);
+    let system_text = usernotice_system_text(&msg_id, &msg.source.tags);
     if authored_text.is_none() && system_text.is_none() {
         return;
     }
@@ -371,6 +371,7 @@ pub(super) fn usernotice_highlight_type(kind: UsernoticeHighlightKind) -> Highli
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     fn receive(raw: &str) {
         let line = twitch_irc::message::IRCMessage::parse(raw).expect("valid IRC line");
@@ -378,8 +379,10 @@ mod tests {
         process_usernotice_message(msg);
     }
 
-    #[tokio::test]
-    async fn notices_mirrored_from_a_shared_chat_partner_stay_out_except_announcements() {
+    #[test]
+    fn notices_mirrored_from_a_shared_chat_partner_stay_out_except_announcements() {
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let _guard = runtime.enter();
         let channel = "usernotice_shared_host";
         crate::backend::twitch_api::cache_channel_id("partner", "live-partner-room");
         let notice = |id: &str, tags: &str, text: &str| {

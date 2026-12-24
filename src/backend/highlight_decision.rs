@@ -846,8 +846,13 @@ fn describe_alert(
     (summary.to_string(), Some(notes.join(" ")))
 }
 
+/// Held by tests that change or depend on the process-wide switches for custom
+/// rules, custom badges and the Phrase sound.
 #[cfg(test)]
-pub(crate) mod tests {
+pub(crate) static SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod tests {
     use super::*;
     use core::prelude::v1::test;
 
@@ -953,7 +958,7 @@ pub(crate) mod tests {
                 },
                 None,
                 None,
-                || None,
+                |_| None,
             )
             .highlight_type
         };
@@ -1045,6 +1050,7 @@ pub(crate) mod tests {
             returning_chatter: false,
             elevated: false,
             redeem_reward_id: None,
+            redeemed_highlight: false,
             similar_dim_candidate: false,
         }
     }
@@ -1075,10 +1081,6 @@ pub(crate) mod tests {
             decision.rule_effects.as_ref(),
         )
     }
-
-    /// Held by tests that change or depend on the process-wide switches for
-    /// custom rules, custom badges and the Phrase sound.
-    pub(crate) static SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn matching_rules_keep_their_effects_whichever_highlight_wins() {

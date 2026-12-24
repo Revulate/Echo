@@ -235,7 +235,6 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         })
         .collect();
 
-    let source_room_id = privmsg_tag_owned(&msg, "source-room-id");
     let SharedChatEmoteLookupSelection {
         channel_key: emote_lookup_channel,
         unresolved_source_room_id,

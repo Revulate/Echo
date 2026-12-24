@@ -1986,7 +1986,7 @@ mod tests {
                 .expect("one row")
                 .into_chat_message("host", false)
         };
-        let _switches = crate::backend::highlight_decision::tests::SWITCHES
+        let _switches = crate::backend::highlight_decision::SWITCHES
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let rule_id = "history-cache-test-rule";
@@ -2019,7 +2019,7 @@ mod tests {
 
     #[test]
     fn cached_highlights_are_checked_against_the_account_and_settings() {
-        let _switches = crate::backend::highlight_decision::tests::SWITCHES
+        let _switches = crate::backend::highlight_decision::SWITCHES
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let restore = |saved: Option<HighlightType>, content: &str, sender: &str, parent: &str| {

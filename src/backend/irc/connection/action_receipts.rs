@@ -114,6 +114,7 @@ pub(super) fn clear_waiting_actions() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     const LONG: Duration = Duration::from_secs(30);
 
@@ -126,19 +127,20 @@ mod tests {
         process_userstate_message(msg, "me");
     }
 
-    #[tokio::test]
-    async fn a_userstate_id_confirms_the_waiting_action() {
+    #[test]
+    fn a_userstate_id_confirms_the_waiting_action() {
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
         let channel = "action_receipt_ok";
         userstate(channel, "id=early;");
         let receipt = expect_action_receipt(channel);
         userstate(channel, "");
         userstate(channel, "id=first;");
         userstate(channel, "id=second;");
-        assert_eq!(receipt.wait(LONG).await.as_deref(), Ok("first"));
+        assert_eq!(runtime.block_on(receipt.wait(LONG)).as_deref(), Ok("first"));
 
         let receipt = expect_action_receipt(channel);
         userstate(channel, "id=third;");
-        assert_eq!(receipt.wait(LONG).await.as_deref(), Ok("third"));
+        assert_eq!(runtime.block_on(receipt.wait(LONG)).as_deref(), Ok("third"));
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 # Literal UI styling counts in src/components; see scripts/check-ui-literals.ps1.
-color=29
+color=28
 spacing=11
 radius=11
 text_size=0
