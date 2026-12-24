@@ -14,7 +14,9 @@
 //! reaches a plan. Nothing in this module writes to the Chatterino folder.
 
 use crate::badge_key::TwitchBadgeGroup;
-use crate::channel_identity::{WATCHING_CHANNEL, WHISPERS_CHANNEL};
+use crate::channel_identity::{
+    MENTIONS_CHANNEL, WATCHING_CHANNEL, WHISPERS_CHANNEL, is_feed_channel, special_channel_label,
+};
 use crate::filter_expression::FilterExpression;
 use crate::rule_pattern::{RulePattern, RulePatternError};
 use crate::workspace::{SplitNode, SplitOrientation};
@@ -1591,13 +1593,7 @@ impl SplitWalker<'_> {
             },
             "whispers" => WHISPERS_CHANNEL.to_string(),
             "watching" => WATCHING_CHANNEL.to_string(),
-            "mentions" => {
-                self.skip(
-                    "Mentions split",
-                    "Echo shows mentions in its Activity panel instead of a split",
-                );
-                return None;
-            }
+            "mentions" => MENTIONS_CHANNEL.to_string(),
             "live" => {
                 self.skip(
                     "Live split",
@@ -1641,9 +1637,10 @@ impl SplitWalker<'_> {
         if node.get("checkSpelling").is_some_and(Value::is_boolean) {
             self.differences.spell_check.push(label);
         }
+        let mod_mode = flag(node, "moderationMode", false) && !is_feed_channel(&channel);
         let mut leaf = SplitNode::leaf(channel);
         leaf.set_filters_at_path(&[], filters);
-        leaf.set_mod_mode_at_path(&[], flag(node, "moderationMode", false));
+        leaf.set_mod_mode_at_path(&[], mod_mode);
         Some(leaf)
     }
 }
@@ -1667,13 +1664,7 @@ fn normalize_twitch_login(name: &str) -> Option<String> {
 }
 
 fn split_label(channel: &str) -> String {
-    if channel == WATCHING_CHANNEL {
-        "Watching".to_string()
-    } else if channel == WHISPERS_CHANNEL {
-        "Whispers".to_string()
-    } else {
-        format!("#{channel}")
-    }
+    special_channel_label(channel).map_or_else(|| format!("#{channel}"), str::to_string)
 }
 
 fn tab_label(title: Option<&str>, channels: &[String]) -> String {
@@ -1987,7 +1978,7 @@ mod tests {
                                     "items": [
                                         {"type": "split", "moderationMode": false, "data": {"type": "twitch", "name": "alice"}, "filters": [], "flexh": 1.0, "flexv": 1.0},
                                         {"type": "split", "moderationMode": false, "data": {"type": "whispers"}, "filters": [], "flexh": 1.0, "flexv": 3.0},
-                                        {"type": "split", "moderationMode": false, "data": {"type": "mentions"}, "filters": [], "flexh": 1.0, "flexv": 1.0}
+                                        {"type": "split", "moderationMode": true, "data": {"type": "mentions"}, "filters": [], "flexh": 1.0, "flexv": 1.0}
                                     ],
                                     "flexh": 1.0, "flexv": 1.0
                                 }
@@ -2044,26 +2035,31 @@ mod tests {
         assert!((ratios[0] - 0.75).abs() < 1e-6);
         assert!((ratios[1] - 0.25).abs() < 1e-6);
 
-        // The mentions split drops out of the stacked column; the remaining
-        // two keep their vertical flex weights.
+        // The stacked column keeps its vertical flex weights.
         let (inner_orientation, inner, inner_ratios) = split_parts(&children[1]);
         assert_eq!(*inner_orientation, SplitOrientation::Horizontal);
         assert_eq!(leaf_channel(&inner[0]), "alice");
         assert_eq!(inner[0].mod_mode_at_path(&[]), Some(false));
         assert_eq!(leaf_channel(&inner[1]), WHISPERS_CHANNEL);
-        assert!((inner_ratios[0] - 0.25).abs() < 1e-6);
-        assert!((inner_ratios[1] - 0.75).abs() < 1e-6);
+        assert_eq!(leaf_channel(&inner[2]), MENTIONS_CHANNEL);
+        assert_eq!(
+            inner[2].mod_mode_at_path(&[]),
+            Some(false),
+            "nothing in it is moderated"
+        );
+        for (ratio, expected) in inner_ratios.iter().zip([0.2, 0.6, 0.2]) {
+            assert!((ratio - expected).abs() < 1e-6);
+        }
 
         let watching = &plan.tabs[1];
         assert!(watching.selected);
         assert_eq!(leaf_channel(&watching.layout), WATCHING_CHANNEL);
-        assert_eq!(plan.split_count(), 5);
+        assert_eq!(plan.split_count(), 6);
     }
 
     #[test]
     fn chatterino_import_reports_special_splits_and_split_settings() {
         let plan = plan(None, Some(WINDOW_LAYOUT), None);
-        assert!(skipped_reason(&plan, "Main: Mentions split").contains("Activity"));
         let notes: Vec<_> = plan
             .notes_for(ImportGroup::Tabs)
             .map(|note| note.text.as_str())
