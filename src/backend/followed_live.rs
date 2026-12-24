@@ -134,6 +134,21 @@ pub fn is_refreshing() -> bool {
     *IN_FLIGHT.lock_or_recover() == Some(crate::backend::auth::credential_generation())
 }
 
+/// Whether the list on screen was fetched within [`SUCCESS_TTL`]. A list kept
+/// through a failed check, or shown while streamer mode stops the checks, is
+/// `Ready` but can be older.
+pub fn is_fresh() -> bool {
+    let auth_generation = crate::backend::auth::credential_generation();
+    CACHE.lock_or_recover().as_ref().is_some_and(|entry| {
+        entry.auth_generation == auth_generation
+            && succeeded_recently(entry.last_success, Instant::now())
+    })
+}
+
+fn succeeded_recently(last_success: Option<Instant>, now: Instant) -> bool {
+    last_success.is_some_and(|succeeded| now.duration_since(succeeded) < SUCCESS_TTL)
+}
+
 /// Fetch once after sign-in or an account switch, without waking the UI for
 /// a result nobody is looking at yet.
 pub(crate) fn warm_after_sign_in() {
@@ -497,6 +512,18 @@ mod tests {
             next.as_str(),
             "https://api.twitch.tv/helix/streams/followed?user_id=123&first=100&after=abc%3D%3D"
         );
+    }
+
+    #[test]
+    fn followed_live_list_is_fresh_only_after_a_recent_success() {
+        let succeeded = Instant::now();
+        assert!(succeeded_recently(Some(succeeded), succeeded));
+        // Kept through a failure at the next check.
+        assert!(!succeeded_recently(
+            Some(succeeded),
+            succeeded + SUCCESS_TTL
+        ));
+        assert!(!succeeded_recently(None, succeeded));
     }
 
     #[test]

@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 /// How often the open window looks for a newer list and asks for one when the
 /// cached answer has expired.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
-/// How long Refresh answers "Up to date" when nothing was due.
-const UP_TO_DATE_NOTE: Duration = Duration::from_secs(2);
+/// How long Refresh says why it fetched nothing.
+const REFRESH_NOTE: Duration = Duration::from_secs(2);
 
 static FOLLOWED_WINDOW: SingletonWindow<()> = SingletonWindow::new();
 
@@ -80,8 +80,8 @@ struct FollowedChannelsWindow {
     status: FollowedLiveStatus,
     seen_version: u64,
     refreshing: bool,
-    /// When Refresh was pressed with nothing due.
-    up_to_date_since: Option<Instant>,
+    /// Why Refresh fetched nothing, and when it was pressed.
+    refresh_note: Option<(&'static str, Instant)>,
     always_on_top: crate::components::ui::AlwaysOnTopFollower,
 }
 
@@ -125,7 +125,7 @@ impl FollowedChannelsWindow {
             status: snapshot.status,
             seen_version,
             refreshing: followed_live::is_refreshing(),
-            up_to_date_since: None,
+            refresh_note: None,
             always_on_top: Default::default(),
         }
     }
@@ -143,10 +143,10 @@ impl FollowedChannelsWindow {
             changed = true;
         }
         if self
-            .up_to_date_since
-            .is_some_and(|since| since.elapsed() >= UP_TO_DATE_NOTE)
+            .refresh_note
+            .is_some_and(|(_, since)| since.elapsed() >= REFRESH_NOTE)
         {
-            self.up_to_date_since = None;
+            self.refresh_note = None;
             changed = true;
         }
         changed
@@ -155,8 +155,17 @@ impl FollowedChannelsWindow {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         followed_live::refresh_if_stale();
         self.poll();
-        self.up_to_date_since =
-            (!self.refreshing && self.status == FollowedLiveStatus::Ready).then(Instant::now);
+        self.refresh_note = (!self.refreshing).then(|| {
+            let note = if followed_live::is_fresh() {
+                "Up to date"
+            } else if crate::backend::streamer_mode::is_streamer_mode_active_cached() {
+                "Paused in streamer mode"
+            } else {
+                // The last check failed; the open window asks again by itself.
+                "Retrying soon"
+            };
+            (note, Instant::now())
+        });
         cx.notify();
     }
 
@@ -487,8 +496,8 @@ impl Render for FollowedChannelsWindow {
 
         let refresh_label = if self.refreshing {
             "Refreshing…"
-        } else if self.up_to_date_since.is_some() {
-            "Up to date"
+        } else if let Some((note, _)) = self.refresh_note {
+            note
         } else {
             "Refresh"
         };
