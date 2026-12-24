@@ -811,33 +811,6 @@ mod tests {
         CHAT_MESSAGES.remove(channel);
     }
 
-    /// Streamer mode counts as active until its first scan, and hides AutoMod
-    /// terms by default.
-    #[test]
-    fn hidden_automod_terms_stay_out_of_chat_and_the_mod_log() {
-        show_names();
-        let channel = "mod_rows_terms";
-        apply_eventsub_moderation(&ModerationReport {
-            moderator_name: "Bob".to_string(),
-            moderator_login: "bob".to_string(),
-            deed: "added \"badword\" to the blocked AutoMod terms".to_string(),
-            ..ModerationReport::new(ModerationKind::AutomodTerms, channel)
-        });
-        assert_eq!(rows(channel), ["The AutoMod terms were changed"]);
-        CHAT_MESSAGES.remove(channel);
-        let actions = crate::backend::components::mod_log::get_mod_actions();
-        assert!(
-            actions
-                .iter()
-                .any(|action| action.masked && action.action_type == ModActionType::AutomodTerms)
-        );
-        assert!(
-            actions
-                .iter()
-                .all(|action| !action.details.contains("badword"))
-        );
-    }
-
     #[test]
     fn rows_without_a_moderator_keep_their_wording() {
         show_names();

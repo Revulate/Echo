@@ -124,7 +124,8 @@ const EVENTSUB_REPORT_WINDOW_MS: u64 = 10_000;
 /// Add a mod action to the store, or fold it into the entry another source
 /// already made for the same action.
 pub fn add_mod_action(action: ModAction, source: ModActionSource) {
-    let action = sanitize_mod_action(action);
+    let hide_details = hides_mod_action_details(action.action_type);
+    let action = sanitize_mod_action(action, hide_details);
     record_mod_action(&mut MOD_ACTIONS.write_or_recover(), action, source);
 }
 
@@ -247,13 +248,23 @@ fn is_same_action(entry: &ModAction, action: &ModAction, source: ModActionSource
 /// AutoMod terms have a switch of their own.
 pub fn hides_mod_action_details(action_type: ModActionType) -> bool {
     use crate::backend::streamer_mode;
-    streamer_mode::should_hide_mod_actions()
-        || (action_type == ModActionType::AutomodTerms
-            && streamer_mode::should_hide_automod_terms())
+    is_hidden_by(
+        action_type,
+        streamer_mode::should_hide_mod_actions(),
+        streamer_mode::should_hide_automod_terms(),
+    )
 }
 
-fn sanitize_mod_action(mut action: ModAction) -> ModAction {
-    if !hides_mod_action_details(action.action_type) {
+fn is_hidden_by(
+    action_type: ModActionType,
+    hide_mod_actions: bool,
+    hide_automod_terms: bool,
+) -> bool {
+    hide_mod_actions || (hide_automod_terms && action_type == ModActionType::AutomodTerms)
+}
+
+fn sanitize_mod_action(mut action: ModAction, hide_details: bool) -> ModAction {
+    if !hide_details {
         return action;
     }
     action.masked = true;
@@ -420,6 +431,22 @@ mod tests {
         assert_eq!(actions[1].username, "alice");
         record_mod_action(&mut actions, delete("alice", "m-1", "by bob"), EventSub);
         assert_eq!(details(&actions), ["second", "by bob"]);
+    }
+
+    #[test]
+    fn hiding_automod_terms_masks_only_term_edits() {
+        let logged = |action_type, hide_mod_actions, hide_automod_terms| {
+            let action = ModAction::new(action_type, "bob", "host", "added \"foo\"", 0);
+            let hide = is_hidden_by(action_type, hide_mod_actions, hide_automod_terms);
+            let action = sanitize_mod_action(action, hide);
+            assert_eq!(action.masked, !action.details.contains("foo"));
+            action.masked
+        };
+        assert!(logged(ModActionType::AutomodTerms, false, true));
+        assert!(logged(ModActionType::AutomodTerms, true, false));
+        assert!(!logged(ModActionType::AutomodTerms, false, false));
+        assert!(!logged(ModActionType::Timeout, false, true));
+        assert!(logged(ModActionType::Timeout, true, false));
     }
 
     #[test]
