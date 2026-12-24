@@ -207,7 +207,9 @@ pub(crate) async fn cmd_banid_with_auth(
     auth: &crate::backend::auth::AuthenticatedUserResource,
 ) -> CommandResult {
     match twitch_core::parse_banid_args(args) {
-        Ok(user_id) => helix::cmd_ban_user_id_with_auth(channel, user_id, None, auth).await,
+        Ok((user_id, reason)) => {
+            helix::cmd_ban_user_id_with_auth(channel, user_id, reason, auth).await
+        }
         Err(usage) => CommandResult::Error(usage.to_string()),
     }
 }

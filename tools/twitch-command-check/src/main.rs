@@ -12,7 +12,7 @@ fn main() {
     let valid_cases = [
         (
             "banid",
-            twitch_core::parse_banid_args("123456").unwrap(),
+            twitch_core::parse_banid_args("123456").unwrap().0,
             "123456",
         ),
         (
@@ -32,7 +32,11 @@ fn main() {
     }
 
     assert!(twitch_core::parse_banid_args("").is_err());
-    assert!(twitch_core::parse_banid_args("123 extra").is_err());
+    assert_eq!(twitch_core::parse_banid_args("123").unwrap(), ("123", None));
+    assert_eq!(
+        twitch_core::parse_banid_args(" 123  ban evasion ").unwrap(),
+        ("123", Some("ban evasion"))
+    );
     assert!(twitch_core::parse_single_username("@", BLOCK_USAGE).is_err());
     assert!(twitch_core::parse_single_username("someviewer extra", BLOCK_USAGE).is_err());
     assert!(twitch_core::parse_single_username("", BLOCK_USAGE).is_err());
@@ -54,10 +58,38 @@ fn main() {
         twitch_core::parse_timeout_duration_token("1d").unwrap(),
         Some(86400)
     );
+    for (input, seconds) in [("1w", 604_800), ("1d2h", 93_600), ("2w", 1_209_600)] {
+        assert_eq!(
+            twitch_core::parse_timeout_duration_token(input).unwrap(),
+            Some(seconds),
+            "{input}"
+        );
+    }
     assert_eq!(
         twitch_core::parse_timeout_duration_token("spam").unwrap(),
         None
     );
+    for (input, bare_unit, expected) in [
+        ("90", 1, Some(90)),
+        ("90", 60, Some(5400)),
+        ("0", 60, Some(0)),
+        ("30S", 60, Some(30)),
+        ("1h 30 m", 1, Some(5400)),
+        ("2 minutes", 1, Some(120)),
+        ("1w1d1h1m1s", 1, Some(694_861)),
+        ("", 1, None),
+        ("h", 1, None),
+        ("1w 70", 1, None),
+        ("1.5h", 1, None),
+        ("5x", 1, None),
+        ("18446744073709551615w", 1, None),
+    ] {
+        assert_eq!(
+            twitch_core::parse_duration_seconds(input, bare_unit),
+            expected,
+            "{input}"
+        );
+    }
     assert!(twitch_core::parse_timeout_duration_token("1x").is_err());
     for invalid in [
         "-1",
@@ -65,7 +97,9 @@ fn main() {
         ".5s",
         "1.5s",
         "0",
+        "1d2",
         "15d",
+        "2w1s",
         "18446744073709551615d",
     ] {
         assert!(
@@ -81,7 +115,7 @@ fn main() {
 fn print_smoke_rows() {
     assert_fixture(
         "twitch_command_banid",
-        twitch_core::parse_banid_args("123456").unwrap(),
+        twitch_core::parse_banid_args("123456").unwrap().0,
         "123456",
     );
     assert_fixture(
@@ -98,12 +132,15 @@ fn print_smoke_rows() {
     assert_fixture(
         "twitch_command_banid_empty_rejected",
         twitch_core::parse_banid_args("").unwrap_err(),
-        "Usage: /banid <userID>",
+        "Usage: /banid <userID> [reason]",
     );
     assert_fixture(
-        "twitch_command_banid_extra_rejected",
-        twitch_core::parse_banid_args("123 extra").unwrap_err(),
-        "Usage: /banid <userID>",
+        "twitch_command_banid_reason",
+        twitch_core::parse_banid_args("123 extra")
+            .unwrap()
+            .1
+            .unwrap_or("none"),
+        "extra",
     );
     assert_fixture(
         "twitch_command_block_empty_rejected",

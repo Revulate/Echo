@@ -44,6 +44,40 @@ fn main() {
         "https://api.twitch.tv/helix/search/categories?query=Just%20Chatting&first=1"
     );
 
+    for (args, duration_seconds, title) in [
+        ("", None, ""),
+        ("nice play", None, "nice play"),
+        ("-d 45", Some(45), ""),
+        (
+            " --duration 5  what a shot -d 9 ",
+            Some(5),
+            "what a shot -d 9",
+        ),
+    ] {
+        assert_eq!(
+            helix_core::parse_clip_args(args).unwrap(),
+            helix_core::ClipOptions {
+                duration_seconds,
+                title
+            },
+            "{args}"
+        );
+    }
+    for args in ["-d", "-d 4", "-d 61", "-d 300", "--duration long title"] {
+        assert!(helix_core::parse_clip_args(args).is_err(), "{args}");
+    }
+    assert_eq!(
+        helix_core::clip_url("123", &helix_core::ClipOptions::default()),
+        "https://api.twitch.tv/helix/clips?broadcaster_id=123"
+    );
+    assert_eq!(
+        helix_core::clip_url(
+            "123",
+            &helix_core::parse_clip_args("-d 45 this & that #1").unwrap()
+        ),
+        "https://api.twitch.tv/helix/clips?broadcaster_id=123&title=this%20%26%20that%20%231&duration=45"
+    );
+
     println!("{FIXTURE_HEADER}");
     print_smoke_rows();
 }

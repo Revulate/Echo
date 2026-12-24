@@ -33,6 +33,55 @@ pub fn marker_body(user_id: &str, description: &str) -> Result<Value, String> {
     Ok(body)
 }
 
+const CLIP_USAGE: &str = "Usage: /clip [-d|--duration <5-60 seconds>] [title]";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ClipOptions<'a> {
+    pub duration_seconds: Option<u8>,
+    pub title: &'a str,
+}
+
+/// Parse `/clip` arguments. Options count only before the title, so a title may
+/// contain anything after its first word.
+pub fn parse_clip_args(args: &str) -> Result<ClipOptions<'_>, &'static str> {
+    let mut options = ClipOptions {
+        duration_seconds: None,
+        title: args.trim(),
+    };
+    while let Some((option, rest)) = split_word(options.title)
+        && matches!(option, "-d" | "--duration")
+    {
+        let (value, rest) = split_word(rest).ok_or(CLIP_USAGE)?;
+        options.duration_seconds = Some(
+            value
+                .parse::<u8>()
+                .ok()
+                .filter(|seconds| (5..=60).contains(seconds))
+                .ok_or(CLIP_USAGE)?,
+        );
+        options.title = rest;
+    }
+    Ok(options)
+}
+
+fn split_word(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim();
+    let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    (!word.is_empty()).then(|| (word, rest.trim()))
+}
+
+pub fn clip_url(broadcaster_id: &str, options: &ClipOptions<'_>) -> String {
+    let mut url = format!("https://api.twitch.tv/helix/clips?broadcaster_id={broadcaster_id}");
+    if !options.title.is_empty() {
+        url.push_str("&title=");
+        url.push_str(&urlencoding::encode(options.title));
+    }
+    if let Some(duration) = options.duration_seconds {
+        url.push_str(&format!("&duration={duration}"));
+    }
+    url
+}
+
 pub fn channel_info_url(broadcaster_id: &str) -> String {
     format!("https://api.twitch.tv/helix/channels?broadcaster_id={broadcaster_id}")
 }

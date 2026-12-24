@@ -127,7 +127,7 @@ const POLL_COMMAND_OPTIONS: &[CommandOptionSpec] = &[
         "--choice, -c",
         "Add one poll choice; repeat for each choice",
     ),
-    ("--duration, -d", "Poll duration in seconds or minutes"),
+    ("--duration, -d", "Poll duration, like 90 or 2m"),
     ("--points, -p", "Optional channel-points voting cost"),
 ];
 
@@ -137,10 +137,7 @@ const PREDICTION_COMMAND_OPTIONS: &[CommandOptionSpec] = &[
         "--choice, -c",
         "Add one prediction outcome; repeat for each outcome",
     ),
-    (
-        "--duration, -d",
-        "Prediction duration in seconds or minutes",
-    ),
+    ("--duration, -d", "Prediction duration, like 90 or 2m"),
     (
         "--points, -p",
         "Accepted for compatibility; Twitch predictions always use channel points",
@@ -204,7 +201,7 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
     command_spec!("announcepurple", "Send a purple announcement", usage: "/announcepurple <message>"),
     command_spec!("automod", "Open recent AutoMod held-message notifications"),
     command_spec!("ban", "Ban a user from chat", usage: "/ban <user|id:userID> [reason]", argument_completion: CommandArgumentCompletion::User),
-    command_spec!("banid", "Ban a user by Twitch user ID instead of username", usage: "/banid <userID>"),
+    command_spec!("banid", "Ban a user by Twitch user ID instead of username", usage: "/banid <userID> [reason]"),
     command_spec!("block", "Block a user on Twitch", usage: "/block <user>", argument_completion: CommandArgumentCompletion::User),
     command_spec!("cancelpoll", "Cancel the active poll"),
     command_spec!("cancelprediction", "Cancel the open prediction"),
@@ -216,7 +213,8 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
     ),
     command_spec!(
         "clip",
-        "Create a clip from the last 30 seconds of the current channel"
+        "Create a clip from the last moments of the current channel",
+        usage: "/clip [-d|--duration <5-60 seconds>] [title]"
     ),
     command_spec!("color", "Change name color", usage: "/color <color>", argument_completion: CommandArgumentCompletion::Values(COLOR_COMMAND_VALUES)),
     command_spec!("commercial", "Start a commercial break", usage: "/commercial <30|60|90|120|150|180>", argument_completion: CommandArgumentCompletion::Values(COMMERCIAL_COMMAND_VALUES)),
@@ -260,7 +258,7 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
     command_spec!(
         "poll",
         "Create a poll",
-        usage: "/poll --title|-t <title> --duration|-d <duration>[s|m] --choice|-c <choice> --choice|-c <choice> [--points|-p <points>]",
+        usage: "/poll --title|-t <title> --duration|-d <duration> --choice|-c <choice> --choice|-c <choice> [--points|-p <points>]",
         options: POLL_COMMAND_OPTIONS
     ),
     command_spec!("popout", "Open the current or provided channel in Twitch popout chat", usage: "/popout [channel]", argument_completion: CommandArgumentCompletion::Channel),
@@ -269,7 +267,7 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
     command_spec!(
         "prediction",
         "Create a prediction",
-        usage: "/prediction --title|-t <title> --duration|-d <duration>[s|m] --choice|-c <choice> --choice|-c <choice> [--points|-p <points>]",
+        usage: "/prediction --title|-t <title> --duration|-d <duration> --choice|-c <choice> --choice|-c <choice> [--points|-p <points>]",
         options: PREDICTION_COMMAND_OPTIONS
     ),
     command_spec!("r", "Reply to the last whisper", usage: "/r <message>"),
@@ -300,8 +298,8 @@ pub const COMMAND_AUTOCOMPLETE_SPECS: &[CommandAutocompleteSpec] = &[
     command_spec!("themefile", "Load a theme file", usage: "/themefile <path>"),
     command_spec!("themefile-export", "Export the current theme", usage: "/themefile-export <path>"),
     command_spec!("test-chatters", "Alias for /chatters"),
-    command_spec!("timeout", "Timeout a user", usage: "/timeout <user|id:userID> [seconds] [reason]", argument_completion: CommandArgumentCompletion::User),
-    command_spec!("to", "Alias for /timeout", usage: "/to <user|id:userID> [seconds] [reason]", argument_completion: CommandArgumentCompletion::User),
+    command_spec!("timeout", "Timeout a user", usage: "/timeout <user|id:userID> [duration] [reason]", argument_completion: CommandArgumentCompletion::User),
+    command_spec!("to", "Alias for /timeout", usage: "/to <user|id:userID> [duration] [reason]", argument_completion: CommandArgumentCompletion::User),
     command_spec!("unban", "Unban a user", usage: "/unban <user|id:userID>", argument_completion: CommandArgumentCompletion::User),
     command_spec!("unblock", "Unblock a user on Twitch", usage: "/unblock <user>", argument_completion: CommandArgumentCompletion::User),
     command_spec!("unfollow", "Show Twitch unfollow command status"),
@@ -392,7 +390,7 @@ pub async fn execute_command(channel: &str, input: &str) -> CommandResult {
         "shield" => helix::cmd_shield(channel).await,
         "shieldoff" => helix::cmd_shieldoff(channel).await,
         "shoutout" | "so" => helix::cmd_shoutout(channel, args).await,
-        "clip" => helix::cmd_clip(channel).await,
+        "clip" => helix::cmd_clip(channel, args).await,
         "color" => helix::cmd_color(args).await,
         "commercial" => helix::cmd_commercial(channel, args).await,
         "cancelprediction" => helix::cmd_cancelprediction(channel).await,

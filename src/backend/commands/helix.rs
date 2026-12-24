@@ -1104,10 +1104,10 @@ async fn cmd_role_list(channel: &str, kind: RoleListKind) -> CommandResult {
     )))
 }
 
-const POLL_USAGE: &str = "Usage: /poll --title|-t <title> --duration|-d <duration>[s|m] --choice|-c <choice1> --choice|-c <choice2> [--points|-p <points>]";
+const POLL_USAGE: &str = "Usage: /poll --title|-t <title> --duration|-d <duration> --choice|-c <choice1> --choice|-c <choice2> [--points|-p <points>]";
 const MIN_POLL_DURATION_SECONDS: u64 = 10;
 const MAX_POLL_DURATION_SECONDS: u64 = 1800;
-const PREDICTION_USAGE: &str = "Usage: /prediction --title|-t <title> --duration|-d <duration>[s|m] --choice|-c <choice1> --choice|-c <choice2> [--points|-p <points>]";
+const PREDICTION_USAGE: &str = "Usage: /prediction --title|-t <title> --duration|-d <duration> --choice|-c <choice1> --choice|-c <choice2> [--points|-p <points>]";
 const COMPLETE_PREDICTION_USAGE: &str =
     "Usage: /completeprediction --choice|-c <choice> or /completeprediction --index|-i <index>";
 const MIN_PREDICTION_DURATION_SECONDS: u64 = 30;
@@ -1176,26 +1176,6 @@ struct PredictionOutcomeData {
     channel_points: u64,
 }
 
-fn parse_duration_to_seconds(value: &str) -> Option<u64> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-
-    let digit_count = value.chars().take_while(|ch| ch.is_ascii_digit()).count();
-    if digit_count == 0 {
-        return None;
-    }
-
-    let amount = value[..digit_count].parse::<u64>().ok()?;
-    let unit = value[digit_count..].trim().to_ascii_lowercase();
-    match unit.as_str() {
-        "" | "s" | "sec" | "secs" | "second" | "seconds" => Some(amount),
-        "m" | "min" | "mins" | "minute" | "minutes" => Some(amount.saturating_mul(60)),
-        _ => None,
-    }
-}
-
 fn take_option_value(
     args: &[String],
     index: &mut usize,
@@ -1225,7 +1205,7 @@ fn parse_poll_create_args(input: &str) -> Result<PollCreateArgs, String> {
             }
             "--duration" | "-d" => {
                 let raw = take_option_value(&args, &mut index, "--duration", POLL_USAGE)?;
-                let parsed = parse_duration_to_seconds(&raw)
+                let parsed = super::twitch_core::parse_duration_seconds(&raw, 1)
                     .ok_or_else(|| format!("Invalid duration - {POLL_USAGE}"))?;
                 duration_seconds =
                     Some(parsed.clamp(MIN_POLL_DURATION_SECONDS, MAX_POLL_DURATION_SECONDS));
@@ -1292,7 +1272,7 @@ fn parse_prediction_create_args(input: &str) -> Result<PredictionCreateArgs, Str
             }
             "--duration" | "-d" => {
                 let raw = take_option_value(&args, &mut index, "--duration", PREDICTION_USAGE)?;
-                let parsed = parse_duration_to_seconds(&raw)
+                let parsed = super::twitch_core::parse_duration_seconds(&raw, 1)
                     .ok_or_else(|| format!("Invalid duration - {PREDICTION_USAGE}"))?;
                 prediction_window_seconds = Some(parsed.clamp(
                     MIN_PREDICTION_DURATION_SECONDS,
@@ -2236,8 +2216,12 @@ struct CreateClipEntry {
     edit_url: String,
 }
 
-/// /clip
-pub async fn cmd_clip(channel: &str) -> CommandResult {
+/// /clip [-d|--duration <seconds>] [title]
+pub async fn cmd_clip(channel: &str, args: &str) -> CommandResult {
+    let options = match super::helix_core::parse_clip_args(args) {
+        Ok(options) => options,
+        Err(usage) => return CommandResult::Error(usage.to_string()),
+    };
     let broadcaster_id = match get_channel_id_for_command(channel).await {
         Ok(id) => id,
         Err(error) => return CommandResult::Error(error),
@@ -2248,10 +2232,7 @@ pub async fn cmd_clip(channel: &str) -> CommandResult {
         Err(block) => return CommandResult::Error(block.into()),
     };
 
-    let url = format!(
-        "https://api.twitch.tv/helix/clips?broadcaster_id={}",
-        broadcaster_id
-    );
+    let url = super::helix_core::clip_url(&broadcaster_id, &options);
 
     match TWITCH_HTTP_CLIENT
         .post(&url)
@@ -3367,15 +3348,22 @@ pub async fn cmd_slow_mode_off(channel: &str) -> CommandResult {
     .await
 }
 
-/// /followers [minutes]
+/// /followers [duration]; a number without a unit counts minutes.
 pub async fn cmd_followers_only(channel: &str, args: &str) -> CommandResult {
     let args = args.trim();
     let minutes = if args.is_empty() {
         0
     } else {
-        match args.parse::<u64>() {
-            Ok(minutes) => minutes,
-            Err(_) => return CommandResult::Error("Usage: /followers [minutes]".to_string()),
+        match super::twitch_core::parse_duration_seconds(args, 60) {
+            // Twitch counts whole minutes; round up so "30s" does not become
+            // "any follower".
+            Some(seconds) => seconds.div_ceil(60),
+            None => {
+                return CommandResult::Error(
+                    "Usage: /followers [duration], like 30m or 1w; a plain number counts minutes"
+                        .to_string(),
+                );
+            }
         }
     };
     if minutes > MAX_FOLLOWER_MODE_MINUTES {

@@ -1,7 +1,14 @@
 //! Pure helpers for Twitch command argument parsing.
 
-pub fn parse_banid_args(args: &str) -> Result<&str, &'static str> {
-    single_token(args, "Usage: /banid <userID>")
+/// The user ID and optional reason of `/banid`.
+pub fn parse_banid_args(args: &str) -> Result<(&str, Option<&str>), &'static str> {
+    let args = args.trim();
+    if args.is_empty() {
+        return Err("Usage: /banid <userID> [reason]");
+    }
+    let (user_id, reason) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    let reason = reason.trim();
+    Ok((user_id, (!reason.is_empty()).then_some(reason)))
 }
 
 pub fn parse_delete_args(args: &str) -> Result<&str, &'static str> {
@@ -9,6 +16,48 @@ pub fn parse_delete_args(args: &str) -> Result<&str, &'static str> {
 }
 
 const MAX_TIMEOUT_SECONDS: u64 = 1_209_600;
+
+/// Parse a duration such as `600`, `10m`, `1d2h` or `1h 30m` into seconds.
+/// A number without a unit must stand alone and counts in `bare_unit` seconds.
+pub fn parse_duration_seconds(value: &str, bare_unit: u64) -> Option<u64> {
+    let mut rest = value.trim();
+    if !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) {
+        return rest.parse::<u64>().ok()?.checked_mul(bare_unit);
+    }
+
+    let mut total: Option<u64> = None;
+    while !rest.is_empty() {
+        let digits = rest.len()
+            - rest
+                .trim_start_matches(|ch: char| ch.is_ascii_digit())
+                .len();
+        let (amount, tail) = rest.split_at(digits);
+        let tail = tail.trim_start();
+        let letters = tail.len()
+            - tail
+                .trim_start_matches(|ch: char| ch.is_ascii_alphabetic())
+                .len();
+        let (unit, tail) = tail.split_at(letters);
+        let seconds = amount
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(duration_unit_seconds(unit)?)?;
+        total = Some(total.unwrap_or(0).checked_add(seconds)?);
+        rest = tail.trim_start();
+    }
+    total
+}
+
+fn duration_unit_seconds(unit: &str) -> Option<u64> {
+    match unit.to_ascii_lowercase().as_str() {
+        "s" | "sec" | "secs" | "second" | "seconds" => Some(1),
+        "m" | "min" | "mins" | "minute" | "minutes" => Some(60),
+        "h" | "hr" | "hrs" | "hour" | "hours" => Some(60 * 60),
+        "d" | "day" | "days" => Some(24 * 60 * 60),
+        "w" | "week" | "weeks" => Some(7 * 24 * 60 * 60),
+        _ => None,
+    }
+}
 
 /// Parse the optional timeout duration token. `Ok(None)` means the token is
 /// ordinary reason text; numeric-looking malformed tokens fail instead of
@@ -24,34 +73,20 @@ pub fn parse_timeout_duration_token(value: &str) -> Result<Option<u64>, &'static
         return Err("Timeout duration must be a positive whole number");
     }
 
-    let (amount_text, multiplier) = match value.as_bytes().last().copied() {
-        Some(b's' | b'S') => (&value[..value.len() - 1], 1),
-        Some(b'm' | b'M') => (&value[..value.len() - 1], 60),
-        Some(b'h' | b'H') => (&value[..value.len() - 1], 60 * 60),
-        Some(b'd' | b'D') => (&value[..value.len() - 1], 24 * 60 * 60),
-        Some(last) if last.is_ascii_digit() => (value, 1),
-        Some(_) if value.as_bytes()[0].is_ascii_digit() => {
-            return Err("Timeout duration must be a number with optional s, m, h, or d suffix");
-        }
-        Some(_) | None => return Ok(None),
-    };
-
-    if amount_text.is_empty() || !amount_text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return if value.as_bytes()[0].is_ascii_digit() {
-            Err("Timeout duration must be a whole number")
-        } else {
-            Ok(None)
-        };
+    if !value.as_bytes()[0].is_ascii_digit() {
+        return Ok(None);
     }
 
-    let amount = amount_text
-        .parse::<u64>()
-        .map_err(|_| "Timeout duration must be a whole number")?;
-    let seconds = amount
-        .checked_mul(multiplier)
-        .filter(|seconds| (1..=MAX_TIMEOUT_SECONDS).contains(seconds))
-        .ok_or("Timeout duration must be between 1 second and 14 days")?;
-    Ok(Some(seconds))
+    parse_duration_seconds(value, 1)
+        .ok_or(
+            "Timeout duration must be whole numbers with s, m, h, d or w units, like 10m or 1d2h",
+        )
+        .and_then(|seconds| {
+            (1..=MAX_TIMEOUT_SECONDS)
+                .contains(&seconds)
+                .then_some(Some(seconds))
+                .ok_or("Timeout duration must be between 1 second and 14 days")
+        })
 }
 
 pub fn parse_single_username<'a>(
