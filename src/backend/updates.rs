@@ -1058,6 +1058,7 @@ fn platform_id() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     const PACKAGE: &[u8] = b"MZ echo package MZ echo package MZ echo package MZ echo package ";
     const PACKAGE_SHA256: &str = "c39ffa909a57de061257a693d074bcde8f134924445d5ae43fe2841c5fbb7d6d";
