@@ -5,8 +5,8 @@
 //! statistics on every main-window draw.
 
 use gpui::{
-    AnyView, App, Context, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
-    Render, Styled, Window, actions, div,
+    AnyView, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Render, Styled, Window, actions, div,
 };
 
 actions!(echo_root, [Tab, TabPrev]);
@@ -19,6 +19,35 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("tab", Tab, Some(CONTEXT)),
         KeyBinding::new("shift-tab", TabPrev, Some(CONTEXT)),
     ]);
+}
+
+/// Move keyboard focus to the next or previous tab stop inside `scope`,
+/// wrapping at its ends, so Tab stays in an open dialog instead of walking into
+/// the window behind it. Focus stays put when `scope` has no tab stop.
+pub fn cycle_focus_within(scope: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+    let start = window.focused(cx);
+    let mut first_outside = None;
+    loop {
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        if scope.contains_focused(window, cx) {
+            return;
+        }
+        let current = window.focused(cx);
+        // Back at the first stop outside: a full lap found none inside.
+        if current.is_none() || current == first_outside {
+            if let Some(start) = start {
+                window.focus(&start, cx);
+            }
+            return;
+        }
+        if first_outside.is_none() {
+            first_outside = current;
+        }
+    }
 }
 
 /// Root is the main window's top-level wrapper view.

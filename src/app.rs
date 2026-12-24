@@ -2768,6 +2768,7 @@ impl EchoApp {
             overlays.thread_viewer.read(cx).is_open()
                 || overlays.quick_switcher.read(cx).is_open
                 || overlays.chatter_list.read(cx).state.is_open
+                || overlays.channel_tools_modal.read(cx).is_open
         };
         if std::mem::replace(&mut self.last_focus_overlay_open, focus_overlay_open)
             && !focus_overlay_open

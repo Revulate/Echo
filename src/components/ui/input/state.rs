@@ -184,6 +184,13 @@ impl InputState {
         self
     }
 
+    /// Let Tab reach this input. The main window's Tab only moves between tab
+    /// stops, so a form there has to opt its fields in.
+    pub fn as_tab_stop(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_stop(true);
+        self
+    }
+
     /// Seed a controlled input before it is first rendered without creating an
     /// undo entry or emitting a change event.
     pub fn with_value(mut self, value: impl Into<SharedString>) -> Self {

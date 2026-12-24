@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use super::traits::OverlayPointerIsolation;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -11,7 +12,8 @@ use crate::backend::channel_tools::{
     TwitchCategory,
 };
 use crate::backend::ui_actions::ChannelToolsRequest;
-use crate::components::ui::input::{Input, InputState};
+use crate::components::ui::input::{Escape, Input, InputState};
+use crate::components::ui::{ButtonExt, FocusNext, FocusPrev, cycle_focus_within};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 
@@ -35,6 +37,25 @@ struct ModalInputs {
     pred_outcomes: Vec<Entity<InputState>>,
 }
 
+impl ModalInputs {
+    /// Escape belongs to an IME composition while one is open.
+    fn composing(&self, cx: &App) -> bool {
+        [
+            &self.title,
+            &self.category,
+            &self.tags,
+            &self.language,
+            &self.cross_target,
+            &self.cross_reason,
+            &self.cross_filter,
+            &self.pred_title,
+        ]
+        .into_iter()
+        .chain(&self.pred_outcomes)
+        .any(|input| input.read(cx).marked_range().is_some())
+    }
+}
+
 #[derive(Default)]
 struct PendingInputSync {
     title: Option<String>,
@@ -56,6 +77,8 @@ pub struct ChannelToolsModal {
     busy: bool,
     status_message: Option<String>,
     error_message: Option<String>,
+    focus_handle: FocusHandle,
+    focus_on_open: bool,
 
     inputs: Option<ModalInputs>,
     pending_sync: PendingInputSync,
@@ -79,7 +102,7 @@ pub struct ChannelToolsModal {
 }
 
 impl ChannelToolsModal {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             is_open: false,
             open_generation: 0,
@@ -88,6 +111,8 @@ impl ChannelToolsModal {
             busy: false,
             status_message: None,
             error_message: None,
+            focus_handle: cx.focus_handle(),
+            focus_on_open: false,
             inputs: None,
             pending_sync: PendingInputSync::default(),
             stream_info: None,
@@ -105,7 +130,11 @@ impl ChannelToolsModal {
     fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.inputs.is_none() {
             let make = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-                cx.new(|cx| InputState::new(window, cx).with_placeholder(placeholder))
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .with_placeholder(placeholder)
+                        .as_tab_stop()
+                })
             };
             self.inputs = Some(ModalInputs {
                 title: make("Stream title...", window, cx),
@@ -168,6 +197,27 @@ impl ChannelToolsModal {
         }
     }
 
+    /// Take the keyboard on open, so typing does not reach the chat behind.
+    fn focus_if_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.focus_on_open) {
+            return;
+        }
+        let first_field = self
+            .inputs
+            .as_ref()
+            .and_then(|inputs| match self.active_tool {
+                ActiveTool::EditStreamInfo => Some(&inputs.title),
+                ActiveTool::CrossBan => Some(&inputs.cross_target),
+                ActiveTool::CreatePrediction => Some(&inputs.pred_title),
+                ActiveTool::RewardsQueue => None,
+            });
+        let focus = first_field.map_or_else(
+            || self.focus_handle.clone(),
+            |input| input.read(cx).focus_handle().clone(),
+        );
+        window.focus(&focus, cx);
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.is_open = false;
         self.error_message = None;
@@ -181,6 +231,7 @@ impl ChannelToolsModal {
         self.error_message = None;
         self.status_message = None;
         self.busy = false;
+        self.focus_on_open = true;
         // Nothing loaded for the previous channel may stay behind: Save, Run
         // Commercial and Refund act on it, and the new load can fail.
         self.stream_info = None;
@@ -506,6 +557,8 @@ impl Render for ChannelToolsModal {
             return div().into_any_element();
         }
         self.ensure_inputs(window, cx);
+        self.focus_if_opened(window, cx);
+        let fit = crate::utils::fit_overlay_to_viewport(window.viewport_size(), 540.0, 620.0, 12.0);
 
         let heading = match self.active_tool {
             ActiveTool::EditStreamInfo => format!("Edit Stream Info — #{}", self.channel),
@@ -531,22 +584,42 @@ impl Render for ChannelToolsModal {
             .id("channel-tools-backdrop")
             .absolute()
             .inset_0()
-            .bg(hsla(0.0, 0.0, 0.0, 0.58))
+            .bg(colors::backdrop())
             .flex()
             .items_center()
             .justify_center()
+            .block_overlay_pointer_passthrough()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev, _window, cx| {
                     this.close(cx);
+                    cx.stop_propagation();
                 }),
             )
             .child(
                 div()
                     .id("channel-tools-card")
-                    .w(px(540.0))
-                    .max_w(px(560.0))
-                    .max_h(px(620.0))
+                    .role(Role::Dialog)
+                    .aria_label(heading.clone())
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
+                        cycle_focus_within(&this.focus_handle, true, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusPrev, window, cx| {
+                        cycle_focus_within(&this.focus_handle, false, window, cx);
+                    }))
+                    .capture_action(cx.listener(|this, _: &Escape, _window, cx| {
+                        if !this
+                            .inputs
+                            .as_ref()
+                            .is_some_and(|inputs| inputs.composing(cx))
+                        {
+                            this.close(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .w(px(fit.width))
+                    .max_h(px(fit.height))
                     .rounded(Radii::lg())
                     .border_1()
                     .border_color(colors::border())
@@ -555,6 +628,7 @@ impl Render for ChannelToolsModal {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .block_overlay_pointer_passthrough()
                     .on_mouse_down(MouseButton::Left, |_ev, _window, cx| {
                         cx.stop_propagation();
                     })
@@ -577,6 +651,8 @@ impl Render for ChannelToolsModal {
                             .child(
                                 div()
                                     .id("channel-tools-close")
+                                    .role(Role::Button)
+                                    .aria_label("Close channel tools")
                                     .cursor_pointer()
                                     .px_2()
                                     .py_0p5()
@@ -584,8 +660,7 @@ impl Render for ChannelToolsModal {
                                     .hover(|s| s.bg(colors::bg_hover()))
                                     .text_size(px(FontSize::MD))
                                     .text_color(colors::text_muted())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
+                                    .on_accessible_activate(
                                         cx.listener(|this, _ev, _window, cx| this.close(cx)),
                                     )
                                     .child("✕"),
@@ -627,6 +702,7 @@ impl Render for ChannelToolsModal {
                         div()
                             .id("channel-tools-scroll")
                             .flex_1()
+                            .min_h_0()
                             .overflow_y_scroll()
                             .p_4()
                             .child(body),
@@ -684,6 +760,9 @@ impl ChannelToolsModal {
                                     .is_some_and(|picked| picked.id == cat.id);
                                 div()
                                     .id(("cat-pick", idx))
+                                    .role(Role::Button)
+                                    .aria_label(cat.name.clone())
+                                    .aria_toggled(toggled(selected))
                                     .cursor_pointer()
                                     .px_2()
                                     .py_0p5()
@@ -701,9 +780,8 @@ impl ChannelToolsModal {
                                     })
                                     .text_size(px(FontSize::SM))
                                     .text_color(colors::text_primary())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _ev, window, cx| {
+                                    .on_accessible_activate(cx.listener(
+                                        move |this, _ev, window, cx| {
                                             this.picked_category = Some(picked.clone());
                                             if let Some(inputs) = this.inputs.as_ref() {
                                                 inputs.category.update(cx, |i, cx| {
@@ -712,8 +790,8 @@ impl ChannelToolsModal {
                                             }
                                             this.category_results.clear();
                                             cx.notify();
-                                        }),
-                                    )
+                                        },
+                                    ))
                                     .child(cat.name.clone())
                             }),
                         ))
@@ -730,17 +808,17 @@ impl ChannelToolsModal {
             .child(
                 div()
                     .id("branded-content-toggle")
+                    .role(Role::CheckBox)
+                    .aria_label("Branded content")
+                    .aria_toggled(toggled(branded))
                     .cursor_pointer()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _ev, _window, cx| {
-                            this.is_branded_content = !this.is_branded_content;
-                            cx.notify();
-                        }),
-                    )
+                    .on_accessible_activate(cx.listener(|this, _ev, _window, cx| {
+                        this.is_branded_content = !this.is_branded_content;
+                        cx.notify();
+                    }))
                     .child(checkbox_box(branded))
                     .child(
                         div()
@@ -925,11 +1003,14 @@ impl ChannelToolsModal {
                                 }),
                         )
                     })
-                    .children(filtered.into_iter().enumerate().map(|(idx, ch)| {
+                    .children(filtered.into_iter().map(|ch| {
                         let id = ch.broadcaster_id.clone();
                         let checked = self.selected_channel_ids.contains(&id);
                         div()
-                            .id(("cross-ch-row", idx))
+                            .id(SharedString::from(format!("cross-ch-row-{id}")))
+                            .role(Role::CheckBox)
+                            .aria_label(format!("#{}", ch.broadcaster_login))
+                            .aria_toggled(toggled(checked))
                             .cursor_pointer()
                             .px_2()
                             .py_1()
@@ -938,15 +1019,12 @@ impl ChannelToolsModal {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _ev, _window, cx| {
-                                    if !this.selected_channel_ids.remove(&id) {
-                                        this.selected_channel_ids.insert(id.clone());
-                                    }
-                                    cx.notify();
-                                }),
-                            )
+                            .on_accessible_activate(cx.listener(move |this, _ev, _window, cx| {
+                                if !this.selected_channel_ids.remove(&id) {
+                                    this.selected_channel_ids.insert(id.clone());
+                                }
+                                cx.notify();
+                            }))
                             .child(checkbox_box(checked))
                             .child(
                                 div()
@@ -1017,7 +1095,7 @@ impl ChannelToolsModal {
                         }),
                 )
             })
-            .children(self.rewards_queue.iter().enumerate().map(|(idx, item)| {
+            .children(self.rewards_queue.iter().map(|item| {
                 let bid = item.broadcaster_id.clone();
                 let rid = item.reward_id.clone();
                 let red_id = item.redemption_id.clone();
@@ -1057,7 +1135,7 @@ impl ChannelToolsModal {
                             .flex()
                             .gap_2()
                             .child(action_btn(
-                                SharedString::from(format!("redeem-fulfill-{idx}")),
+                                SharedString::from(format!("redeem-fulfill-{red_id}")),
                                 "Fulfill",
                                 colors::success(),
                                 busy,
@@ -1072,7 +1150,7 @@ impl ChannelToolsModal {
                                 }),
                             ))
                             .child(action_btn(
-                                SharedString::from(format!("redeem-refund-{idx}")),
+                                SharedString::from(format!("redeem-refund-{red_id2}")),
                                 "Refund",
                                 colors::warning(),
                                 busy,
@@ -1128,6 +1206,9 @@ impl ChannelToolsModal {
                                 let active = duration == secs;
                                 div()
                                     .id(SharedString::from(format!("pred-dur-{secs}")))
+                                    .role(Role::Button)
+                                    .aria_label(label)
+                                    .aria_toggled(toggled(active))
                                     .cursor_pointer()
                                     .px_2()
                                     .py_0p5()
@@ -1145,13 +1226,12 @@ impl ChannelToolsModal {
                                     })
                                     .text_size(px(FontSize::SM))
                                     .text_color(colors::text_primary())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _ev, _window, cx| {
+                                    .on_accessible_activate(cx.listener(
+                                        move |this, _ev, _window, cx| {
                                             this.pred_duration_secs = secs;
                                             cx.notify();
-                                        }),
-                                    )
+                                        },
+                                    ))
                                     .child(label)
                             }),
                         ),
@@ -1170,21 +1250,24 @@ impl ChannelToolsModal {
                             .gap_1p5()
                             .child(div().flex_1().child(Input::new(inp)))
                             .when(can_remove, |el| {
-                                el.child(action_btn(
-                                    SharedString::from(format!("pred-rm-{idx}")),
-                                    "✕",
-                                    colors::text_muted(),
-                                    false,
-                                    cx.listener(move |this, _ev, _window, cx| {
-                                        if let Some(inputs) = this.inputs.as_mut()
-                                            && inputs.pred_outcomes.len() > 2
-                                            && idx < inputs.pred_outcomes.len()
-                                        {
-                                            inputs.pred_outcomes.remove(idx);
-                                            cx.notify();
-                                        }
-                                    }),
-                                ))
+                                el.child(
+                                    action_btn(
+                                        SharedString::from(format!("pred-rm-{idx}")),
+                                        "✕",
+                                        colors::text_muted(),
+                                        false,
+                                        cx.listener(move |this, _ev, _window, cx| {
+                                            if let Some(inputs) = this.inputs.as_mut()
+                                                && inputs.pred_outcomes.len() > 2
+                                                && idx < inputs.pred_outcomes.len()
+                                            {
+                                                inputs.pred_outcomes.remove(idx);
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )
+                                    .aria_label(format!("Remove outcome {}", idx + 1)),
+                                )
                             })
                     }))
                     .when(can_add, |el| {
@@ -1201,7 +1284,9 @@ impl ChannelToolsModal {
                                 if next_len > 0 && next_len <= 10 {
                                     let placeholder = format!("Outcome {next_len}...");
                                     let next = cx.new(|cx| {
-                                        InputState::new(window, cx).with_placeholder(placeholder)
+                                        InputState::new(window, cx)
+                                            .with_placeholder(placeholder)
+                                            .as_tab_stop()
                                     });
                                     if let Some(inputs) = this.inputs.as_mut() {
                                         inputs.pred_outcomes.push(next);
@@ -1319,15 +1404,26 @@ fn checkbox_box(checked: bool) -> Div {
         .child(if checked { "✓" } else { "" })
 }
 
+fn toggled(on: bool) -> accesskit::Toggled {
+    if on {
+        accesskit::Toggled::True
+    } else {
+        accesskit::Toggled::False
+    }
+}
+
 fn action_btn(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     accent: Hsla,
     disabled: bool,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let label = label.into();
     let base = div()
         .id(id.into())
+        .role(Role::Button)
+        .aria_label(label.clone())
         .px_2p5()
         .py_1()
         .rounded(Radii::sm())
@@ -1337,13 +1433,13 @@ fn action_btn(
         .text_size(px(FontSize::SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(accent)
-        .child(label.into());
+        .child(label);
     if disabled {
-        base.opacity(0.5)
+        base.disabled_button()
     } else {
         base.cursor_pointer()
             .hover(move |s| s.bg(accent.opacity(0.24)))
-            .on_mouse_down(MouseButton::Left, on_click)
+            .on_accessible_activate(on_click)
     }
 }
 
