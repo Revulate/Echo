@@ -6,8 +6,7 @@
 use crate::backend::followed_live::{self, FollowedLiveStatus, FollowedLiveStream};
 use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
 use crate::components::ui::{
-    Button, ButtonSize, ButtonVariant, EmptyState, Retarget, SingletonWindow,
-    bring_main_window_forward, handle_popout_tab,
+    Button, ButtonSize, ButtonVariant, EmptyState, Retarget, SingletonWindow, handle_popout_tab,
 };
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
@@ -322,10 +321,8 @@ impl Render for FollowedChannelsWindow {
                 empty = empty.action(
                     Button::new("followed-window-sign-in", label)
                         .variant(ButtonVariant::Primary)
-                        .on_accessible_activate(|_, _, cx| {
-                            // The sign-in dialog opens in the main window.
+                        .on_accessible_activate(|_, _, _| {
                             crate::backend::ui_actions::push_pending_open_login();
-                            bring_main_window_forward(cx);
                         }),
                 );
             }

@@ -56,6 +56,8 @@ impl EchoApp {
             self.overlay_manager.update(cx, |overlays, cx| {
                 overlays.open_login(cx);
             });
+            // Popouts ask for it too, and it opens in here.
+            crate::components::ui::bring_main_window_forward(cx);
             processed = true;
         }
 
