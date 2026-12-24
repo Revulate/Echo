@@ -431,6 +431,7 @@ fn build_replay_message(
         &twitch_emotes,
         gifs_tag,
         0,
+        0,
     );
     let structure_hash = compute_structure_hash(&slots);
     let timestamp = if config.preserve_timestamps {

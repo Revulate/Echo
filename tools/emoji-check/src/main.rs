@@ -179,6 +179,7 @@ fn slot_signature(slots: &[MessageSlot]) -> String {
             MessageSlot::Text(text) => format!("text:{text}"),
             MessageSlot::Emoji { emoji } => format!("emoji:{emoji}"),
             MessageSlot::TwitchGif(gif) => format!("gif:{}", gif.alt_text),
+            MessageSlot::Cheermote(cheer) => format!("cheer:{}", cheer.text),
             MessageSlot::TwitchEmote { name, .. } => format!("twitch:{name}"),
             MessageSlot::Emote(emote) => format!("emote:{}", emote.name),
             MessageSlot::Url { url, .. } => format!("url:{url}"),

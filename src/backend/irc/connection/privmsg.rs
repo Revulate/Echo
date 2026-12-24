@@ -261,6 +261,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     let twitch_gifs_tag: Option<Arc<str>> = (!replacement_applied)
         .then(|| privmsg_tag(&msg, "gifs").map(Arc::from))
         .flatten();
+    let tag_facts = PrivmsgTagFacts::read(&msg.source.tags);
     let slots = crate::backend::slots::parser::parse_to_slots_with_gifs(
         &clean_text,
         &emote_lookup_channel,
@@ -268,6 +269,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         &twitch_emotes,
         twitch_gifs_tag.as_deref(),
         reply_mention_strip_len,
+        tag_facts.bits_amount,
     );
     let structure_hash = compute_structure_hash(&slots);
     let slots: std::sync::Arc<[_]> = slots.into();
@@ -279,7 +281,6 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
 
     let color: Option<Arc<str>> = msg.name_color.map(|c| format_color_rgb(c.r, c.g, c.b));
 
-    let tag_facts = PrivmsgTagFacts::read(&msg.source.tags);
     let client_origin =
         echo_core::message::ClientOrigin::detect_from_nonce(privmsg_tag(&msg, "client-nonce"));
     let is_gigantified_emote = privmsg_tag(&msg, "msg-id") == Some("gigantified-emote-message");

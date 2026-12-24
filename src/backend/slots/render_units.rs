@@ -11,8 +11,8 @@ use std::sync::Arc;
 use crate::backend::emotes::Emote;
 use echo_emote_core::EmoteModifierPlacement;
 
-use super::MessageSlot;
 use super::resolver::{ResolvedSlot, SlotResolver};
+use super::{CheermoteData, MessageSlot};
 
 const MAX_MODIFIERS_PER_EMOTE: usize = 16;
 
@@ -68,6 +68,9 @@ pub enum SlotRenderUnit {
         url: Arc<str>,
         alt_text: Arc<str>,
     },
+    /// A cheer word: an image and the amount in the tier's color. It takes no
+    /// overlays or modifiers.
+    Cheermote(Arc<CheermoteData>),
     Url {
         url: Arc<str>,
         embed_id: u32,
@@ -87,6 +90,7 @@ impl SlotRenderUnit {
             SlotRenderUnit::Text(_)
                 | SlotRenderUnit::Emote(_)
                 | SlotRenderUnit::TwitchGif { .. }
+                | SlotRenderUnit::Cheermote(_)
                 | SlotRenderUnit::Url { .. }
                 | SlotRenderUnit::Mention(_)
                 | SlotRenderUnit::Emoji { .. }
@@ -290,6 +294,17 @@ pub fn group_resolved_slots_with_modifiers(
                     &mut units,
                 );
                 units.push(SlotRenderUnit::TwitchGif { id, url, alt_text });
+            }
+            ResolvedSlot::Cheermote(cheer) => {
+                if let Some(space) = deferred_space_after_emote.take() {
+                    units.push(SlotRenderUnit::Text(space));
+                }
+                flush_pending_prefix(
+                    &mut pending_prefix_modifiers,
+                    &mut deferred_space_after_prefix,
+                    &mut units,
+                );
+                units.push(SlotRenderUnit::Cheermote(cheer));
             }
             ResolvedSlot::Url { url, embed_id } => {
                 if let Some(space) = deferred_space_after_emote.take() {

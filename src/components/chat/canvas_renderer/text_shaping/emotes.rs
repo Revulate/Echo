@@ -3,6 +3,7 @@
 use super::badges::{humanize_channel_display, humanize_compound_label};
 use super::builder::PendingLayeredImage;
 use super::*;
+use echo_core::cheermote::{CHEERMOTE_EMOTE_TYPE, CheermoteData};
 use echo_emote_core::EmoteScope;
 
 #[inline]
@@ -24,6 +25,7 @@ pub(super) fn build_emote_tooltip_meta(
     use crate::backend::emotes::{EmoteProvider, get_twitch_emote_by_id_any_cached};
 
     let canonical_twitch = if emote.provider == EmoteProvider::Twitch
+        && !emote.id.is_empty()
         && (emote.twitch_owner_login.is_none() || emote.twitch_emote_type.is_none())
     {
         get_twitch_emote_by_id_any_cached(emote.id.as_ref())
@@ -75,6 +77,7 @@ pub(super) fn build_emote_tooltip_meta(
                 match emote_type {
                     "subscriptions" => ("Twitch Subscriber Emote".into(), owner_from_fields),
                     "follower" => ("Twitch Follower Emote".into(), owner_from_fields),
+                    CHEERMOTE_EMOTE_TYPE => ("Twitch Cheermote".into(), None),
                     "bitstier" | "bits" => ("Twitch Bits Emote".into(), owner_from_fields),
                     "prime" => ("Twitch Prime Emote".into(), None),
                     "limitedtime" | "limited" => ("Twitch Limited Emote".into(), None),
@@ -414,6 +417,46 @@ pub(super) fn add_emote_code_as_text(
         meta: Some(std::sync::Arc::new(build_emote_tooltip_meta(emote, true))),
     });
     builder.flush_text_segment();
+    builder.last_token_type = LastTokenType::Text;
+}
+
+/// Lay out a cheer word: the tier's image and, on the same line and without a
+/// gap, the amount. Together they stand for the typed word in copied text.
+pub(super) fn add_cheermote(
+    builder: &mut LayoutBuilder<'_>,
+    cheer: &CheermoteData,
+    amount_color: Hsla,
+    remove_emote_spacing: bool,
+) {
+    let emote = cheer.emote.as_ref();
+    let render_url = chat_display_url_shared_for_scale(
+        emote,
+        crate::components::chat::canvas_renderer::layout_scale::current(),
+    );
+    if builder.flush_text_segment() {
+        builder.last_token_type = LastTokenType::Text;
+    }
+    builder.flush_layered_emote();
+
+    let ((width, height), _) = emote_dimensions_from_decoded_media(emote, &render_url);
+    advance_before_emote_like(builder, remove_emote_spacing, height);
+    let amount_width = builder.measure_text_width(cheer.amount(), true);
+    builder.wrap_unless_fits(width + amount_width);
+
+    let source_range = builder.append_source_emote_code(cheer.prefix());
+    builder.add_image(
+        &render_url,
+        width,
+        height,
+        emote_is_animated(emote, &render_url),
+        ImageType::Emote {
+            name: SharedString::from(cheer.text.clone()),
+            tooltip_meta: Some(std::sync::Arc::new(build_emote_tooltip_meta(emote, false))),
+        },
+        Some(source_range),
+    );
+    builder.advance(width);
+    builder.add_text_run(cheer.amount(), amount_color, true, false);
     builder.last_token_type = LastTokenType::Text;
 }
 

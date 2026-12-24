@@ -62,7 +62,6 @@ pub(super) fn collect_message_visible_media(
     plan: &mut VisibleMediaPlan,
 ) {
     use crate::backend::slots::MessageSlot;
-    use crate::backend::slots::resolver::ResolvedSlot;
 
     if !include_emotes && !include_embeds {
         return;
@@ -83,14 +82,14 @@ pub(super) fn collect_message_visible_media(
         if !include_emotes
             || !matches!(
                 slot,
-                MessageSlot::Emote(_) | MessageSlot::TwitchEmote { .. }
+                MessageSlot::Emote(_) | MessageSlot::TwitchEmote { .. } | MessageSlot::Cheermote(_)
             )
         {
             continue;
         }
 
         let resolver = resolver.expect("emote discovery requires a slot resolver");
-        if let ResolvedSlot::Emote(emote) = resolver.resolve(slot) {
+        if let Some(emote) = resolver.resolve(slot).into_image_emote() {
             let flags = display_rules
                 .map(|(rules, channel)| rules.flags_for(emote.provider, &emote.id, channel))
                 .unwrap_or_default();

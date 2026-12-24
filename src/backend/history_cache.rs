@@ -259,6 +259,7 @@ impl StoredMessage {
                 &twitch_emotes,
                 self.twitch_gifs_tag.as_deref(),
                 self.reply_emote_offset,
+                self.bits,
             )
         } else {
             Vec::new()

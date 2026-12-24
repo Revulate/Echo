@@ -179,7 +179,14 @@ fn adopt_history_decisions(
             ..row.flags.clone()
         };
         let mut changed = flags != row.flags;
+        let bits_changed = flags.bits != row.flags.bits;
         row.flags = flags;
+        if bits_changed {
+            // Older cache formats did not hold the amount, so the row was
+            // parsed without its cheermotes.
+            let channel = Arc::clone(&row.channel);
+            reparse_message_slots(row, &channel, false);
+        }
         if let (Some(reply), Some(decided)) = (row.reply.as_mut(), decided.reply.as_ref())
             && reply.thread_root_id != decided.thread_root_id
         {
@@ -350,10 +357,11 @@ pub(super) async fn merge_visible_history_messages(channel: &str, rows: HistoryR
     admitted
 }
 
-pub(super) fn history_emote_versions(channel: &str) -> (u32, u32) {
+pub(super) fn history_emote_versions(channel: &str) -> (u32, u32, u32) {
     (
         crate::backend::emotes::get_global_emote_version(),
         crate::backend::emotes::get_emote_cache_version(channel),
+        crate::backend::cheermotes::version(),
     )
 }
 
@@ -739,6 +747,26 @@ mod tests {
         assert_eq!(reply.root_id(), "root");
         assert_eq!(held("same").flags.highlight_type, first());
         assert_eq!(held("live").flags.highlight_type, first());
+    }
+
+    #[test]
+    fn a_cached_row_that_learns_its_bits_gets_its_cheermotes() {
+        let channel = "cheer-adopted";
+        crate::backend::cheermotes::install_test_set(channel);
+        let cheer = |bits: u32, is_from_cache: bool| {
+            let mut message = row("cheer", None, is_from_cache);
+            message.channel = channel.into();
+            message.content = "Cheer100".into();
+            message.slots = vec![MessageSlot::text("Cheer100")].into();
+            message.flags.bits = bits;
+            message
+        };
+        let mut buffer = MessageBuffer::with_default_capacity();
+        buffer.merge_history(vec![cheer(0, true)]);
+        let changed = adopt_history_decisions(&mut buffer, &[cheer(100, false)]);
+        assert_eq!(changed.len(), 1);
+        let held = buffer.iter().next().expect("the row");
+        assert!(matches!(held.slots.as_ref(), [MessageSlot::Cheermote(_)]));
     }
 
     #[test]

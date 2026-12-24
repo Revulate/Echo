@@ -1,6 +1,9 @@
 #[derive(Clone, Debug)]
 pub enum MessageSlot {}
 
+#[derive(Clone, Debug)]
+pub struct CheermoteData;
+
 pub mod resolver {
     use crate::backend::emotes::Emote;
     use std::sync::Arc;
@@ -23,6 +26,7 @@ pub mod resolver {
             url: Arc<str>,
             alt_text: Arc<str>,
         },
+        Cheermote(Arc<super::CheermoteData>),
     }
 
     pub struct SlotResolver;

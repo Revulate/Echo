@@ -1,3 +1,4 @@
+use crate::cheermote::CheermoteData;
 use echo_emote_core::Emote;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -15,6 +16,8 @@ pub enum MessageSlot {
     /// `url` is deliberately the original, complete tag value. Twitch requires
     /// clients to render that URL without synthesizing a CDN derivative.
     TwitchGif(Arc<TwitchGifData>),
+    /// A `Cheer100` word of a message sent with Bits.
+    Cheermote(Arc<CheermoteData>),
     Url {
         url: Arc<str>,
         embed_id: u32,
@@ -91,6 +94,7 @@ impl MessageSlot {
             Self::Emote(emote) => &emote.name,
             Self::TwitchEmote { name, .. } => name,
             Self::TwitchGif(gif) => &gif.alt_text,
+            Self::Cheermote(cheer) => &cheer.text,
             Self::Url { url, .. } => url,
             Self::Mention { username } => username,
             Self::Emoji { emoji } => emoji,
@@ -134,6 +138,12 @@ pub fn compute_structure_hash(slots: &[MessageSlot]) -> u64 {
                 gif.url.hash(&mut hasher);
                 gif.alt_text.hash(&mut hasher);
             }
+            MessageSlot::Cheermote(cheer) => {
+                7u8.hash(&mut hasher);
+                cheer.text.hash(&mut hasher);
+                cheer.color.hash(&mut hasher);
+                cheer.emote.url.hash(&mut hasher);
+            }
             MessageSlot::Mention { username } => {
                 4u8.hash(&mut hasher);
                 username.hash(&mut hasher);
@@ -168,6 +178,7 @@ pub fn slots_semantically_equal(left: &[MessageSlot], right: &[MessageSlot]) -> 
                     },
                 ) => left_id == right_id && left_name == right_name,
                 (MessageSlot::TwitchGif(left), MessageSlot::TwitchGif(right)) => left == right,
+                (MessageSlot::Cheermote(left), MessageSlot::Cheermote(right)) => left == right,
                 (
                     MessageSlot::Url {
                         url: left_url,

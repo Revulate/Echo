@@ -1984,6 +1984,27 @@ fn render_slot_content(
                         ),
                 );
             }
+            ResolvedSlot::Cheermote(cheer) => {
+                let emote = &cheer.emote;
+                let url = emote.url_2x.as_ref().unwrap_or(&emote.url);
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            img(url.to_string())
+                                .w(px(EMOTE_SIZE))
+                                .h(px(EMOTE_SIZE))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(get_cached_color(&cheer.color))
+                                .child(cheer.amount().to_string()),
+                        ),
+                );
+            }
             ResolvedSlot::Url { url, .. } => {
                 let open_url = url.to_string();
                 let menu_url = open_url.clone();

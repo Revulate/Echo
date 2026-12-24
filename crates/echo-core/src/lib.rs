@@ -26,6 +26,7 @@ pub mod channel_identity;
 pub mod channel_lifecycle;
 pub mod chat_snapshot;
 pub mod chatterino_import;
+pub mod cheermote;
 pub mod commands;
 pub mod deduplicator;
 pub mod emote_display_rules;

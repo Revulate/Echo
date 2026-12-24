@@ -70,7 +70,6 @@ pub struct HistoryFetchResult {
 /// Background preloading ensures emotes are ready before messages enter viewport
 pub(crate) fn preload_emotes_from_history(messages: &[ChatMessage], channel: &str) {
     use super::slots::MessageSlot;
-    use super::slots::resolver::ResolvedSlot;
     use rustc_hash::FxHashSet;
     use std::sync::Arc;
 
@@ -92,11 +91,11 @@ pub(crate) fn preload_emotes_from_history(messages: &[ChatMessage], channel: &st
         for slot in msg.slots.iter() {
             if !matches!(
                 slot,
-                MessageSlot::Emote(_) | MessageSlot::TwitchEmote { .. }
+                MessageSlot::Emote(_) | MessageSlot::TwitchEmote { .. } | MessageSlot::Cheermote(_)
             ) {
                 continue;
             }
-            let ResolvedSlot::Emote(emote) = resolver.resolve(slot) else {
+            let Some(emote) = resolver.resolve(slot).into_image_emote() else {
                 continue;
             };
             let url = super::emotes::chat_display_url_shared(&emote);
@@ -665,6 +664,7 @@ fn convert_irc_message(
                     &twitch_emotes,
                     twitch_gifs_tag.as_deref(),
                     reply_mention_strip_len,
+                    tag_facts.bits_amount,
                 );
                 let hash = compute_structure_hash(&parsed);
                 (parsed.into(), hash)
@@ -1003,6 +1003,7 @@ fn tag_value(msg: &twitch_irc::message::IRCMessage, key: &str) -> Option<String>
 mod tests {
     use super::*;
     use crate::backend::settings;
+    use crate::backend::slots::MessageSlot;
     use core::prelude::v1::test;
 
     const CHANNEL: &str = "history_rules";
@@ -1169,6 +1170,41 @@ mod tests {
         let matched = highlight("luna", plain, "a histphrase here");
         settings::remove_highlight_rule(&rule.id);
         assert!(matches!(matched, Some(HighlightType::CustomPhrase { .. })));
+    }
+
+    #[test]
+    fn cheer_words_need_bits_and_the_channel_of_the_message() {
+        let channel = "cheer-history";
+        crate::backend::cheermotes::install_test_set(channel);
+        let shown = |tags: &str, channel: &str| {
+            let message = twitch_irc::message::IRCMessage::parse(&privmsg(
+                "luna",
+                &format!("id=cheer;{tags}"),
+                "Cheer100 hi",
+            ))
+            .expect("valid IRC line");
+            let (row, _) = convert_history_irc_message(
+                message,
+                channel,
+                &std::sync::Arc::from(channel),
+                "",
+                true,
+            )
+            .expect("a visible row");
+            assert_eq!(row.content.as_ref(), "Cheer100 hi");
+            matches!(
+                row.slots.as_ref(),
+                [MessageSlot::Cheermote(cheer), MessageSlot::Text(rest)]
+                    if cheer.amount() == "100" && rest.as_ref() == " hi"
+            )
+        };
+        assert!(shown("bits=100", channel));
+        assert!(!shown("bits=0", channel));
+        assert!(!shown("bits=100", "cheer-history-without-a-set"));
+        let shared = |login: &str| {
+            format!("bits=100;room-id=1;source-room-id=2;source-broadcaster-user-login={login}")
+        };
+        assert!(shown(&shared(channel), "cheer-history-host"));
     }
 
     #[test]

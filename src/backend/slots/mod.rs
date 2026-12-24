@@ -14,4 +14,5 @@ pub use parser::parse_to_slots;
 pub(crate) use parser::resolve_input_emote_token;
 pub use resolver::{ResolvedSlot, SlotResolver};
 
+pub use echo_core::cheermote::CheermoteData;
 pub use echo_core::slot::{MessageSlot, compute_structure_hash, slots_semantically_equal};

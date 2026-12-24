@@ -219,6 +219,7 @@ pub(super) fn reparse_message_slots(
         &twitch_emotes,
         msg.twitch_gifs_tag.as_deref(),
         msg.reply_emote_offset,
+        msg.flags.bits,
     );
     let new_hash = compute_structure_hash(&new_slots);
     let semantic_changed = !slots_semantically_equal(&msg.slots, &new_slots);
@@ -259,13 +260,45 @@ fn install_reparsed_slots(
 /// Reparse the resident rows `user_id` sent in `channels` after that user's
 /// 7TV personal emote set loaded or changed.
 pub fn retokenize_user_messages(user_id: &str, channels: &[Arc<str>]) {
+    let channels = channels.iter().map(|channel| channel.to_lowercase());
+    if retokenize_matching_messages(channels, |_, msg| {
+        !msg.flags.is_system && msg.user_id.as_deref() == Some(user_id)
+    }) {
+        bump_chat_version();
+    }
+}
+
+/// Reparse the rows sent with Bits that use the cheermotes of `source_channel`
+/// after that set arrived or changed. Shared Chat puts them in other channels'
+/// buffers too.
+pub(crate) fn retokenize_cheers(source_channel: &str) {
+    let uses_set = |channel: &str, msg: &ChatMessage| {
+        msg.flags.bits > 0 && message_emote_lookup_channel(msg, channel) == source_channel
+    };
+    let channels: Vec<String> = CHAT_MESSAGES.iter().map(|r| r.key().clone()).collect();
+    let mut any_updated = retokenize_matching_messages(channels, uses_set);
+    for (channel, msg) in GLOBAL_MENTIONS.write().iter_mut() {
+        if uses_set(channel, msg) {
+            any_updated |= reparse_message_slots(msg, channel, false);
+        }
+    }
+    if any_updated {
+        bump_chat_version();
+    }
+}
+
+/// Reparse the resident rows of `channels` that `matches` picks. Returns
+/// whether any row changed.
+fn retokenize_matching_messages(
+    channels: impl IntoIterator<Item = String>,
+    matches: impl Fn(&str, &ChatMessage) -> bool,
+) -> bool {
     let mut any_updated = false;
     for channel in channels {
-        let channel = channel.to_lowercase();
         let candidates: Vec<ChatMessage> = match CHAT_MESSAGES.get(&channel) {
             Some(buffer) => buffer
                 .iter()
-                .filter(|msg| !msg.flags.is_system && msg.user_id.as_deref() == Some(user_id))
+                .filter(|msg| matches(&channel, msg))
                 .cloned()
                 .collect(),
             None => continue,
@@ -288,9 +321,7 @@ pub fn retokenize_user_messages(user_id: &str, channels: &[Arc<str>]) {
             crate::backend::observers::ChannelEvent::MessagesRetokenized,
         );
     }
-    if any_updated {
-        bump_chat_version();
-    }
+    any_updated
 }
 
 pub(super) fn retokenize_channel_messages_if_current(
@@ -383,4 +414,61 @@ pub(super) fn retokenize_channel_messages_if_current(
 
     bump_chat_version();
     updated_count > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn row(id: &str, channel: &str, source: Option<&str>, bits: u32) -> ChatMessage {
+        let slots = vec![MessageSlot::text("Cheer100 hi")];
+        ChatMessage {
+            id: id.into(),
+            channel: channel.into(),
+            emote_lookup_channel: source.map(Arc::from),
+            sender: "luna".into(),
+            content: "Cheer100 hi".into(),
+            structure_hash: compute_structure_hash(&slots),
+            slots: slots.into(),
+            flags: crate::backend::models::MessageFlags {
+                bits,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn cheers_are_reparsed_wherever_the_new_set_applies() {
+        let host = "cheer-host";
+        let source = "cheer-source";
+        let mut buffer = MessageBuffer::with_default_capacity();
+        for (id, row_source, bits) in [
+            ("shared", Some(source), 100),
+            ("no-bits", Some(source), 0),
+            ("other-set", None, 100),
+        ] {
+            buffer.push(row(id, host, row_source, bits));
+        }
+        CHAT_MESSAGES.insert(host.to_string(), buffer);
+        crate::backend::cheermotes::install_test_set(source);
+        crate::backend::cheermotes::install_test_set(host);
+
+        retokenize_cheers(source);
+        let cheers = || {
+            let buffer = CHAT_MESSAGES.get(host).expect("the buffer");
+            buffer
+                .iter()
+                .filter(|row| matches!(row.slots[0], MessageSlot::Cheermote(_)))
+                .map(|row| row.id.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cheers(), ["shared"]);
+
+        // A later reparse of every row keeps the cheermote.
+        retokenize_channel_messages_if_current(host, &|| true);
+        assert_eq!(cheers(), ["shared", "other-set"]);
+        CHAT_MESSAGES.remove(host);
+    }
 }

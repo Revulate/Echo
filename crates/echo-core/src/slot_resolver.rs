@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use crate::channel_identity::normalize_channel_key;
+use crate::cheermote::CheermoteData;
 use echo_emote_core::{Emote, EmoteProvider, twitch_emote_url, twitch_emote_url_with_scale};
 use echo_text_core::{EmojiStyle, get_emoji_url};
 
@@ -84,6 +85,9 @@ pub enum ResolvedSlot {
         alt_text: Arc<str>,
     },
 
+    /// A cheer word: an image and a colored amount
+    Cheermote(Arc<CheermoteData>),
+
     /// @mention
     Mention(Arc<str>),
 
@@ -94,6 +98,17 @@ pub enum ResolvedSlot {
         /// CDN URL for the emoji image
         url: String,
     },
+}
+
+impl ResolvedSlot {
+    /// The emote-sized image this slot shows, loaded like any emote.
+    pub fn into_image_emote(self) -> Option<Arc<Emote>> {
+        match self {
+            Self::Emote(emote) => Some(emote),
+            Self::Cheermote(cheer) => Some(Arc::clone(&cheer.emote)),
+            _ => None,
+        }
+    }
 }
 
 // ============================================================================
@@ -175,6 +190,8 @@ impl SlotResolver {
                 url: gif.url.clone(),
                 alt_text: gif.alt_text.clone(),
             },
+
+            MessageSlot::Cheermote(cheer) => ResolvedSlot::Cheermote(Arc::clone(cheer)),
 
             MessageSlot::Mention { username } => ResolvedSlot::Mention(username.clone()),
 

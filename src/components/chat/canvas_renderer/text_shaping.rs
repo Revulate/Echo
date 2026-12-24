@@ -16,7 +16,9 @@ use self::badges::{get_cached_badge_info, get_cached_badge_url};
 use self::builder::{LastTokenType, LayoutBuilder};
 use self::day_divider::build_day_divider_layout;
 use self::embeds::{embed_platform_for, preview_source_dimensions, shape_embed_preview_geometry};
-use self::emotes::{EmoteSlotSource, add_emote_render_unit, add_emote_render_unit_with_rules};
+use self::emotes::{
+    EmoteSlotSource, add_cheermote, add_emote_render_unit, add_emote_render_unit_with_rules,
+};
 use self::trace::LayoutTraceGuard;
 use gpui::*;
 use smallvec::SmallVec;
@@ -1019,6 +1021,13 @@ pub fn build_message_layout(
                     builder.wrap_line();
                 }
             }
+            SlotRenderUnit::Cheermote(cheer) => {
+                let mut color = get_cached_color(&cheer.color);
+                if msg.flags.is_similar {
+                    color = color.opacity(SIMILAR_MESSAGE_DIM_OPACITY);
+                }
+                add_cheermote(&mut builder, cheer, color, remove_emote_spacing);
+            }
             SlotRenderUnit::Url { url, embed_id } => {
                 let embed_id = *embed_id;
                 use crate::backend::bridge::{get_embed_metadata, is_embed_expanded_state};
@@ -1806,6 +1815,84 @@ mod tests {
             text_after_x > emoji_x + emoji_width,
             "text after emoji should start after a boundary gap"
         );
+    }
+
+    #[test]
+    fn a_cheermote_is_an_image_with_its_amount_on_the_same_line() {
+        let channel = "cheer-layout";
+        crate::backend::cheermotes::install_test_set(channel);
+        let slots = |text: &str| {
+            crate::backend::cheermotes::apply(vec![MessageSlot::text(text)], channel, 300)
+        };
+        let layout = |text: &str, width: f32| {
+            let msg = ChatMessage {
+                id: Arc::from("cheer-msg"),
+                channel: Arc::from(channel),
+                sender: Arc::from("tester"),
+                display_name: Arc::from("Tester"),
+                content: Arc::from(text),
+                slots: slots(text).into(),
+                ..ChatMessage::default()
+            };
+            build_message_layout(&msg, channel, width, false, None)
+        };
+
+        let row = layout("gg cheer100 nice cheer200", 900.0);
+        assert!(row.source_text.ends_with("gg cheer100 nice cheer200"));
+        assert_eq!(row.animated_emote_count, 2);
+        let names: Vec<_> = row
+            .hitbox_regions
+            .iter()
+            .filter_map(|hitbox| match &hitbox.kind {
+                HitboxKind::Emote { name, meta, .. } => {
+                    let meta = meta.as_ref().expect("a cheermote has a tooltip");
+                    assert_eq!(meta.source_label.as_ref(), "Twitch Cheermote");
+                    // Without an id there is nothing to make a display rule for.
+                    assert!(meta.emote_id.is_empty());
+                    Some(name.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["cheer100", "cheer200"]);
+        let amount = |layout: &CanvasMessageLayout| {
+            layout
+                .segments
+                .iter()
+                .find_map(|segment| match segment {
+                    LayoutSegment::Text { line_idx, x, y, .. } => {
+                        let line = &layout.shaped_lines[*line_idx];
+                        line.text
+                            .starts_with("100")
+                            .then(|| (*x, *y, line.gpui_runs[0].color))
+                    }
+                    _ => None,
+                })
+                .expect("the amount is text")
+        };
+        assert_eq!(amount(&row).2, get_cached_color("#9c3ee8"));
+
+        // Wherever the row wraps, the amount directly follows its image.
+        for width in 60..200 {
+            let row = layout("gg cheer100", width as f32);
+            let (image_end, image_bottom) = row
+                .segments
+                .iter()
+                .find_map(|segment| match segment {
+                    LayoutSegment::Image {
+                        x,
+                        y,
+                        width,
+                        height,
+                        ..
+                    } => Some((x + width, y + height)),
+                    _ => None,
+                })
+                .expect("the image");
+            let (x, y, _) = amount(&row);
+            assert!((x - image_end).abs() < 0.01, "{width}");
+            assert!(y < image_bottom, "{width}");
+        }
     }
 
     #[test]

@@ -88,6 +88,7 @@ pub fn resolved_search_text(msg: &ChatMessage) -> Option<String> {
             ResolvedSlot::Mention(username) => format!("@{}", username),
             ResolvedSlot::Emoji { emoji, .. } => emoji.to_string(),
             ResolvedSlot::TwitchGif { alt_text, .. } => alt_text.to_string(),
+            ResolvedSlot::Cheermote(cheer) => cheer.text.to_string(),
         })
         .collect::<Vec<_>>()
         .join(" ");

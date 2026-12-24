@@ -278,6 +278,7 @@ fn unit_kind_summary(units: &[SlotRenderUnit]) -> String {
             SlotRenderUnit::Mention(_) => "mention",
             SlotRenderUnit::Emoji { .. } => "emoji",
             SlotRenderUnit::TwitchGif { .. } => "gif",
+            SlotRenderUnit::Cheermote(_) => "cheermote",
         })
         .collect::<Vec<_>>()
         .join("|")

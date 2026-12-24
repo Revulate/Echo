@@ -19,6 +19,7 @@ fn slot_search_text(message: &ChatMessage) -> Option<String> {
             MessageSlot::Mention { username } => format!("@{username}"),
             MessageSlot::Emoji { emoji } => emoji.to_string(),
             MessageSlot::TwitchGif(gif) => gif.alt_text.to_string(),
+            MessageSlot::Cheermote(cheer) => cheer.text.to_string(),
         })
         .collect::<Vec<_>>()
         .join(" ");

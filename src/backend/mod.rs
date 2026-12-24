@@ -18,6 +18,7 @@ pub mod chat_color_cycler;
 pub mod chat_replay;
 pub mod chatterino_import;
 pub mod chatters_core;
+pub(crate) mod cheermotes;
 pub mod commands;
 pub mod components;
 pub mod constants;

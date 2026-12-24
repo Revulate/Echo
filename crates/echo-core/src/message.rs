@@ -276,7 +276,8 @@ pub struct MessageFlags {
     pub is_elevated_message: bool,
     /// Twitch Hype Chat / paid pinned chat message.
     pub is_hype_chat: bool,
-    /// Bits the message was sent with, zero for most.
+    /// Bits the message was sent with, zero for most. They pay for its
+    /// cheermotes; see [`crate::cheermote`].
     pub bits: u32,
     /// Read back from the disk history cache: the highlight and the flags
     /// above date from when the row was saved.

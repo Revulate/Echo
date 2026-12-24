@@ -5,8 +5,9 @@ use super::view::render_streamer_mode_placeholder;
 use super::{RecentRowsKey, UserCard};
 use crate::backend;
 use crate::backend::irc::get_user_color;
-use crate::backend::slots::{ResolvedSlot, SlotResolver};
+use crate::backend::slots::{CheermoteData, ResolvedSlot, SlotResolver};
 use crate::cache::loader as image_cache;
+use crate::components::chat::canvas_renderer::layout::get_cached_color;
 use crate::components::common::moderation_policy::recheck_moderation_target;
 use crate::components::ui::{Button, ButtonSize, ButtonVariant};
 use crate::theme::colors;
@@ -99,6 +100,24 @@ impl UserCard {
                                 emote,
                                 still: flags.still_image,
                             }
+                        }
+                    }
+                    ResolvedSlot::Cheermote(cheer) => {
+                        let url = backend::emotes::chat_display_url_shared_for_scale(
+                            &cheer.emote,
+                            window_scale,
+                        )
+                        .to_string();
+                        if animation_urls.len() < 64 && seen_animation_urls.insert(url.clone()) {
+                            animation_urls.push(url.clone());
+                        }
+                        RecentMessagePart::Cheermote {
+                            url: SharedString::from(url),
+                            image_id: SharedString::from(format!(
+                                "user-card-inline:{}",
+                                cheer.emote.name
+                            )),
+                            cheer,
                         }
                     }
                     ResolvedSlot::Url { url, .. } => {
@@ -262,6 +281,11 @@ enum RecentMessagePart {
         /// A display rule shows the static first frame.
         still: bool,
     },
+    Cheermote {
+        cheer: Arc<CheermoteData>,
+        url: SharedString,
+        image_id: SharedString,
+    },
     Emoji {
         url: SharedString,
         image_id: SharedString,
@@ -312,6 +336,22 @@ fn render_rich_message_row(
                 image_id,
                 still,
             } => content.child(render_inline_emote(emote, url, image_id, *still)),
+            RecentMessagePart::Cheermote {
+                cheer,
+                url,
+                image_id,
+            } => content.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(render_inline_emote(&cheer.emote, url, image_id, false))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(get_cached_color(&cheer.color))
+                            .child(cheer.amount().to_string()),
+                    ),
+            ),
             RecentMessagePart::Url(url) => content.child(
                 div()
                     .min_w_0()

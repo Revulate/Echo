@@ -16,7 +16,8 @@ pub use echo_core::slot_parser::{parse_emotes_tag, parse_emotes_tag_with_offset}
 
 /// Parse Twitch's annotated GIF spans while retaining normal emote/text parsing
 /// for the rest of the message. GIF URLs are supplied by Twitch, not inferred
-/// from text links.
+/// from text links. `bits` is what the message was sent with; it pays for the
+/// message's cheermotes.
 pub fn parse_to_slots_with_gifs(
     text: &str,
     channel: &str,
@@ -24,14 +25,16 @@ pub fn parse_to_slots_with_gifs(
     twitch_emotes: &TwitchEmoteMap,
     gifs_tag: Option<&str>,
     source_offset: usize,
+    bits: u32,
 ) -> Vec<MessageSlot> {
-    echo_core::twitch_gif::parse_to_slots_with_gifs(
+    let slots = echo_core::twitch_gif::parse_to_slots_with_gifs(
         text,
         twitch_emotes,
         &AppEmoteResolver::capture_for_sender(channel, sender),
         gifs_tag,
         source_offset,
-    )
+    );
+    crate::backend::cheermotes::apply(slots, channel, bits)
 }
 
 struct AppEmoteResolver {

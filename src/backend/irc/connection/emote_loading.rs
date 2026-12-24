@@ -159,6 +159,11 @@ pub(super) fn preload_message_content(slots: &[MessageSlot], channel: &str, msg_
                 }
             }
 
+            MessageSlot::Cheermote(cheer) => {
+                let url = crate::backend::emotes::chat_display_url(&cheer.emote);
+                emote_urls.push(url.to_string());
+            }
+
             MessageSlot::Url { .. } => {}
 
             _ => {}

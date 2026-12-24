@@ -345,6 +345,7 @@ pub fn reload_channel_emotes(channel_login: &str) {
             channel_login,
             channel_id
         );
+        crate::backend::cheermotes::refresh(&channel_login);
         let ((status, ok), ()) = tokio::join!(
             crate::backend::emotes::manual_reload_channel_emotes(&channel_id, &channel_login),
             load_channel_badges_async(&channel_id, &channel_login),

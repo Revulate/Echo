@@ -679,6 +679,7 @@ fn retokenize(message: ChatMessage) -> Result<ChatMessage, String> {
         &twitch_emotes,
         message.twitch_gifs_tag.as_deref(),
         message.reply_emote_offset,
+        message.flags.bits,
     );
     let structure_hash = compute_structure_hash(&slots);
     Ok(ChatMessage {

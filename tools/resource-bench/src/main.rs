@@ -362,6 +362,10 @@ fn estimated_slot_heap_bytes(slot: &MessageSlot) -> usize {
             estimated_arc_str_heap(id) + estimated_arc_str_heap(name)
         }
         MessageSlot::Url { url, .. } => estimated_arc_str_heap(url),
+        // The image and color belong to the channel's shared set.
+        MessageSlot::Cheermote(cheer) => {
+            std::mem::size_of_val(cheer.as_ref()) + estimated_arc_str_heap(&cheer.text)
+        }
         MessageSlot::Mention { username } => estimated_arc_str_heap(username),
         MessageSlot::Emoji { emoji } => estimated_arc_str_heap(emoji),
         MessageSlot::TwitchGif(gif) => {

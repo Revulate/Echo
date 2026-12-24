@@ -85,7 +85,9 @@ flowchart TD
   settings wrappers.
 - `src/backend/slots/`: message tokenization into render units and emote
   resolution. Resolver versions are bumped deliberately; don't cascade emote
-  version bumps automatically.
+  version bumps automatically. Only a message with Bits looks for cheermotes:
+  `backend/cheermotes.rs` fetches a channel's set on its first cheer and then
+  reparses the rows that waited; `echo_core::cheermote` matches the words.
 - `src/state/`: GPUI `Entity` state: `AppState`, per-channel
   `ChatBackend`/`ChatState`, the bounded `MessageBuffer` with its
   version-keyed cached snapshot, retention, and layout eviction. Cross-thread
