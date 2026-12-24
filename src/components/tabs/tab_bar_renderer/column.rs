@@ -189,6 +189,19 @@ fn drag_reveal_row(y: f32, viewport: Range<f32>, row: usize, row_count: usize) -
     }
 }
 
+/// The active tab's place in the column as of the last frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ColumnRowGeometry {
+    row: usize,
+    column_height: f32,
+}
+
+/// Whether any of `row` shows in a list scrolled down by `scroll_top`.
+fn row_is_in_view(row: usize, scroll_top: f32, viewport_height: f32) -> bool {
+    let top = row as f32 * ROW_HEIGHT_PX;
+    top + ROW_HEIGHT_PX > scroll_top + 0.5 && top < scroll_top + viewport_height - 0.5
+}
+
 /// What a collapsed column shows of a title.
 fn collapsed_title(title: &str) -> SharedString {
     title
@@ -237,8 +250,15 @@ impl TabBarRenderer {
             )
     }
 
-    /// Scroll the active tab into view when it changes.
-    pub(super) fn reveal_active_row(&mut self, tabs: &[(usize, &TabState)], active_idx: usize) {
+    /// Scroll the active tab into view when it changes, and keep it there when
+    /// it moves or the column is resized around it. A tab the user scrolled
+    /// away from stays where it is.
+    pub(super) fn reveal_active_row(
+        &mut self,
+        column: TabColumn,
+        tabs: &[(usize, &TabState)],
+        active_idx: usize,
+    ) {
         let Some((row, (_, tab))) = tabs
             .iter()
             .enumerate()
@@ -246,10 +266,31 @@ impl TabBarRenderer {
         else {
             return;
         };
-        if self.scroll_active_tab_id.as_deref() != Some(tab.id.as_str()) {
-            self.scroll_active_tab_id = Some(tab.id.clone());
+        let active_changed = self.scroll_active_tab_id.as_deref() != Some(tab.id.as_str());
+        let geometry = ColumnRowGeometry {
+            row,
+            column_height: column.height,
+        };
+        let previous = self.column_active_row.replace(geometry);
+        // The handle still holds the last layout, moved by any wheel input
+        // since, which is what the user was looking at.
+        let was_visible = || {
+            let state = self.column_scroll.0.borrow();
+            let list = &state.base_handle;
+            previous.is_some_and(|previous| {
+                row_is_in_view(
+                    previous.row,
+                    -f32::from(list.offset().y),
+                    list.bounds().size.height.into(),
+                )
+            })
+        };
+        if active_changed || (previous != Some(geometry) && was_visible()) {
             self.column_scroll
                 .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        if active_changed {
+            self.scroll_active_tab_id = Some(tab.id.clone());
         }
     }
 
@@ -815,6 +856,23 @@ mod tests {
         assert_eq!(reveal(200.0, 7), None);
         assert_eq!(reveal(295.0, 10), Some(11));
         assert_eq!(reveal(295.0, 19), None);
+    }
+
+    #[test]
+    fn a_row_counts_as_in_view_while_any_of_it_shows() {
+        let viewport = ROW_HEIGHT_PX * 4.5;
+        let in_view = |row: usize, rows_scrolled: f32| {
+            row_is_in_view(row, rows_scrolled * ROW_HEIGHT_PX, viewport)
+        };
+        assert!(in_view(0, 0.0));
+        assert!(in_view(4, 0.0));
+        assert!(!in_view(5, 0.0));
+        assert!(in_view(2, 2.5));
+        assert!(!in_view(2, 3.0));
+        assert!(in_view(7, 3.0));
+        assert!(!in_view(8, 3.5));
+        // Nothing has been laid out yet.
+        assert!(!row_is_in_view(0, 0.0, 0.0));
     }
 
     #[test]

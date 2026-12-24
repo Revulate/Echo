@@ -32,7 +32,7 @@ mod column;
 mod menus;
 mod tab_item;
 
-use column::{ColumnLayout, ColumnResize};
+use column::{ColumnLayout, ColumnResize, ColumnRowGeometry};
 pub use column::{TabColumn, TabColumnSide};
 use tab_item::TabItem;
 
@@ -353,6 +353,7 @@ pub struct TabBarRenderer {
     /// The side column of this frame; `None` while the strip is shown.
     column: Option<TabColumn>,
     column_scroll: UniformListScrollHandle,
+    column_active_row: Option<ColumnRowGeometry>,
     column_resize: Option<ColumnResize>,
 }
 
@@ -377,6 +378,7 @@ impl TabBarRenderer {
             placement: backend::settings::TabPlacement::default(),
             column: None,
             column_scroll: UniformListScrollHandle::new(),
+            column_active_row: None,
             column_resize: None,
         }
     }
@@ -954,8 +956,8 @@ impl TabBarRenderer {
         if scrolls_strip {
             self.prepare_scroll_tabs(&visible_tabs, active_idx, &tab_theme);
         }
-        if self.column.is_some() {
-            self.reveal_active_row(&visible_tabs, active_idx);
+        if let Some(column) = self.column {
+            self.reveal_active_row(column, &visible_tabs, active_idx);
             self.inline_tab_demand = InlineTabDemand::default();
         } else {
             self.publish_inline_tab_demand(&visible_tabs, &tab_theme, &overflow_mode);
