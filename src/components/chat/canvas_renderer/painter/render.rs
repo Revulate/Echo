@@ -282,8 +282,7 @@ impl Render for CanvasMessageList {
         }
 
         let paint_prep_start = RenderTimer::start(render_timing_enabled);
-        let frame_alternate_bg = crate::backend::settings::get_alternate_message_backgrounds()
-            .then(colors::bg_alternate_row);
+        let row_decorations = super::direct_paint::RowDecorations::from_settings();
         let mut fallback_rows_animate = false;
         let animation_slot_owner = cx.entity_id().as_u64();
         {
@@ -338,7 +337,7 @@ impl Render for CanvasMessageList {
                                 &FallbackRowFrame {
                                     selection: &self.interaction_state.selection,
                                     container_width,
-                                    alternate_bg: frame_alternate_bg,
+                                    decorations: row_decorations,
                                     animation_slots: &self.viewport_state.painted_animation_slots,
                                     slot_owner: animation_slot_owner,
                                 },
@@ -449,7 +448,7 @@ impl Render for CanvasMessageList {
                                     &FallbackRowFrame {
                                         selection: &self.interaction_state.selection,
                                         container_width,
-                                        alternate_bg: frame_alternate_bg,
+                                        decorations: row_decorations,
                                         animation_slots: &self
                                             .viewport_state
                                             .painted_animation_slots,

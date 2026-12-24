@@ -98,6 +98,7 @@ static CACHED_SHOW_REPLY_CONTEXT: AtomicBool = AtomicBool::new(true);
 /// indicator). The render pass reads these once per split per frame and must
 /// not take the global settings mutex.
 static CACHED_ALTERNATE_MESSAGE_BACKGROUNDS: AtomicBool = AtomicBool::new(false);
+static CACHED_SEPARATE_MESSAGES: AtomicBool = AtomicBool::new(false);
 static CACHED_SHOW_PAUSE_INDICATOR: AtomicBool = AtomicBool::new(true);
 /// [`TwitchBadgeGroup::bit`]s of the badge groups hidden in chat, read for
 /// every badge of every layout.
@@ -2115,6 +2116,8 @@ pub struct AppSettings {
 
     /// Alternate the background of every other chat message (zebra striping)
     pub alternate_message_backgrounds: bool,
+    /// Draw a thin line above every chat message.
+    pub separate_messages: bool,
     /// Display message timestamps using the OS-local timezone.
     pub show_message_timestamps: bool,
     /// Ordered timestamp token pattern; visibility is stored separately.
@@ -2890,6 +2893,7 @@ impl Default for AppSettings {
                 crate::backend::chat_color_cycler::ChatColorCycleMode::Sequential,
             chat_color_cycle_palette: Vec::new(),
             alternate_message_backgrounds: false,
+            separate_messages: false,
             show_message_timestamps: true,
             message_timestamp_pattern: Some(TimestampPattern::default()),
             message_timestamp_format: None,
@@ -3584,6 +3588,7 @@ fn publish_cached_settings_snapshot(settings: &AppSettings) {
     CACHED_SHOW_REPLY_CONTEXT.store(settings.show_reply_context, Ordering::Release);
     CACHED_ALTERNATE_MESSAGE_BACKGROUNDS
         .store(settings.alternate_message_backgrounds, Ordering::Release);
+    CACHED_SEPARATE_MESSAGES.store(settings.separate_messages, Ordering::Release);
     CACHED_SHOW_PAUSE_INDICATOR.store(settings.show_pause_indicator, Ordering::Release);
     CACHED_HIDDEN_TWITCH_BADGE_GROUPS
         .store(hidden_twitch_badge_groups(settings), Ordering::Release);
@@ -6495,6 +6500,19 @@ pub fn set_alternate_message_backgrounds(enabled: bool) {
     SETTINGS.lock_or_recover().alternate_message_backgrounds = enabled;
     CACHED_ALTERNATE_MESSAGE_BACKGROUNDS.store(enabled, Ordering::Release);
     save_settings();
+}
+
+/// Whether a thin line separates chat messages. Paint only: layouts are the
+/// same either way.
+pub fn get_separate_messages() -> bool {
+    mirror(&CACHED_SEPARATE_MESSAGES).load(Ordering::Acquire)
+}
+
+pub fn set_separate_messages(enabled: bool) {
+    SETTINGS.lock_or_recover().separate_messages = enabled;
+    CACHED_SEPARATE_MESSAGES.store(enabled, Ordering::Release);
+    save_settings();
+    broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
 }
 
 /// Whether non-content interface animations should render statically.

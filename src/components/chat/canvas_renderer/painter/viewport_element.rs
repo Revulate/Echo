@@ -3,7 +3,7 @@
 //! This keeps viewport painting in GPUI's request-layout/prepaint/paint model and
 //! applies an explicit content mask so prepared rows cannot bleed outside the chat viewport.
 
-use super::direct_paint::{ViewportPaintRow, paint_message_layout_prepared_direct};
+use super::direct_paint::{RowDecorations, ViewportPaintRow, paint_message_layout_prepared_direct};
 use super::image_paint::AnimationSlotSink;
 use super::*;
 
@@ -14,15 +14,13 @@ pub(super) fn render_visible_rows_viewport_element(
     animation_slots: Rc<RefCell<PaintedAnimationSlots>>,
     slot_owner: u64,
 ) -> impl IntoElement {
-    let alternate_bg = crate::backend::settings::get_alternate_message_backgrounds()
-        .then(colors::bg_alternate_row);
     ChatViewportElement::new(
         rows,
         container_width,
         scroll_delta_y,
         text_height(),
         colors::mention_bg(),
-        alternate_bg,
+        RowDecorations::from_settings(),
         animation_slots,
         slot_owner,
     )
@@ -37,7 +35,7 @@ struct ChatViewportElement {
     scroll_delta_y: f32,
     line_height: f32,
     mention_bg: Hsla,
-    alternate_bg: Option<Hsla>,
+    decorations: RowDecorations,
     animation_slots: Rc<RefCell<PaintedAnimationSlots>>,
     slot_owner: u64,
     style: StyleRefinement,
@@ -54,7 +52,7 @@ impl ChatViewportElement {
         scroll_delta_y: f32,
         line_height: f32,
         mention_bg: Hsla,
-        alternate_bg: Option<Hsla>,
+        decorations: RowDecorations,
         animation_slots: Rc<RefCell<PaintedAnimationSlots>>,
         slot_owner: u64,
     ) -> Self {
@@ -64,7 +62,7 @@ impl ChatViewportElement {
             scroll_delta_y,
             line_height,
             mention_bg,
-            alternate_bg,
+            decorations,
             animation_slots,
             slot_owner,
             style: StyleRefinement::default(),
@@ -154,7 +152,7 @@ impl Element for ChatViewportElement {
                             self.container_width,
                             self.line_height,
                             self.mention_bg,
-                            self.alternate_bg,
+                            self.decorations,
                             &mut sink,
                             window,
                             cx,

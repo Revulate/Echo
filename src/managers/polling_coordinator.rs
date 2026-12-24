@@ -1309,6 +1309,9 @@ fn apply_settings_events(
     }
     if settings_events.needs_invalidation {
         let _ = global_layout_cache::maybe_invalidate_for_settings_change();
+        // Chat canvases are cached views: without this an idle chat keeps its
+        // old look until its next message.
+        cx.update(|cx| cx.refresh_windows());
     }
     if settings_events.needs_picker_refresh {
         let _ = this.update(cx, |_coordinator, cx| {

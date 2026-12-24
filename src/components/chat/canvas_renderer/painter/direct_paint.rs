@@ -24,6 +24,70 @@ pub(super) struct ViewportPaintRow {
     pub(super) image_commands: SmallVec<[PreparedImagePaintCommand; 8]>,
 }
 
+/// Row decorations that depend on settings and the row's place in the list
+/// rather than on its layout, read once per frame.
+#[derive(Clone, Copy)]
+pub(super) struct RowDecorations {
+    /// Background of alternate (zebra) rows.
+    alternate_bg: Option<Hsla>,
+    /// Line along the top of every row.
+    separator: Option<Hsla>,
+}
+
+impl RowDecorations {
+    pub(super) fn from_settings() -> Self {
+        Self {
+            alternate_bg: crate::backend::settings::get_alternate_message_backgrounds()
+                .then(colors::bg_alternate_row),
+            separator: crate::backend::settings::get_separate_messages()
+                .then(colors::border_subtle),
+        }
+    }
+
+    /// The decorations of one row.
+    pub(super) fn for_row(self, is_alternate_row: bool) -> Self {
+        Self {
+            alternate_bg: self.alternate_bg.filter(|_| is_alternate_row),
+            ..self
+        }
+    }
+}
+
+/// Paint a row's zebra background, highlight tints and separator line, all
+/// under its content.
+fn paint_row_background(
+    layout: &CanvasMessageLayout,
+    decorations: RowDecorations,
+    search_focused: bool,
+    origin: Point<Pixels>,
+    container_width: f32,
+    window: &mut Window,
+) {
+    let row_bounds = Bounds::new(origin, size(px(container_width), px(layout.height)));
+    let highlight_bg = layout
+        .highlight_type
+        .as_ref()
+        .and_then(|highlight| highlight.background_color());
+    let low_trust_bg = layout.low_trust.colors().map(|(bg, _)| bg);
+    for bg in [decorations.alternate_bg, highlight_bg, low_trust_bg]
+        .into_iter()
+        .flatten()
+    {
+        window.paint_quad(fill(row_bounds, bg));
+    }
+
+    if search_focused {
+        window.paint_quad(fill(row_bounds, colors::accent_transparent(0.18)));
+        let border_bounds = Bounds::new(origin, size(px(2.0), px(layout.height)));
+        window.paint_quad(fill(border_bounds, colors::accent()));
+    }
+
+    if let Some(color) = decorations.separator {
+        let line_bounds = Bounds::new(origin, size(px(container_width), px(Spacing::HAIRLINE)));
+        window.paint_quad(fill(line_bounds, color));
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct PreparedTextPaintCommand {
     pub(super) line_idx: usize,
@@ -120,43 +184,25 @@ pub(super) fn paint_message_layout_direct(
     origin: Point<Pixels>,
     container_width: f32,
     search_focused: bool,
-    alternate_row_bg: Option<Hsla>,
+    decorations: RowDecorations,
     animation_slots: &mut super::image_paint::AnimationSlotSink<'_>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Some(bg) = alternate_row_bg {
-        let bg_bounds = Bounds::new(origin, size(px(container_width), px(layout.height)));
-        window.paint_quad(fill(bg_bounds, bg));
-    }
-
-    if let Some(bg) = layout
-        .highlight_type
-        .as_ref()
-        .and_then(|h| h.background_color())
-    {
-        let bg_bounds = Bounds::new(origin, size(px(container_width), px(layout.height)));
-        window.paint_quad(fill(bg_bounds, bg));
-    }
-
-    let low_trust = layout.low_trust.colors();
-    if let Some((bg, _)) = low_trust {
-        let bg_bounds = Bounds::new(origin, size(px(container_width), px(layout.height)));
-        window.paint_quad(fill(bg_bounds, bg));
-    }
-
-    if search_focused {
-        let bg_bounds = Bounds::new(origin, size(px(container_width), px(layout.height)));
-        window.paint_quad(fill(bg_bounds, colors::accent_transparent(0.18)));
-        let border_bounds = Bounds::new(origin, size(px(2.0), px(layout.height)));
-        window.paint_quad(fill(border_bounds, colors::accent()));
-    }
+    paint_row_background(
+        layout,
+        decorations,
+        search_focused,
+        origin,
+        container_width,
+        window,
+    );
 
     let border = layout
         .highlight_type
         .as_ref()
         .and_then(|h| h.border_color())
-        .or(low_trust.map(|(_, border)| border));
+        .or(layout.low_trust.colors().map(|(_, border)| border));
 
     let mention_bg = colors::mention_bg();
 
@@ -201,47 +247,26 @@ pub(super) fn paint_message_layout_prepared_direct(
     container_width: f32,
     line_height: f32,
     mention_bg: Hsla,
-    alternate_bg: Option<Hsla>,
+    decorations: RowDecorations,
     animation_slots: &mut super::image_paint::AnimationSlotSink<'_>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if row.is_alternate_row
-        && let Some(bg) = alternate_bg
-    {
-        let bg_bounds = Bounds::new(origin, size(px(container_width), px(row.layout.height)));
-        window.paint_quad(fill(bg_bounds, bg));
-    }
-
-    if let Some(bg) = row
-        .layout
-        .highlight_type
-        .as_ref()
-        .and_then(|h| h.background_color())
-    {
-        let bg_bounds = Bounds::new(origin, size(px(container_width), px(row.layout.height)));
-        window.paint_quad(fill(bg_bounds, bg));
-    }
-
-    let low_trust = row.layout.low_trust.colors();
-    if let Some((bg, _)) = low_trust {
-        let bg_bounds = Bounds::new(origin, size(px(container_width), px(row.layout.height)));
-        window.paint_quad(fill(bg_bounds, bg));
-    }
-
-    if row.search_focused {
-        let bg_bounds = Bounds::new(origin, size(px(container_width), px(row.layout.height)));
-        window.paint_quad(fill(bg_bounds, colors::accent_transparent(0.18)));
-        let border_bounds = Bounds::new(origin, size(px(2.0), px(row.layout.height)));
-        window.paint_quad(fill(border_bounds, colors::accent()));
-    }
+    paint_row_background(
+        &row.layout,
+        decorations.for_row(row.is_alternate_row),
+        row.search_focused,
+        origin,
+        container_width,
+        window,
+    );
 
     let border = row
         .layout
         .highlight_type
         .as_ref()
         .and_then(|h| h.border_color())
-        .or(low_trust.map(|(_, border)| border));
+        .or(row.layout.low_trust.colors().map(|(_, border)| border));
 
     for layer in message_paint_layers() {
         match layer {

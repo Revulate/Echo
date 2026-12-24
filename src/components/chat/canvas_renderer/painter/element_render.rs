@@ -85,8 +85,7 @@ const DELETED_ROW_OPACITY: f32 = 0.5;
 pub(super) struct FallbackRowFrame<'a> {
     pub(super) selection: &'a SelectionState,
     pub(super) container_width: f32,
-    /// Background of alternate (zebra) rows, when that setting is on.
-    pub(super) alternate_bg: Option<Hsla>,
+    pub(super) decorations: super::direct_paint::RowDecorations,
     pub(super) animation_slots: &'a Rc<RefCell<PaintedAnimationSlots>>,
     pub(super) slot_owner: u64,
 }
@@ -105,11 +104,7 @@ pub(super) fn render_message_at_position(
     let message_index = row.message_index;
     let container_width = frame.container_width;
     let y_position = row.viewport_y;
-    let alternate_row_bg = if row.is_alternate_row {
-        frame.alternate_bg
-    } else {
-        None
-    };
+    let decorations = frame.decorations.for_row(row.is_alternate_row);
     let is_deleted = row.is_deleted;
     let animation_slots = Rc::clone(frame.animation_slots);
     let slot_owner = frame.slot_owner;
@@ -146,7 +141,7 @@ pub(super) fn render_message_at_position(
                     origin,
                     container_width,
                     search_focused,
-                    alternate_row_bg,
+                    decorations,
                     &mut sink,
                     window,
                     cx,

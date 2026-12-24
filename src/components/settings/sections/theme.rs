@@ -289,6 +289,14 @@ const REPLY_CONTEXT: SettingDescriptor = SettingDescriptor {
     disclosures: &["chat-more-reading"],
 };
 
+const SEPARATE_MESSAGES: SettingDescriptor = SettingDescriptor {
+    id: "chat.separate-messages",
+    label: "Lines between messages",
+    aliases: &["separator", "divider", "separate messages", "message line"],
+    control_id: "separate-messages",
+    disclosures: &["chat-more-reading"],
+};
+
 /// Chat › Display.
 pub const APPEARANCE_CHAT_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     USERNAME_STYLE,
@@ -302,6 +310,7 @@ pub const APPEARANCE_CHAT_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     CHANNEL_UPDATE_MESSAGES,
     CHAT_COLOR_CYCLER,
     ALTERNATE_MESSAGE_BACKGROUNDS,
+    SEPARATE_MESSAGES,
 ];
 
 /// Appearance › Motion.
@@ -312,6 +321,7 @@ pub const CHAT_MORE_MESSAGE_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     PACED_CHAT_REVEAL,
     REPLY_CONTEXT,
     ALTERNATE_MESSAGE_BACKGROUNDS,
+    SEPARATE_MESSAGES,
     JOIN_PART_MESSAGES,
     CLIENT_DETECTION_ICONS,
     CHANNEL_UPDATE_MESSAGES,
@@ -2066,6 +2076,7 @@ pub fn chat_message_display_modified_count() -> usize {
         + usize::from(
             settings::get_alternate_message_backgrounds() != defaults.alternate_message_backgrounds,
         )
+        + usize::from(settings::get_separate_messages() != defaults.separate_messages)
 }
 
 pub fn render_chat_message_display_options<T: 'static>(
@@ -2114,6 +2125,15 @@ pub fn render_chat_message_display_options<T: 'static>(
             settings::get_alternate_message_backgrounds(),
             defaults.alternate_message_backgrounds,
             settings::set_alternate_message_backgrounds,
+            stacked,
+            cx,
+        ))
+        .child(chat_presentation_toggle(
+            SEPARATE_MESSAGES,
+            "Draw a thin line above every message.",
+            settings::get_separate_messages(),
+            defaults.separate_messages,
+            settings::set_separate_messages,
             stacked,
             cx,
         ))
