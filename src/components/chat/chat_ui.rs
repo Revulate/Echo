@@ -91,7 +91,6 @@ pub fn render_header_title(
                 .max_w(px(channel_label_max_width))
                 .truncate()
                 .whitespace_nowrap()
-                .flex_shrink_0()
                 .child(title),
         )
         .when_some(stream_title.filter(|_| !is_placeholder), |el, title| {
