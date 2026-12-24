@@ -442,6 +442,14 @@ impl InputState {
         true
     }
 
+    /// Insert `token` at the caret or over the selection, as a word of its own.
+    pub fn insert_token(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_ime_composition();
+        let range = self.selection.clone().unwrap_or(self.cursor..self.cursor);
+        let replaced = self.text[range.clone()].to_string();
+        self.replace_exact_range_with_token(range, &replaced, token, window, cx);
+    }
+
     /// Replace one stale-fenced UTF-8 fragment with a completion token.
     /// Existing surrounding whitespace is preserved, and the caret advances
     /// across existing whitespace just like the main chat composer.

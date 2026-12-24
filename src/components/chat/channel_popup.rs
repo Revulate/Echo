@@ -14,9 +14,9 @@ use crate::components::overlays::{
     context_menu_layer, ensure_global_tooltip_animation_waker, render_global_tooltip_overlay,
     update_global_tooltip_position, window_has_global_tooltip,
 };
-use crate::components::ui::ButtonExt;
-use crate::components::ui::input::{Input, InputEvent, InputState};
-use crate::state::{AppState, SplitId};
+use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
+use crate::components::ui::{Button, ButtonExt, ButtonSize, ButtonVariant};
+use crate::state::{AppState, ReplyState, SplitId};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::persist_window_bounds;
@@ -28,6 +28,8 @@ use std::sync::{LazyLock, Mutex};
 
 const INPUT_HEIGHT: f32 = 48.0;
 const INPUT_CONTEXT_HEIGHT: f32 = 18.0;
+const REPLY_BAR_HEIGHT: f32 = 28.0;
+const REPLY_PREVIEW_MAX_CHARS: usize = 160;
 const FIXTURE_POPUP_WIDTH: f32 = 720.0;
 const FIXTURE_POPUP_HEIGHT: f32 = 640.0;
 static NEXT_POPUP_ID: AtomicU64 = AtomicU64::new(1);
@@ -36,6 +38,8 @@ static NEXT_POPUP_ID: AtomicU64 = AtomicU64::new(1);
 struct PopupHandleEntry {
     id: u64,
     handle: AnyWindowHandle,
+    /// The id the popup's chat canvas puts on its actions. No tab holds it.
+    split_id: SplitId,
     popup: WeakEntity<ChannelPopup>,
 }
 
@@ -125,6 +129,49 @@ pub fn open_context_menu(state: ContextMenuState, cx: &mut App) -> Option<Contex
     None
 }
 
+/// Something a chat row or its menu hands to the message input next to it.
+pub enum ComposerRequest {
+    Reply(ReplyState),
+    Mention(String),
+    Text(String),
+}
+
+/// The popup whose canvas has `source_split_id`. A request that names no split,
+/// such as one from the thread viewer, goes to the popup of its channel.
+fn entry_for_request<'a>(
+    entries: &'a HashMap<String, PopupHandleEntry>,
+    source_split_id: Option<SplitId>,
+    channel: &str,
+) -> Option<&'a PopupHandleEntry> {
+    match source_split_id {
+        Some(split_id) => entries.values().find(|entry| entry.split_id == split_id),
+        None => entries.get(&channel.trim_start_matches('#').to_lowercase()),
+    }
+}
+
+/// Hand `request` to the message input of the channel popup it belongs to.
+/// Returns false when that popup is not open.
+pub fn send_to_popup_input(
+    source_split_id: Option<SplitId>,
+    channel: &str,
+    request: ComposerRequest,
+    cx: &mut App,
+) -> bool {
+    let entry =
+        entry_for_request(&POPUP_HANDLES.lock_or_recover(), source_split_id, channel).cloned();
+    let Some(entry) = entry else {
+        return false;
+    };
+    entry
+        .handle
+        .update(cx, |_, window, cx| {
+            entry.popup.update(cx, |popup, cx| {
+                popup.accept_composer_request(request, window, cx)
+            })
+        })
+        .is_ok_and(|delivered| delivered.is_ok())
+}
+
 fn popup_header_tooltip_source(popup_id: u64) -> String {
     format!("popup-header-stream-info-{popup_id}")
 }
@@ -191,6 +238,7 @@ pub fn open_channel_popup(channel: String, app_state: Entity<AppState>, cx: &mut
     };
     let title = format!("Echo - #{channel}");
     let popup_id = NEXT_POPUP_ID.fetch_add(1, Ordering::Relaxed);
+    let split_id = SplitId::new();
     let failed_channel = channel.clone();
 
     match crate::components::ui::open_native_window(
@@ -249,6 +297,7 @@ pub fn open_channel_popup(channel: String, app_state: Entity<AppState>, cx: &mut
                 ChannelPopup::new(
                     channel.clone(),
                     popup_id,
+                    split_id,
                     app_state.clone(),
                     window_closed_subscription,
                     window,
@@ -260,6 +309,7 @@ pub fn open_channel_popup(channel: String, app_state: Entity<AppState>, cx: &mut
                 PopupHandleEntry {
                     id: popup_id,
                     handle: window_handle,
+                    split_id,
                     popup: popup.downgrade(),
                 },
             );
@@ -299,6 +349,7 @@ pub struct ChannelPopup {
     chat_view: Entity<ChatView>,
     input: Option<Entity<InputState>>,
     pending_clear_input: bool,
+    reply_to: Option<ReplyState>,
     context_menu: Entity<ContextMenu>,
     /// Holds the keyboard while the menu is open, so its keys do not edit the
     /// message being typed.
@@ -318,6 +369,7 @@ impl ChannelPopup {
     fn new(
         channel: String,
         popup_id: u64,
+        split_id: SplitId,
         app_state: Entity<AppState>,
         window_closed_subscription: Subscription,
         window: &mut Window,
@@ -348,7 +400,7 @@ impl ChannelPopup {
         let chat_view = cx.new(|cx| {
             ChatView::new(
                 channel.clone(),
-                SplitId::new(),
+                split_id,
                 app_state.clone(),
                 chat_state.clone(),
                 last_persisted_size.0,
@@ -382,6 +434,7 @@ impl ChannelPopup {
             chat_view,
             input: None,
             pending_clear_input: false,
+            reply_to: None,
             context_menu,
             context_menu_focus: cx.focus_handle(),
             tooltip_drawn: false,
@@ -451,16 +504,104 @@ impl ChannelPopup {
     }
 
     fn try_send_message(&mut self, message: String, cx: &mut Context<Self>) -> bool {
-        if Self::sends_chat_payload(&message)
-            && let Some(error) = popup_send_readiness_error(&self.channel)
+        let sends_chat_payload = Self::sends_chat_payload(&message);
+        if sends_chat_payload
+            && let Some(error) =
+                message_too_long(&message).or_else(|| popup_send_readiness_error(&self.channel))
         {
             push_popup_send_blocked_toast(&self.channel, &error);
             cx.notify();
             return false;
         }
 
-        backend::send_message_or_command_async(self.channel.clone(), message);
+        match self.reply_to.take() {
+            Some(reply) if sends_chat_payload => backend::send_reply_async(
+                self.channel.clone(),
+                message,
+                reply.message_id,
+                reply.username,
+            ),
+            _ => backend::send_message_or_command_async(self.channel.clone(), message),
+        }
+        cx.notify();
         true
+    }
+
+    fn accept_composer_request(
+        &mut self,
+        request: ComposerRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_input(window, cx);
+        let Some(input) = self.input.clone() else {
+            return;
+        };
+        match request {
+            ComposerRequest::Reply(reply) => self.reply_to = Some(reply),
+            ComposerRequest::Mention(username) => input.update(cx, |input, cx| {
+                input.insert_token(&format!("@{username}"), window, cx);
+            }),
+            ComposerRequest::Text(text) => {
+                input.update(cx, |input, cx| input.insert(&text, window, cx));
+            }
+        }
+        let focus = input.read(cx).focus_handle().clone();
+        window.focus(&focus, cx);
+        if !window.is_window_active() {
+            window.activate_window();
+        }
+        cx.notify();
+    }
+
+    fn cancel_reply(&mut self, cx: &mut Context<Self>) {
+        if self.reply_to.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn render_reply_bar(
+        &self,
+        reply: &ReplyState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id("channel-popup-reply")
+            .h(px(REPLY_BAR_HEIGHT))
+            .flex_shrink_0()
+            .px_2()
+            .gap_2()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(colors::border_subtle())
+            .text_size(px(FontSize::SM))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors::text_primary())
+                    .child(format!("Replying to @{}", reply.username)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(colors::text_muted())
+                    .truncate()
+                    .child(crate::utils::truncate_text(
+                        &reply.preview,
+                        REPLY_PREVIEW_MAX_CHARS,
+                    )),
+            )
+            .child(
+                Button::icon_only("channel-popup-reply-cancel", "icons/x.svg", "Cancel reply")
+                    .size(ButtonSize::Xs)
+                    .variant(ButtonVariant::Ghost)
+                    .on_accessible_activate(
+                        cx.listener(|this, _, _window, cx| this.cancel_reply(cx)),
+                    ),
+            )
     }
 
     fn sends_chat_payload(message: &str) -> bool {
@@ -690,7 +831,12 @@ impl Render for ChannelPopup {
         } else {
             0.0
         };
-        let input_area_height = INPUT_HEIGHT + input_context_height;
+        let reply_bar_height = if self.reply_to.is_some() {
+            REPLY_BAR_HEIGHT
+        } else {
+            0.0
+        };
+        let input_area_height = INPUT_HEIGHT + input_context_height + reply_bar_height;
         let send_blocked = send_block_reason.is_some()
             && input
                 .as_ref()
@@ -833,6 +979,21 @@ impl Render for ChannelPopup {
                     .border_t_1()
                     .border_color(colors::border())
                     .bg(colors::bg_surface())
+                    .capture_action(cx.listener(|this, _: &Escape, _window, cx| {
+                        let composing = this
+                            .input
+                            .as_ref()
+                            .is_some_and(|input| input.read(cx).marked_range().is_some());
+                        if !composing && this.reply_to.is_some() {
+                            this.cancel_reply(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .children(
+                        self.reply_to
+                            .clone()
+                            .map(|reply| self.render_reply_bar(&reply, cx)),
+                    )
                     .child(
                         div()
                             .id("channel-popup-input-row")
@@ -932,4 +1093,49 @@ fn popup_send_readiness_error(channel: &str) -> Option<String> {
         .err()
         .map(String::from)
         .or_else(|| backend::irc::ensure_channel_send_ready(channel).err())
+}
+
+/// Twitch rejects a longer message, and the input is cleared once it is sent.
+fn message_too_long(message: &str) -> Option<String> {
+    let chars = message.chars().count();
+    let limit = crate::config::TWITCH_MESSAGE_CHAR_LIMIT;
+    (chars > limit).then(|| format!("Message too long: {chars} / {limit} characters"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn entry(id: u64, split_id: SplitId) -> PopupHandleEntry {
+        PopupHandleEntry {
+            id,
+            handle: WindowHandle::<ChannelPopup>::new(WindowId::from(id)).into(),
+            split_id,
+            popup: WeakEntity::new_invalid(),
+        }
+    }
+
+    #[test]
+    fn requests_route_by_split_id_and_by_channel_only_without_one() {
+        let (first, second, tab_split) = (SplitId::new(), SplitId::new(), SplitId::new());
+        let entries = HashMap::from([
+            ("alpha".to_string(), entry(1, first)),
+            ("beta".to_string(), entry(2, second)),
+        ]);
+        let route =
+            |split, channel| entry_for_request(&entries, split, channel).map(|entry| entry.id);
+        assert_eq!(route(Some(first), "alpha"), Some(1));
+        assert_eq!(route(Some(second), "beta"), Some(2));
+        assert_eq!(route(Some(tab_split), "alpha"), None, "a tab's split");
+        assert_eq!(route(None, "#Beta"), Some(2));
+        assert_eq!(route(None, "gamma"), None);
+    }
+
+    #[test]
+    fn a_message_over_the_limit_is_refused() {
+        let limit = crate::config::TWITCH_MESSAGE_CHAR_LIMIT;
+        assert!(message_too_long(&"é".repeat(limit)).is_none());
+        assert!(message_too_long(&"é".repeat(limit + 1)).is_some());
+    }
 }

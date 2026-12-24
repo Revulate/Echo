@@ -5,6 +5,7 @@
 use super::{EchoApp, TabCloseScope, find_open_split_channel_target, find_open_tab_channel_target};
 use crate::backend;
 use crate::backend::lock_utils::MutexExt;
+use crate::components::chat::channel_popup::{ComposerRequest, send_to_popup_input};
 use crate::components::chat::{ChatInputRenderer, ChatView, ChatViewDirtyReason};
 use crate::state::SplitId;
 use gpui::*;
@@ -187,11 +188,11 @@ impl EchoApp {
                 )
             };
             let Some((tab_index, path, channel)) = target else {
-                crate::log_ui!(
-                    info,
-                    channel = %insertion.channel,
-                    source_split_id = ?insertion.source_split_id,
-                    "Skipped message-text insertion because its source or matching composer is no longer open"
+                self.pass_to_popup_input(
+                    insertion.source_split_id,
+                    &insertion.channel,
+                    ComposerRequest::Text(insertion.text),
+                    cx,
                 );
                 continue;
             };
@@ -429,6 +430,31 @@ impl EchoApp {
         processed
     }
 
+    /// Give a request no tab's composer can take to the channel popup it came
+    /// from. When that is gone too, say so instead of dropping the click.
+    fn pass_to_popup_input(
+        &mut self,
+        source_split_id: Option<SplitId>,
+        channel: &str,
+        request: ComposerRequest,
+        cx: &mut Context<Self>,
+    ) {
+        if send_to_popup_input(source_split_id, channel, request, cx) {
+            return;
+        }
+        crate::log_ui!(
+            info,
+            source_split_id = ?source_split_id,
+            channel = %channel,
+            "No open composer for a chat action; its split or popup is gone"
+        );
+        let toast = crate::components::overlays::Toast::warning("No chat input to use")
+            .with_detail("The chat this came from is no longer open.");
+        self.overlay_manager.update(cx, |manager, cx| {
+            manager.push_toast(toast, cx);
+        });
+    }
+
     /// Insert @mentions into the source split, or the active one.
     fn drain_mentions(&mut self, cx: &mut Context<Self>) -> bool {
         let mut processed = false;
@@ -455,11 +481,11 @@ impl EchoApp {
             if target.is_none()
                 && (mention.source_split_id.is_some() || !mention.channel.trim().is_empty())
             {
-                crate::log_ui!(
-                    info,
-                    source_split_id = ?mention.source_split_id,
-                    channel = %mention.channel,
-                    "Skipped mention insertion because its source split is stale"
+                self.pass_to_popup_input(
+                    mention.source_split_id,
+                    &mention.channel,
+                    ComposerRequest::Mention(mention.username),
+                    cx,
                 );
                 continue;
             }
@@ -711,11 +737,15 @@ impl EchoApp {
             if target.is_none()
                 && (reply.source_split_id.is_some() || !reply.channel.trim().is_empty())
             {
-                crate::log_ui!(
-                    info,
-                    source_split_id = ?reply.source_split_id,
-                    channel = %reply.channel,
-                    "Skipped reply activation because its source split is stale"
+                self.pass_to_popup_input(
+                    reply.source_split_id,
+                    &reply.channel,
+                    ComposerRequest::Reply(crate::state::ReplyState {
+                        message_id: reply.message_id,
+                        username: reply.sender,
+                        preview: reply.content,
+                    }),
+                    cx,
                 );
                 continue;
             }

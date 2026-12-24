@@ -316,6 +316,15 @@ flag, window handle and pending-open state in a static
 When the stored handle has gone stale, the popout runs its close bookkeeping
 and opens a new window.
 
+A channel popup (`src/components/chat/channel_popup.rs`) hosts a chat canvas
+under a `SplitId` that no tab holds, and keeps the few overlays that canvas
+needs in its own window: the global tooltip, and a `ContextMenu` opened when
+`ContextMenuState::owner_window` names the popup. Replies, mentions and text
+inserts carry that `SplitId`; `pending_ui_work.rs` tries the tabs first and
+then hands them to the popup's own input. Threads, link prompts and other
+dialogs draw in the main window, so whatever opens one from a popout also calls
+`components::ui::bring_main_window_forward`.
+
 The media inspector (the "Image preview" window opened from a link card's
 image) does not use the URI image cache: it shows the card's image at full
 resolution, which the chat image caches never keep. `cache/inspector_image.rs`
