@@ -500,7 +500,7 @@ impl Autocomplete {
         if context.ac_type != AutocompleteType::Tab {
             return Vec::new();
         }
-        self.ensure_emote_search_index(channel, context.ac_type, emote_generations(channel));
+        self.ensure_tab_search_index(channel, emote_generations(channel));
         collect_tab_candidates(
             self.emote_search_index.as_ref(),
             channel,
@@ -645,6 +645,21 @@ impl Autocomplete {
         self.suggestion_revision = self.suggestion_revision.wrapping_add(1);
     }
 
+    /// Cycling ranks by prefix only and `rank_prefix` skips emoji, so an index
+    /// built for `:` completion serves it as it is.
+    fn ensure_tab_search_index(&mut self, channel: &str, generations: (u32, u32, u64, u64)) {
+        if !self.emote_index_is_current(channel, generations) {
+            self.ensure_emote_search_index(channel, AutocompleteType::Tab, generations);
+        }
+    }
+
+    /// Whether the index covers `channel` as it is now, with or without emoji.
+    fn emote_index_is_current(&self, channel: &str, generations: (u32, u32, u64, u64)) -> bool {
+        self.emote_index_generations == Some(generations)
+            && self.emote_index_channel == channel
+            && self.emote_search_index.is_some()
+    }
+
     fn ensure_emote_search_index(
         &mut self,
         channel: &str,
@@ -660,10 +675,8 @@ impl Autocomplete {
 
         let include_emoji = ac_type == AutocompleteType::Emote
             && crate::backend::emotes::emote_provider_enabled(EmoteProvider::Emoji);
-        if self.emote_index_generations == Some(generations)
-            && self.emote_index_includes_emoji == include_emoji
-            && self.emote_index_channel == channel
-            && self.emote_search_index.is_some()
+        if self.emote_index_includes_emoji == include_emoji
+            && self.emote_index_is_current(channel, generations)
         {
             return;
         }
@@ -1904,4 +1917,46 @@ fn emote_generations(channel: &str) -> (u32, u32, u64, u64) {
     let user = crate::state::VersionRegistry::user_emote_version();
     let layout = crate::backend::settings::get_layout_settings_version();
     (channel, global, user, layout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn tab_completion_keeps_the_index_built_for_colon_completion() {
+        let channel = "tab_index_reuse_test";
+        let generations = (1, 1, 1, 1);
+        let emoji = build_picker_emoji_emotes(crate::backend::settings::EmojiStyle::Noto).remove(0);
+        let kappa = Arc::new(backend::Emote {
+            id: "25".into(),
+            name: "Kappa".into(),
+            provider: EmoteProvider::Twitch,
+            ..backend::Emote::clone(&emoji)
+        });
+        let mut autocomplete = Autocomplete::new(AutocompleteState::default());
+        autocomplete.emote_search_index =
+            Some(EmoteSearchIndex::new(channel, [kappa, emoji.clone()]));
+        autocomplete.emote_index_channel = channel.to_string();
+        autocomplete.emote_index_generations = Some(generations);
+        autocomplete.emote_index_includes_emoji = true;
+
+        autocomplete.ensure_tab_search_index(channel, generations);
+
+        assert!(autocomplete.emote_index_includes_emoji);
+        let index = autocomplete.emote_search_index.as_ref().unwrap();
+        let names = |query: &str| -> Vec<String> {
+            index
+                .rank_prefix(query)
+                .into_iter()
+                .map(|ranked| ranked.emote.name.to_string())
+                .collect()
+        };
+        assert_eq!(names("kap"), ["Kappa"]);
+        assert!(names(&emoji.name).is_empty());
+
+        autocomplete.ensure_tab_search_index(channel, (2, 1, 1, 1));
+        assert!(!autocomplete.emote_index_includes_emoji);
+    }
 }
