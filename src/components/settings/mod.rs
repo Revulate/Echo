@@ -14,6 +14,7 @@
 pub(crate) mod draft_input;
 pub(crate) mod editor_state;
 mod sections;
+mod settings_host;
 mod settings_modal;
 pub mod settings_navigation;
 pub mod settings_page;
@@ -31,6 +32,7 @@ pub(crate) use sections::{
 pub use sections::{
     clear_capture_rejection, reject_plain_typing_capture, render_debug_section_live,
 };
+pub use settings_host::SettingsHost;
 pub use settings_modal::*;
 pub use settings_navigation::*;
 pub use settings_popout::*;

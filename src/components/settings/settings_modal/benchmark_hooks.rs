@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl SettingsModalState {
+impl SettingsHost {
     /// Focus the production search controller without synthesizing key events.
     #[doc(hidden)]
     pub fn benchmark_focus_search(&mut self) {

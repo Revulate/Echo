@@ -1,4 +1,4 @@
-//! Settings modal host.
+//! Settings modal chrome of [`SettingsHost`].
 //!
 //! The modal owns chrome and lifecycle only — backdrop, dialog geometry, focus
 //! trap, and the escape-stack contract. Navigation, search, the content pane,
@@ -17,32 +17,13 @@ use crate::theme::{
 };
 use gpui::*;
 
+use super::settings_host::SettingsHost;
 use super::settings_surface::{
     SettingsChrome, SettingsOpenRequest, SettingsSurface, SettingsSurfaceHost,
     render_settings_surface, watch_appearance_changes,
 };
 
-pub use super::settings_navigation::{SettingsLocation, SettingsSectionId, section_label};
-
-/// Retained state for the in-window settings overlay.
-pub struct SettingsModalState {
-    pub is_open: bool,
-    /// Mirror of the surface's current page.
-    ///
-    /// The no-send interaction harness navigates by writing this field directly,
-    /// so it is a real field rather than an accessor: writes are reconciled into
-    /// the surface at the next mutation or render, and surface-driven navigation
-    /// is mirrored back out.
-    pub selected_section: SettingsSectionId,
-    /// Last value both sides agreed on, which is what makes an external write
-    /// distinguishable from surface-driven navigation.
-    mirrored_section: SettingsSectionId,
-    surface: SettingsSurface,
-    /// Keeps an open modal synchronized with palette changes made elsewhere.
-    /// The retained modal can be closed without being dropped, so the shared
-    /// watcher deliberately checks `is_open` before requesting a redraw.
-    _appearance_changes_task: Task<()>,
-}
+use super::settings_navigation::{SettingsLocation, section_label};
 
 /// Read-only state exposed to the no-send interaction harness. Keeping this
 /// contract beside the production controller ensures automation observes the
@@ -91,8 +72,9 @@ pub struct SettingsNavigationSnapshot {
     pub anchor_pending: bool,
 }
 
-impl SettingsModalState {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+impl SettingsHost {
+    /// The in-window settings overlay, closed until [`Self::open_at`].
+    pub fn new_modal(cx: &mut Context<Self>) -> Self {
         let surface = SettingsSurface::new(SettingsChrome::Modal, cx);
         let appearance_changes_task = watch_appearance_changes(cx, |host| host.is_open);
         let selected_section = surface.location().section;
@@ -101,6 +83,7 @@ impl SettingsModalState {
             selected_section,
             mirrored_section: selected_section,
             surface,
+            popout: None,
             _appearance_changes_task: appearance_changes_task,
         }
     }
@@ -175,38 +158,12 @@ impl SettingsModalState {
     fn selected_label(&self) -> &'static str {
         section_label(self.selected_section)
     }
-}
 
-impl SettingsSurfaceHost for SettingsModalState {
-    fn surface(&self) -> &SettingsSurface {
-        &self.surface
-    }
-
-    fn surface_mut(&mut self) -> &mut SettingsSurface {
-        &mut self.surface
-    }
-
-    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close();
-        self.surface.restore_focus(window, cx);
-        cx.notify();
-    }
-
-    fn request_popout(
+    pub(super) fn render_modal(
         &mut self,
-        request: SettingsOpenRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.close();
-        crate::components::settings::request_settings_popout(request);
-        self.surface.restore_focus(window, cx);
-        cx.notify();
-    }
-}
-
-impl Render for SettingsModalState {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    ) -> AnyElement {
         if !self.is_open {
             return div().into_any_element();
         }

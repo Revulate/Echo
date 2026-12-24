@@ -289,6 +289,9 @@ impl SettingsChrome {
 /// Hosts contribute chrome and lifecycle only. Everything the surface renders is
 /// driven through these accessors, so the modal and the popout run the same code
 /// path for navigation, search, keyboard, and accessibility.
+///
+/// Keep one implementor, [`super::SettingsHost`]: each further one compiles
+/// every settings section and widget again.
 pub trait SettingsSurfaceHost: Sized + 'static {
     fn surface(&self) -> &SettingsSurface;
     fn surface_mut(&mut self) -> &mut SettingsSurface;
@@ -298,14 +301,13 @@ pub trait SettingsSurfaceHost: Sized + 'static {
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
     /// Hand the current location and query to a native popout window. The
-    /// popout itself has nowhere to pop out to and leaves this unimplemented.
+    /// popout itself has nowhere to pop out to and ignores this.
     fn request_popout(
         &mut self,
-        _request: SettingsOpenRequest,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-    }
+        request: SettingsOpenRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
 }
 
 use super::settings_results::{
@@ -324,18 +326,16 @@ pub(crate) fn notify_uploader_confirmation(
         return;
     };
     let _ = origin_window.update(cx, move |_, window, cx| {
-        if let Ok(modal) = origin.clone().downcast::<super::SettingsModalState>() {
-            if modal.read(cx).is_open {
-                refresh_uploader_confirmation_host(modal, target, window, cx);
-            }
-        } else if let Ok(popout) = origin.downcast::<super::SettingsPopout>() {
-            refresh_uploader_confirmation_host(popout, target, window, cx);
+        if let Ok(host) = origin.downcast::<super::SettingsHost>()
+            && host.read(cx).is_open
+        {
+            refresh_uploader_confirmation_host(host, target, window, cx);
         }
     });
 }
 
-fn refresh_uploader_confirmation_host<T: SettingsSurfaceHost>(
-    host: Entity<T>,
+fn refresh_uploader_confirmation_host(
+    host: Entity<super::SettingsHost>,
     target: Option<&'static str>,
     window: &mut Window,
     cx: &mut App,

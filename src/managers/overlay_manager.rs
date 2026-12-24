@@ -14,7 +14,7 @@ use crate::components::overlays::{
     HotkeyCheatSheet, MetricsOverlay, ModLogViewer, QuickSwitcher, SearchModal, ThreadViewer,
     ThreadViewerState, ToastManager, UserCard, UserCardState, traits::Openable,
 };
-use crate::components::settings::{SettingsModalState, SettingsOpenRequest, SettingsSectionId};
+use crate::components::settings::{SettingsHost, SettingsOpenRequest, SettingsSectionId};
 use crate::components::tabs::TabBarRenderer;
 use crate::components::ui::menu::MenuNav;
 use crate::managers::split_layout_manager::PathKey;
@@ -64,7 +64,7 @@ pub enum EscapeLayer {
 
 /// Manager entity for overlay and modal state
 pub struct OverlayManager {
-    pub settings_modal: Entity<SettingsModalState>,
+    pub settings_modal: Entity<SettingsHost>,
     pub login_modal: Entity<LoginModalState>,
     pub search_modal: Entity<SearchModal>,
     pub mod_log_viewer: Entity<ModLogViewer>,
@@ -103,7 +103,7 @@ pub struct OverlayManager {
 
 impl OverlayManager {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let settings_modal = cx.new(SettingsModalState::new);
+        let settings_modal = cx.new(SettingsHost::new_modal);
         let login_modal = cx.new(|_| LoginModalState::default());
         let search_modal = cx.new(|_| SearchModal::new(vec![]));
         let mod_log_viewer = cx.new(|_| ModLogViewer::new());

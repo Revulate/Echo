@@ -1,4 +1,5 @@
-//! Settings popout window host.
+//! Settings popout window: its lifecycle and the popout chrome of
+//! [`SettingsHost`].
 //!
 //! A standalone OS window around the same retained surface the modal hosts, so
 //! navigation, search, page hierarchy, density, and accessibility are identical
@@ -8,9 +9,10 @@
 
 use crate::backend::lock_utils::MutexExt;
 use crate::components::auth::{LoginModalState, render_login_modal};
+use crate::components::settings::settings_host::SettingsHost;
 use crate::components::settings::settings_surface::{
-    SettingsChrome, SettingsOpenRequest, SettingsSurface, SettingsSurfaceHost,
-    render_settings_surface, watch_appearance_changes,
+    SettingsChrome, SettingsOpenRequest, SettingsSurface, render_settings_surface,
+    watch_appearance_changes,
 };
 use crate::config;
 use crate::theme::colors;
@@ -45,7 +47,7 @@ pub fn is_settings_popout_open() -> bool {
     SETTINGS_POPOUT_OPEN.load(Ordering::SeqCst)
 }
 
-fn reset_settings_popout_state() {
+pub(super) fn reset_settings_popout_state() {
     SETTINGS_POPOUT_OPEN.store(false, Ordering::SeqCst);
     *SETTINGS_POPOUT_HANDLE.lock_or_recover() = None;
 }
@@ -120,7 +122,7 @@ pub fn open_settings_popout(request: SettingsOpenRequest, cx: &mut App) {
         },
         move |window, cx| {
             *SETTINGS_POPOUT_HANDLE.lock_or_recover() = Some(window.window_handle());
-            cx.new(|cx| SettingsPopout::new(request, window, cx))
+            cx.new(|cx| SettingsHost::new_popout(&request, cx))
         },
     ) {
         reset_settings_popout_state();
@@ -128,18 +130,14 @@ pub fn open_settings_popout(request: SettingsOpenRequest, cx: &mut App) {
     }
 }
 
-/// State for the settings popout
-pub struct SettingsPopout {
-    surface: SettingsSurface,
+/// What a [`SettingsHost`] in its own window keeps beyond the surface.
+pub(super) struct SettingsPopoutShell {
     /// Login surface local to this window. The modal's shared entity belongs to
     /// the main window and cannot render here.
     login_modal: Entity<LoginModalState>,
     last_persisted_position: Option<(f32, f32)>,
     last_persisted_size: (f32, f32),
     _update_state_task: Task<()>,
-    /// Keeps the native popout in sync with palette changes made from another
-    /// Settings host.
-    _appearance_changes_task: Task<()>,
     /// Refresh loop scoped to an open device-code dialog. Auth has no watch
     /// channel to subscribe to, and this window is not reached by the main
     /// window's notify, so the dialog would otherwise never show its code.
@@ -148,50 +146,7 @@ pub struct SettingsPopout {
     always_on_top: crate::components::ui::AlwaysOnTopFollower,
 }
 
-impl SettingsPopout {
-    pub fn new(request: SettingsOpenRequest, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let last_persisted_size = preferred_popout_size();
-        let last_persisted_position =
-            crate::backend::settings::get_settings_popout_window_position();
-
-        let mut update_state_changes = crate::backend::updates::subscribe_state_changes();
-        let update_state_task = cx.spawn(async move |this, cx| {
-            while update_state_changes.changed().await.is_ok() {
-                if this.update(cx, |_this, cx| cx.notify()).is_err() {
-                    break;
-                }
-            }
-        });
-        let appearance_changes_task = watch_appearance_changes(cx, |_| true);
-
-        let login_modal = cx.new(|_| LoginModalState::default());
-        let mut surface = SettingsSurface::new(SettingsChrome::Popout, cx);
-        surface.attach_login_modal(&login_modal);
-        surface.apply_open_request(&request);
-
-        Self {
-            surface,
-            login_modal,
-            always_on_top: Default::default(),
-            last_persisted_position,
-            last_persisted_size,
-            _update_state_task: update_state_task,
-            _appearance_changes_task: appearance_changes_task,
-            _login_refresh_task: None,
-            login_refresh_active: false,
-        }
-    }
-
-    /// Adopt a request that arrived while the window was already open.
-    fn drain_pending_request(&mut self, cx: &mut Context<Self>) {
-        let Some(request) = drain_settings_popout_request() else {
-            return;
-        };
-        if self.surface.apply_open_request(&request) {
-            cx.notify();
-        }
-    }
-
+impl SettingsPopoutShell {
     /// Persist window geometry the moment the user changes it.
     fn persist_window_geometry(&mut self, window: &Window) {
         let bounds = window.window_bounds().get_bounds();
@@ -216,16 +171,71 @@ impl SettingsPopout {
             self.last_persisted_size = (window_width, window_height);
         }
     }
+}
+
+impl SettingsHost {
+    /// A host for the native popout window, showing `request`.
+    fn new_popout(request: &SettingsOpenRequest, cx: &mut Context<Self>) -> Self {
+        let last_persisted_size = preferred_popout_size();
+        let last_persisted_position =
+            crate::backend::settings::get_settings_popout_window_position();
+
+        let mut update_state_changes = crate::backend::updates::subscribe_state_changes();
+        let update_state_task = cx.spawn(async move |this, cx| {
+            while update_state_changes.changed().await.is_ok() {
+                if this.update(cx, |_this, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        let appearance_changes_task = watch_appearance_changes(cx, |host| host.is_open);
+
+        let login_modal = cx.new(|_| LoginModalState::default());
+        let mut surface = SettingsSurface::new(SettingsChrome::Popout, cx);
+        surface.attach_login_modal(&login_modal);
+        surface.apply_open_request(request);
+        let section = surface.location().section;
+
+        Self {
+            is_open: true,
+            selected_section: section,
+            mirrored_section: section,
+            surface,
+            popout: Some(SettingsPopoutShell {
+                login_modal,
+                always_on_top: Default::default(),
+                last_persisted_position,
+                last_persisted_size,
+                _update_state_task: update_state_task,
+                _login_refresh_task: None,
+                login_refresh_active: false,
+            }),
+            _appearance_changes_task: appearance_changes_task,
+        }
+    }
+
+    /// Adopt a request that arrived while the window was already open.
+    fn drain_pending_request(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = drain_settings_popout_request() else {
+            return;
+        };
+        if self.surface.apply_open_request(&request) {
+            cx.notify();
+        }
+    }
 
     /// Start or stop the device-code refresh loop with the dialog it serves.
     fn sync_login_refresh(&mut self, cx: &mut Context<Self>) {
-        let is_open = self.login_modal.read(cx).is_open;
-        if is_open == self.login_refresh_active {
+        let Some(shell) = &mut self.popout else {
+            return;
+        };
+        let is_open = shell.login_modal.read(cx).is_open;
+        if is_open == shell.login_refresh_active {
             return;
         }
-        self.login_refresh_active = is_open;
+        shell.login_refresh_active = is_open;
         if !is_open {
-            self._login_refresh_task = None;
+            shell._login_refresh_task = None;
             return;
         }
 
@@ -235,11 +245,14 @@ impl SettingsPopout {
                     .timer(Duration::from_millis(250))
                     .await;
                 let still_open = this.update(cx, |this: &mut Self, cx| {
-                    let is_open = this.login_modal.read(cx).is_open;
+                    let Some(shell) = &mut this.popout else {
+                        return false;
+                    };
+                    let is_open = shell.login_modal.read(cx).is_open;
                     if is_open {
                         cx.notify();
                     } else {
-                        this.login_refresh_active = false;
+                        shell.login_refresh_active = false;
                     }
                     is_open
                 });
@@ -248,42 +261,25 @@ impl SettingsPopout {
                 }
             }
         });
-        self._login_refresh_task = Some(task);
-    }
-}
-
-impl SettingsSurfaceHost for SettingsPopout {
-    fn surface(&self) -> &SettingsSurface {
-        &self.surface
+        shell._login_refresh_task = Some(task);
     }
 
-    fn surface_mut(&mut self) -> &mut SettingsSurface {
-        &mut self.surface
-    }
-
-    fn request_close(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        self.surface.persist_current_location();
-        window.remove_window();
-    }
-}
-
-impl Drop for SettingsPopout {
-    fn drop(&mut self) {
-        self.surface.persist_current_location();
-        reset_settings_popout_state();
-    }
-}
-
-impl Render for SettingsPopout {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.always_on_top.sync(window);
+    pub(super) fn render_popout(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(shell) = &mut self.popout else {
+            return div().into_any_element();
+        };
+        shell.always_on_top.sync(window);
+        shell.persist_window_geometry(window);
+        let login_modal = shell.login_modal.clone();
         self.drain_pending_request(cx);
-        self.persist_window_geometry(window);
         self.sync_login_refresh(cx);
 
         let surface = render_settings_surface(self, window, cx);
-        let login_overlay =
-            render_login_modal(self.login_modal.clone(), window.viewport_size(), cx);
+        let login_overlay = render_login_modal(login_modal, window.viewport_size(), cx);
 
         div()
             .id("settings-popout")
