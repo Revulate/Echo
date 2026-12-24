@@ -281,7 +281,7 @@ impl ChatView {
                     user_login,
                     user_id,
                 } => {
-                    this.retest_external_badges();
+                    this.retest_external_badges(cx);
                     let is_visible = this.canvas_list.read(cx).is_tab_visible();
                     let changed = this.canvas_list.update(cx, |list, cx| {
                         let affected = list.invalidate_user_decoration_layouts(
@@ -312,7 +312,7 @@ impl ChatView {
                     }
                 }
                 ChatStateEvent::BadgeDecorationsChanged => {
-                    this.retest_external_badges();
+                    this.retest_external_badges(cx);
                     let is_visible = this.canvas_list.read(cx).is_tab_visible();
                     let changed = this.canvas_list.update(cx, |list, cx| {
                         let affected = list.invalidate_badge_decorations();
@@ -504,10 +504,22 @@ impl ChatView {
     }
 
     /// Third-party badges load after the messages of their wearers. Filters
-    /// that read them look again with the next rows.
-    fn retest_external_badges(&mut self) {
-        if let Some(split) = &mut self.split_filter {
-            split.retest |= split.filter.reads_external_badges();
+    /// that read them look again at every row, also the hidden ones the canvas
+    /// does not have. A shown split does so when it is next drawn, so the many
+    /// changes of one badge batch cost one pass.
+    fn retest_external_badges(&mut self, cx: &mut Context<Self>) {
+        let Some(split) = self
+            .split_filter
+            .as_mut()
+            .filter(|split| split.filter.reads_external_badges())
+        else {
+            return;
+        };
+        split.retest = true;
+        if self.canvas_list.read(cx).is_tab_visible() {
+            self.mark_dirty_for(ChatViewDirtyReason::DecorationEvent);
+            crate::backend::metrics::record_ui_notify_source("chat_view.split_filter_badges");
+            cx.notify();
         }
     }
 
