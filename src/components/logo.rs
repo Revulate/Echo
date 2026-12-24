@@ -1,7 +1,9 @@
 //! Echo Logo Component
 //!
 //! Renders the lightweight, reactive Echo logo with situation-aware coloring
-//! and scene-only `TimedTransformation` pulses (no view re-render loops).
+//! and scene-only `TimedTransformation` pulses (no view re-render loops). Only
+//! moods that ask for attention pulse: a running pulse presents the window for
+//! as long as it is on screen, so the resting moods hold still.
 //! Uses SVG asset with `currentColor`, colored via `text_color`.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,10 +13,8 @@ use gpui::*;
 use crate::backend::ConnectionStatus;
 use crate::theme::colors;
 
-/// Max scene-present FPS for urgent connectivity/mention pulses.
+/// Max scene-present FPS for connectivity and mention pulses.
 const PULSE_MAX_FPS: f32 = 20.0;
-/// Ultra-lightweight max scene-present FPS for calm ambient idle breathing.
-const AMBIENT_MAX_FPS: f32 = 10.0;
 
 /// Visual mood for the Echo logo, prioritized from most urgent to calm idle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,38 +74,24 @@ impl LogoMood {
         }
     }
 
-    fn timing(self) -> (&'static str, Duration, f32, f32) {
+    fn element_id(self) -> &'static str {
         match self {
-            Self::Disconnected => (
-                "echo-logo-disconnected",
-                Duration::from_millis(1500),
-                0.30,
-                PULSE_MAX_FPS,
-            ),
-            Self::Reconnecting => (
-                "echo-logo-reconnecting",
-                Duration::from_millis(2000),
-                0.40,
-                PULSE_MAX_FPS,
-            ),
-            Self::Attention => (
-                "echo-logo-attention",
-                Duration::from_millis(1600),
-                0.52,
-                PULSE_MAX_FPS,
-            ),
-            Self::StreamerMode => (
-                "echo-logo-streamer",
-                Duration::from_millis(4200),
-                0.72,
-                AMBIENT_MAX_FPS,
-            ),
-            Self::ConnectedIdle => (
-                "echo-logo-idle",
-                Duration::from_millis(5600),
-                0.76,
-                AMBIENT_MAX_FPS,
-            ),
+            Self::Disconnected => "echo-logo-disconnected",
+            Self::Reconnecting => "echo-logo-reconnecting",
+            Self::Attention => "echo-logo-attention",
+            Self::StreamerMode => "echo-logo-streamer",
+            Self::ConnectedIdle => "echo-logo-idle",
+        }
+    }
+
+    /// Period and lowest opacity of the mood's pulse, or `None` for the resting
+    /// moods, which draw at full opacity and need no frames.
+    fn pulse(self) -> Option<(Duration, f32)> {
+        match self {
+            Self::Disconnected => Some((Duration::from_millis(1500), 0.30)),
+            Self::Reconnecting => Some((Duration::from_millis(2000), 0.40)),
+            Self::Attention => Some((Duration::from_millis(1600), 0.52)),
+            Self::StreamerMode | Self::ConnectedIdle => None,
         }
     }
 }
@@ -120,30 +106,27 @@ pub fn render_logo(
 ) -> AnyElement {
     let mood = LogoMood::resolve(connection_status, context);
     let color = mood.color();
-    let (id, period, min_opacity, max_fps) = mood.timing();
 
-    let svg = svg().path("icons/echo-logo.svg");
-    let logo_element = if reduce_motion {
-        let resting = match mood {
-            LogoMood::ConnectedIdle | LogoMood::StreamerMode => 1.0,
-            _ => (1.0 + min_opacity) / 2.0,
-        };
-        svg.size(px(size))
-            .text_color(color)
-            .with_transformation(Transformation::alpha(resting))
-    } else {
-        let pulse = TimedTransformation::new(period)
-            .from(Transformation::alpha(1.0))
-            .to(Transformation::alpha(min_opacity))
-            .alternate()
-            .with_max_fps(max_fps);
-        svg.size(px(size))
-            .text_color(color)
-            .with_timed_transformation(pulse)
+    let svg = svg()
+        .path("icons/echo-logo.svg")
+        .size(px(size))
+        .text_color(color);
+    let logo_element = match mood.pulse() {
+        Some((period, min_opacity)) if !reduce_motion => svg.with_timed_transformation(
+            TimedTransformation::new(period)
+                .from(Transformation::alpha(1.0))
+                .to(Transformation::alpha(min_opacity))
+                .alternate()
+                .with_max_fps(PULSE_MAX_FPS),
+        ),
+        Some((_, min_opacity)) => {
+            svg.with_transformation(Transformation::alpha((1.0 + min_opacity) / 2.0))
+        }
+        None => svg,
     };
 
     div()
-        .id(id)
+        .id(mood.element_id())
         .relative()
         .size(px(size))
         .flex()
@@ -151,4 +134,39 @@ pub fn render_logo(
         .justify_center()
         .child(logo_element)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn mood(status: ConnectionStatus, mentions: bool, streamer: bool) -> LogoMood {
+        LogoMood::resolve(
+            &status,
+            LogoContext {
+                has_mentions_or_whispers: mentions,
+                streamer_mode_active: streamer,
+            },
+        )
+    }
+
+    #[test]
+    fn connected_logo_holds_still_until_something_needs_attention() {
+        for streamer in [false, true] {
+            let resting = mood(ConnectionStatus::Connected, false, streamer);
+            assert_eq!(resting.pulse(), None, "{resting:?}");
+        }
+        assert!(
+            mood(ConnectionStatus::Connected, true, false)
+                .pulse()
+                .is_some()
+        );
+        for status in [
+            ConnectionStatus::Disconnected,
+            ConnectionStatus::Reconnecting,
+        ] {
+            assert!(mood(status, false, false).pulse().is_some());
+        }
+    }
 }

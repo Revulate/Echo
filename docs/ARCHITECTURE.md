@@ -223,10 +223,12 @@ flowchart TD
   patchable slot. The patched frame is presented whole without redrawing any
   view; `ECHO_PRESENT_DIRTY_RECTS=1` presents only its dirty rectangles, which
   measured dearer. `ECHO_ANIMATION_PATCH=0` turns patching off. The top
-  bar's connection-logo pulse (`components/logo.rs`) is a GPUI timed SVG
-  transformation: the window advances its alpha in the presented scene, at
-  most 25 times a second, without rendering a view, and presents those
-  frames whole alongside the patched ones.
+  bar's logo pulse (`components/logo.rs`) is a GPUI timed SVG transformation:
+  the window advances its alpha in the presented scene, at most 20 times a
+  second, without rendering a view, and presents those frames whole alongside
+  the patched ones. It runs only while Echo is disconnected or reconnecting, or
+  a mention or whisper is unread; a connected logo holds still, because a
+  pulse keeps the window presenting for as long as it runs.
 - **Frames on demand (Windows).** The fork's vsync thread sends a window a
   `WM_PAINT` only when GPUI has frame demand for it (a dirty view, a
   next-frame callback, a patched frame waiting to be presented, a running
