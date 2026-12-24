@@ -578,7 +578,15 @@ pub fn send_message_or_command_from_draft_async(
                         &report.applied,
                         &feedback,
                     );
-                } else if let Some(msg) = status {
+                } else if let Some(msg) = status
+                    && !slash_command_token(&message).is_some_and(|command| {
+                        crate::backend::irc::report_command(
+                            channel.trim().trim_start_matches('#'),
+                            &command,
+                            msg.trim(),
+                        )
+                    })
+                {
                     push_command_success_feedback(&channel, &msg);
                 }
             }

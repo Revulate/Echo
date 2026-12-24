@@ -47,7 +47,7 @@ pub(super) fn process_clearchat_message(msg: twitch_irc::message::ClearChatMessa
     report_moderation_action(
         &ModerationReport {
             target_login: deleted_sender.unwrap_or_default().to_string(),
-            timeout_secs,
+            duration_secs: timeout_secs,
             ..ModerationReport::new(kind, msg.channel_login.as_str())
         },
         ModActionSource::Irc,
@@ -229,7 +229,8 @@ fn notice_is_off(
     show_deletions: bool,
 ) -> bool {
     let shown = match event_action {
-        "timeout" | "ban" | "clear" | "unban" => show_moderation,
+        "timeout" | "ban" | "clear" | "unban" | "warning_send" | "unban_request"
+        | "automod_terms" => show_moderation,
         "delete" => show_deletions,
         _ => true,
     };
@@ -424,6 +425,7 @@ mod tests {
             ("ban", true, false),
             ("unban", true, false),
             ("clear", true, false),
+            ("warning_send", true, false),
             ("delete", false, true),
             ("raid", false, false),
         ] {

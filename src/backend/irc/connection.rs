@@ -86,7 +86,9 @@ pub(crate) use message_rules::*;
 pub(crate) use moderation::moderation_notice_is_off;
 use moderation::*;
 use moderation_rows::*;
-pub(crate) use moderation_rows::{ModerationKind, ModerationReport, apply_eventsub_moderation};
+pub(crate) use moderation_rows::{
+    ChatMode, ModerationKind, ModerationReport, apply_eventsub_moderation, report_command,
+};
 pub(crate) use privmsg::*;
 pub(crate) use replay::ReplayLine;
 pub use retokenize::*;
@@ -1671,6 +1673,9 @@ async fn connect_and_listen_inner(
                         .as_deref()
                         .unwrap_or_default()
                         .to_ascii_lowercase();
+                    if report_notice(channel, &message_id, text) {
+                        continue;
+                    }
                     let is_error = message_id.starts_with("msg_")
                         || message_id.starts_with("bad_")
                         || message_id == "no_permission";

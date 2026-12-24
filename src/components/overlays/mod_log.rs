@@ -28,6 +28,7 @@ pub enum ModLogFilter {
     Roles,
     Warnings,
     Shield,
+    Channel,
 }
 
 #[derive(Default)]
@@ -307,6 +308,13 @@ impl Render for ModLogViewer {
                                 current_filter == ModLogFilter::Action(ModActionType::Clear),
                                 colors::link(),
                                 cx,
+                            ))
+                            .child(self.render_state_filter_button(
+                                "Channel",
+                                ModLogFilter::Channel,
+                                current_filter == ModLogFilter::Channel,
+                                colors::link(),
+                                cx,
                             )),
                     )
                     .child(
@@ -451,6 +459,13 @@ fn mod_log_filter_matches(filter: ModLogFilter, action_type: ModActionType) -> b
             action_type,
             ModActionType::ShieldEnable | ModActionType::ShieldDisable
         ),
+        ModLogFilter::Channel => matches!(
+            action_type,
+            ModActionType::ChatMode
+                | ModActionType::AutomodTerms
+                | ModActionType::UnbanRequest
+                | ModActionType::Raid
+        ),
     }
 }
 
@@ -469,6 +484,10 @@ fn render_mod_action(index: usize, action: &ModAction) -> impl IntoElement + use
         ModActionType::Warning => ("WRN", colors::warning(), "warning"),
         ModActionType::ShieldEnable => ("SHD", colors::accent(), "shield enabled"),
         ModActionType::ShieldDisable => ("SHD", colors::text_secondary(), "shield disabled"),
+        ModActionType::ChatMode => ("SET", colors::link(), "changed a chat mode"),
+        ModActionType::AutomodTerms => ("TRM", colors::link(), "changed AutoMod terms"),
+        ModActionType::UnbanRequest => ("REQ", colors::accent(), "unban request answered"),
+        ModActionType::Raid => ("RD", colors::accent(), "changed a raid"),
     };
 
     let hide_details = backend::streamer_mode::should_hide_mod_actions();
@@ -560,7 +579,11 @@ fn masked_mod_action_username(action: &ModAction, hide_details: bool) -> String 
         | ModActionType::Unmod
         | ModActionType::Vip
         | ModActionType::Unvip
-        | ModActionType::Warning => "Hidden user".to_string(),
+        | ModActionType::Warning
+        | ModActionType::UnbanRequest => "Hidden user".to_string(),
+        ModActionType::ChatMode | ModActionType::AutomodTerms | ModActionType::Raid => {
+            "Hidden moderator".to_string()
+        }
         ModActionType::ShieldEnable | ModActionType::ShieldDisable => "Hidden channel".to_string(),
     }
 }
@@ -584,6 +607,10 @@ fn masked_mod_action_details(action: &ModAction, hide_details: bool) -> String {
         ModActionType::ShieldEnable | ModActionType::ShieldDisable => {
             "Shield Mode details hidden in streamer mode".to_string()
         }
+        ModActionType::ChatMode | ModActionType::AutomodTerms | ModActionType::Raid => {
+            "Channel change hidden in streamer mode".to_string()
+        }
+        ModActionType::UnbanRequest => "Unban request details hidden in streamer mode".to_string(),
     }
 }
 
@@ -695,7 +722,11 @@ fn quick_actions(action_type: ModActionType) -> &'static [QuickAction] {
         ModActionType::Clear
         | ModActionType::Warning
         | ModActionType::ShieldEnable
-        | ModActionType::ShieldDisable => &[],
+        | ModActionType::ShieldDisable
+        | ModActionType::ChatMode
+        | ModActionType::AutomodTerms
+        | ModActionType::UnbanRequest
+        | ModActionType::Raid => &[],
     }
 }
 

@@ -2342,7 +2342,7 @@ pub struct AppSettings {
     pub show_pronouns: bool,
     pub show_follow_date: bool,
     pub show_follower_count: bool,
-    /// Post a chat row for timeouts, bans, unbans and chat clears.
+    /// Post chat rows for timeouts, bans, chat clears and other moderator actions.
     #[serde(default = "default_true")]
     pub show_moderation_notices: bool,
     /// Post a chat row when a single message is deleted.

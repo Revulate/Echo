@@ -19,6 +19,10 @@ pub enum ModActionType {
     Warning,
     ShieldEnable,
     ShieldDisable,
+    ChatMode,
+    AutomodTerms,
+    UnbanRequest,
+    Raid,
 }
 
 /// Who reported an action. Echo can hear of one action from its own request,
@@ -305,6 +309,16 @@ fn sanitize_mod_action(mut action: ModAction) -> ModAction {
             action.username = "Hidden channel".to_string();
             action.channel = "hidden".to_string();
             action.details = "Shield Mode details hidden in streamer mode".to_string();
+        }
+        ModActionType::ChatMode | ModActionType::AutomodTerms | ModActionType::Raid => {
+            action.username = "Hidden moderator".to_string();
+            action.channel = "hidden".to_string();
+            action.details = "Channel change hidden in streamer mode".to_string();
+        }
+        ModActionType::UnbanRequest => {
+            action.username = "Hidden user".to_string();
+            action.channel = "hidden".to_string();
+            action.details = "Unban request details hidden in streamer mode".to_string();
         }
     }
 

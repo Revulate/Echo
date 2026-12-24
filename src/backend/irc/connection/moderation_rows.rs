@@ -2,8 +2,9 @@
 //!
 //! IRC announces an action to every chatter without naming the moderator;
 //! EventSub names them, but only for moderators, and either can arrive first.
-//! Each source's reports of one action are counted against the same row, so
-//! the second report fills the row in instead of adding another.
+//! A slash command also confirms its own action. Each source's reports of one
+//! action are counted against the same row, so a later report fills the row in
+//! instead of adding another.
 
 use super::*;
 
@@ -21,6 +22,32 @@ pub(crate) enum ModerationKind {
     Timeout,
     Clear,
     Delete,
+    ChatMode { mode: ChatMode, on: bool },
+    AutomodTerms,
+    UnbanRequest,
+    RaidStart,
+    RaidCancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ChatMode {
+    EmoteOnly,
+    Followers,
+    Slow,
+    Subscribers,
+    Unique,
+}
+
+impl ChatMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::EmoteOnly => "emote-only",
+            Self::Followers => "followers-only",
+            Self::Slow => "slow",
+            Self::Subscribers => "subscribers-only",
+            Self::Unique => "unique-chat",
+        }
+    }
 }
 
 impl ModerationKind {
@@ -31,7 +58,48 @@ impl ModerationKind {
             Self::Timeout => "timeout",
             Self::Clear => "clear",
             Self::Delete => "delete",
+            Self::AutomodTerms => "automod_terms",
+            Self::UnbanRequest => "unban_request",
+            Self::ChatMode { .. } | Self::RaidStart | Self::RaidCancel => "info",
         }
+    }
+
+    /// The action a NOTICE announces, from its `msg-id`.
+    fn from_notice(message_id: &str) -> Option<Self> {
+        let (mode, on) = match message_id {
+            "emote_only_on" => (ChatMode::EmoteOnly, true),
+            "emote_only_off" => (ChatMode::EmoteOnly, false),
+            "followers_on" | "followers_on_zero" => (ChatMode::Followers, true),
+            "followers_off" => (ChatMode::Followers, false),
+            "slow_on" => (ChatMode::Slow, true),
+            "slow_off" => (ChatMode::Slow, false),
+            "subs_on" => (ChatMode::Subscribers, true),
+            "subs_off" => (ChatMode::Subscribers, false),
+            "r9k_on" => (ChatMode::Unique, true),
+            "r9k_off" => (ChatMode::Unique, false),
+            _ => return None,
+        };
+        Some(Self::ChatMode { mode, on })
+    }
+
+    /// The action a slash command takes, when its confirmation is a chat row.
+    fn from_command(command: &str) -> Option<Self> {
+        let (mode, on) = match command {
+            "emoteonly" => (ChatMode::EmoteOnly, true),
+            "emoteonlyoff" => (ChatMode::EmoteOnly, false),
+            "followers" => (ChatMode::Followers, true),
+            "followersoff" => (ChatMode::Followers, false),
+            "slow" => (ChatMode::Slow, true),
+            "slowoff" => (ChatMode::Slow, false),
+            "subscribers" => (ChatMode::Subscribers, true),
+            "subscribersoff" => (ChatMode::Subscribers, false),
+            "r9kbeta" | "r9k" | "uniquechat" => (ChatMode::Unique, true),
+            "r9kbetaoff" | "r9koff" | "uniquechatoff" => (ChatMode::Unique, false),
+            "raid" => return Some(Self::RaidStart),
+            "unraid" => return Some(Self::RaidCancel),
+            _ => return None,
+        };
+        Some(Self::ChatMode { mode, on })
     }
 
     pub(super) fn mod_log_type(self) -> ModActionType {
@@ -40,6 +108,10 @@ impl ModerationKind {
             Self::Timeout => ModActionType::Timeout,
             Self::Clear => ModActionType::Clear,
             Self::Delete => ModActionType::Delete,
+            Self::ChatMode { .. } => ModActionType::ChatMode,
+            Self::AutomodTerms => ModActionType::AutomodTerms,
+            Self::UnbanRequest => ModActionType::UnbanRequest,
+            Self::RaidStart | Self::RaidCancel => ModActionType::Raid,
         }
     }
 }
@@ -54,9 +126,15 @@ pub(crate) struct ModerationReport {
     pub moderator_name: String,
     pub moderator_login: String,
     pub reason: String,
-    pub timeout_secs: Option<u64>,
+    /// Length of a timeout, or the wait a chat mode asks for.
+    pub duration_secs: Option<u64>,
     /// Text of the deleted message.
     pub deleted_text: String,
+    /// What the moderator did, for the kinds without fixed wording. Follows
+    /// their name.
+    pub deed: String,
+    /// The whole row as a source that does not name the moderator words it.
+    pub announcement: String,
     /// The Shared Chat partner channel the action happened in.
     pub source_channel: Option<String>,
 }
@@ -71,8 +149,10 @@ impl ModerationReport {
             moderator_name: String::new(),
             moderator_login: String::new(),
             reason: String::new(),
-            timeout_secs: None,
+            duration_secs: None,
             deleted_text: String::new(),
+            deed: String::new(),
+            announcement: String::new(),
             source_channel: None,
         }
     }
@@ -98,8 +178,10 @@ struct ActionRow {
     moderators: Vec<String>,
     moderator_login: String,
     reason: String,
-    timeout_secs: Option<u64>,
+    duration_secs: Option<u64>,
     deleted_text: String,
+    deed: String,
+    announcement: String,
     source_channel: Option<String>,
     /// The row's text and highlight while it is in the buffer; `None` while a
     /// filter or setting hides it.
@@ -117,8 +199,10 @@ impl ActionRow {
             moderators: Vec::new(),
             moderator_login: String::new(),
             reason: String::new(),
-            timeout_secs: None,
+            duration_secs: None,
             deleted_text: String::new(),
+            deed: String::new(),
+            announcement: String::new(),
             source_channel: None,
             shown: None,
         }
@@ -137,13 +221,21 @@ impl ActionRow {
     fn absorb(&mut self, report: &ModerationReport, source: ModActionSource) {
         self.reports[source as usize] += 1;
         // IRC states the exact length; EventSub's is derived from an end time.
-        if source == ModActionSource::Irc || !self.reported(ModActionSource::Irc) {
-            self.timeout_secs = report.timeout_secs.or(self.timeout_secs);
+        if source == ModActionSource::Irc
+            || !self.reported(ModActionSource::Irc)
+            || self.duration_secs.is_none()
+        {
+            self.duration_secs = report.duration_secs.or(self.duration_secs);
         }
         if !report.deleted_text.is_empty() {
             self.deleted_text = report.deleted_text.clone();
         }
+        // Twitch's announcement says more than a command's confirmation.
+        if source == ModActionSource::Irc || self.announcement.is_empty() {
+            self.announcement = report.announcement.clone();
+        }
         if source == ModActionSource::EventSub {
+            self.deed = report.deed.clone();
             self.reason = report.reason.trim().to_string();
             self.source_channel = report.source_channel.clone();
             self.moderator_login = report.moderator_login.clone();
@@ -170,6 +262,17 @@ impl ActionRow {
                 ModerationKind::Timeout => "A user was timed out",
                 ModerationKind::Clear => "Chat was cleared",
                 ModerationKind::Delete => "A message was deleted",
+                ModerationKind::ChatMode { mode, on } => {
+                    if !self.announcement.is_empty() {
+                        return self.announcement.clone();
+                    }
+                    let state = if on { "on" } else { "off" };
+                    return format!("Chat's {} mode was turned {state}", mode.name());
+                }
+                ModerationKind::AutomodTerms => "The AutoMod terms were changed",
+                ModerationKind::UnbanRequest => "An unban request was answered",
+                ModerationKind::RaidStart => "A raid was started",
+                ModerationKind::RaidCancel => "A raid was canceled",
             };
             return format!("{text}{count}");
         }
@@ -196,7 +299,7 @@ impl ActionRow {
             ),
             ModerationKind::Timeout => format!(
                 "{target} timed out for {}{by}{place}{count}{}",
-                format_timeout_duration(self.timeout_secs.unwrap_or_default()),
+                format_timeout_duration(self.duration_secs.unwrap_or_default()),
                 detail(&self.reason)
             ),
             ModerationKind::Clear if by.is_empty() => {
@@ -207,6 +310,23 @@ impl ActionRow {
                 "Message from {target} was deleted{by}{place}{}",
                 detail(&deleted_text_preview(&self.deleted_text))
             ),
+            _ if moderators.is_empty() && !self.announcement.is_empty() => {
+                self.announcement.clone()
+            }
+            ModerationKind::ChatMode { mode, on } => {
+                let state = if on { "on" } else { "off" };
+                let wait = self
+                    .duration_secs
+                    .map(|secs| format!(" ({})", format_timeout_duration(secs)))
+                    .unwrap_or_default();
+                format!("{moderators} turned {state} {} mode{wait}", mode.name())
+            }
+            ModerationKind::AutomodTerms
+            | ModerationKind::UnbanRequest
+            | ModerationKind::RaidStart
+            | ModerationKind::RaidCancel => {
+                format!("{moderators} {}{}", self.deed, detail(&self.reason))
+            }
         }
     }
 }
@@ -276,15 +396,26 @@ fn is_among_recent_rows(channel: &str, row_id: &str) -> bool {
 
 /// Bring the buffered row in line with what is now known about the action.
 fn show_action_row(channel: &str, row: &mut ActionRow) {
-    let text = row.text(crate::backend::streamer_mode::should_hide_mod_actions());
-    let verdict = moderation_row_filter_verdict(
-        channel,
-        &text,
-        &row.target_login,
-        row.kind.filter_label(),
-        &row.moderator_login,
-        &row.reason,
-    );
+    use crate::backend::streamer_mode;
+    let hide_names = streamer_mode::should_hide_mod_actions()
+        || (row.kind == ModerationKind::AutomodTerms && streamer_mode::should_hide_automod_terms());
+    let text = row.text(hide_names);
+    let verdict = match row.kind {
+        // Shown to every chatter and by the command, as a plain system row.
+        ModerationKind::ChatMode { .. }
+        | ModerationKind::RaidStart
+        | ModerationKind::RaidCancel => {
+            generic_system_message_filter_highlight(channel, &text, &SystemMessageType::Info)
+        }
+        _ => moderation_row_filter_verdict(
+            channel,
+            &text,
+            &row.target_login,
+            row.kind.filter_label(),
+            &row.moderator_login,
+            &row.reason,
+        ),
+    };
     let next = verdict.map(|highlight| (text, highlight));
     if row.shown == next {
         return;
@@ -331,6 +462,46 @@ fn replace_system_row(channel: &str, row_id: &str, next: Option<&(String, Option
     );
 }
 
+/// Show a NOTICE that announces a moderation action. Returns whether it is one.
+pub(super) fn report_notice(channel: &str, message_id: &str, text: &str) -> bool {
+    report_announcement(
+        ModerationKind::from_notice(message_id),
+        channel,
+        text,
+        ModActionSource::Irc,
+    )
+}
+
+/// Show a slash command's confirmation when IRC or EventSub may report the same
+/// action. Returns whether that is the case.
+pub(crate) fn report_command(channel: &str, command: &str, text: &str) -> bool {
+    report_announcement(
+        ModerationKind::from_command(command),
+        channel,
+        text,
+        ModActionSource::Local,
+    )
+}
+
+fn report_announcement(
+    kind: Option<ModerationKind>,
+    channel: &str,
+    text: &str,
+    source: ModActionSource,
+) -> bool {
+    let Some(kind) = kind else {
+        return false;
+    };
+    report_moderation_action(
+        &ModerationReport {
+            announcement: text.to_string(),
+            ..ModerationReport::new(kind, channel)
+        },
+        source,
+    );
+    true
+}
+
 /// Show and log an action EventSub reported.
 pub(crate) fn apply_eventsub_moderation(report: &ModerationReport) {
     report_moderation_action(report, ModActionSource::EventSub);
@@ -338,7 +509,11 @@ pub(crate) fn apply_eventsub_moderation(report: &ModerationReport) {
     let mut action = ActionRow::new(report, 0);
     action.absorb(report, ModActionSource::EventSub);
     let subject = match report.kind {
-        ModerationKind::Clear => &report.moderator_login,
+        ModerationKind::Clear
+        | ModerationKind::ChatMode { .. }
+        | ModerationKind::AutomodTerms
+        | ModerationKind::RaidStart
+        | ModerationKind::RaidCancel => &report.moderator_login,
         _ => &report.target_login,
     };
     let mut entry = ModAction::new(
@@ -348,7 +523,7 @@ pub(crate) fn apply_eventsub_moderation(report: &ModerationReport) {
         action.text(false),
         Utc::now().timestamp_millis(),
     )
-    .with_timeout_secs(report.timeout_secs)
+    .with_timeout_secs(report.duration_secs)
     .in_source_channel(report.source_channel.as_deref());
     if report.kind == ModerationKind::Delete {
         entry = entry.with_message_id(&report.message_id);
@@ -358,14 +533,14 @@ pub(crate) fn apply_eventsub_moderation(report: &ModerationReport) {
 
 #[cfg(test)]
 mod tests {
-    use super::ModActionSource::{EventSub, Irc};
+    use super::ModActionSource::{EventSub, Irc, Local};
     use super::*;
     use core::prelude::v1::test;
 
     fn timeout(channel: &str, secs: u64, moderator: &str) -> ModerationReport {
         ModerationReport {
             target_login: "alice".to_string(),
-            timeout_secs: Some(secs),
+            duration_secs: Some(secs),
             moderator_name: moderator.to_string(),
             moderator_login: moderator.to_lowercase(),
             ..ModerationReport::new(ModerationKind::Timeout, channel)
@@ -446,7 +621,7 @@ mod tests {
                 "timeout",
                 "@ban-duration=600;room-id=1;target-user-id=2;tmi-sent-ts=5 :tmi.twitch.tv CLEARCHAT #host :alice",
                 ModerationReport {
-                    timeout_secs: Some(600),
+                    duration_secs: Some(600),
                     ..report(ModerationKind::Timeout)
                 },
                 "alice timed out for 10m by Bob: spam",
@@ -534,5 +709,41 @@ mod tests {
         );
         assert_eq!(row.text(false), "alice timed out for 1m by Bob in #partner");
         assert_eq!(row.text(true), "A user was timed out");
+    }
+    #[test]
+    fn a_chat_mode_change_is_one_row_for_every_source() {
+        show_names();
+        let slow = ModerationKind::from_notice("slow_on").unwrap();
+        assert_eq!(ModerationKind::from_command("slow"), Some(slow));
+        const NOTICE: &str = "This room is now in slow mode.";
+        const CONFIRMATION: &str = "Enabled 30s slow mode in #host";
+        for (index, (order, text)) in [
+            (vec![Local], CONFIRMATION),
+            (vec![Local, Irc], NOTICE),
+            (vec![Irc, Local], NOTICE),
+            (vec![Local, Irc, EventSub], "Bob turned on slow mode (30s)"),
+            (vec![EventSub, Irc, Local], "Bob turned on slow mode (30s)"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let channel = format!("mod_rows_mode_{index}");
+            for source in order {
+                match source {
+                    Local => assert!(report_command(&channel, "slow", CONFIRMATION)),
+                    Irc => assert!(report_notice(&channel, "slow_on", NOTICE)),
+                    EventSub => apply_eventsub_moderation(&ModerationReport {
+                        moderator_name: "Bob".to_string(),
+                        moderator_login: "bob".to_string(),
+                        duration_secs: Some(30),
+                        ..ModerationReport::new(slow, channel.as_str())
+                    }),
+                }
+            }
+            assert_eq!(rows(&channel), [text]);
+            CHAT_MESSAGES.remove(&channel);
+        }
+        assert!(!report_notice("mod_rows_mode", "already_banned", "no"));
+        assert!(!report_command("mod_rows_mode", "marker", "no"));
     }
 }

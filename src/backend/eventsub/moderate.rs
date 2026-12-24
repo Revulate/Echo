@@ -4,7 +4,7 @@
 use serde::Deserialize;
 
 use crate::backend::components::event_notification::{TwitchEvent, TwitchEventType};
-use crate::backend::irc::{ModerationKind, ModerationReport};
+use crate::backend::irc::{ChatMode, ModerationKind, ModerationReport};
 
 pub(super) const CHANNEL_MODERATE: &str = "channel.moderate";
 
@@ -61,7 +61,8 @@ pub(super) fn covers(sub_type: &str) -> bool {
 pub(super) enum ModerateNotification {
     /// Handled like the narrower topic that reports the same action.
     Event(TwitchEvent),
-    /// An action IRC announces too, so the two share a row.
+    /// An action no narrower topic covers. IRC may announce it too, so the two
+    /// share a row.
     Report(ModerationReport),
 }
 
@@ -78,7 +79,7 @@ struct ModerateHeader {
     action: String,
 }
 
-/// The object named after the action. Each action fills in some of the fields.
+/// The object with an action's details. Each action fills in some of the fields.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ActionDetail {
@@ -90,6 +91,13 @@ struct ActionDetail {
     message_id: String,
     message_body: String,
     chat_rules_cited: Option<Vec<String>>,
+    follow_duration_minutes: u64,
+    wait_time_seconds: u64,
+    viewer_count: u64,
+    list: String,
+    terms: Vec<String>,
+    is_approved: bool,
+    moderator_message: Option<String>,
 }
 
 /// Decodes a `channel.moderate` event sent at `sent_at`. `None` for an action
@@ -100,7 +108,15 @@ pub(super) fn parse(
 ) -> Result<Option<ModerateNotification>, String> {
     let header: ModerateHeader = serde_json::from_value(event.clone())
         .map_err(|e| format!("Failed to parse moderation action: {e}"))?;
-    let detail = match event.get(&header.action) {
+    let detail_field = match header.action.as_str() {
+        "add_blocked_term"
+        | "add_permitted_term"
+        | "remove_blocked_term"
+        | "remove_permitted_term" => "automod_terms",
+        "approve_unban_request" | "deny_unban_request" => "unban_request",
+        action => action,
+    };
+    let detail = match event.get(detail_field) {
         None | Some(serde_json::Value::Null) => ActionDetail::default(),
         Some(detail) => serde_json::from_value(detail.clone())
             .map_err(|e| format!("Failed to parse {} details: {e}", header.action))?,
@@ -120,6 +136,23 @@ pub(super) fn parse(
         "timeout" => ModerationKind::Timeout,
         "clear" => ModerationKind::Clear,
         "delete" => ModerationKind::Delete,
+        "emoteonly" => chat_mode(ChatMode::EmoteOnly, true),
+        "emoteonlyoff" => chat_mode(ChatMode::EmoteOnly, false),
+        "followers" => chat_mode(ChatMode::Followers, true),
+        "followersoff" => chat_mode(ChatMode::Followers, false),
+        "slow" => chat_mode(ChatMode::Slow, true),
+        "slowoff" => chat_mode(ChatMode::Slow, false),
+        "subscribers" => chat_mode(ChatMode::Subscribers, true),
+        "subscribersoff" => chat_mode(ChatMode::Subscribers, false),
+        "uniquechat" => chat_mode(ChatMode::Unique, true),
+        "uniquechatoff" => chat_mode(ChatMode::Unique, false),
+        "add_blocked_term"
+        | "add_permitted_term"
+        | "remove_blocked_term"
+        | "remove_permitted_term" => ModerationKind::AutomodTerms,
+        "approve_unban_request" | "deny_unban_request" => ModerationKind::UnbanRequest,
+        "raid" => ModerationKind::RaidStart,
+        "unraid" => ModerationKind::RaidCancel,
         _ => {
             let event_type = match action {
                 "unban" | "untimeout" => TwitchEventType::Unban,
@@ -146,16 +179,67 @@ pub(super) fn parse(
         }
     };
     Ok(Some(ModerateNotification::Report(ModerationReport {
-        target_login: detail.user_login,
-        timeout_secs: remaining_secs(sent_at, &detail.expires_at),
+        deed: deed(kind, action, &detail),
+        duration_secs: match kind {
+            ModerationKind::Timeout => remaining_secs(sent_at, &detail.expires_at),
+            _ => Some(detail.wait_time_seconds + detail.follow_duration_minutes * 60)
+                .filter(|secs| *secs > 0),
+        },
+        target_login: match kind {
+            // The raided channel is not a chatter.
+            ModerationKind::RaidStart | ModerationKind::RaidCancel => String::new(),
+            _ => detail.user_login,
+        },
         message_id: detail.message_id,
         deleted_text: detail.message_body,
-        reason: detail.reason.unwrap_or_default(),
+        reason: detail
+            .reason
+            .or(detail.moderator_message)
+            .unwrap_or_default(),
         moderator_name: header.moderator_user_name,
         moderator_login: header.moderator_user_login,
         source_channel,
         ..ModerationReport::new(kind, header.broadcaster_user_login)
     })))
+}
+
+fn chat_mode(mode: ChatMode, on: bool) -> ModerationKind {
+    ModerationKind::ChatMode { mode, on }
+}
+
+/// What the moderator did, worded to follow their name. Empty for the kinds
+/// whose row has its own wording.
+fn deed(kind: ModerationKind, action: &str, detail: &ActionDetail) -> String {
+    let user = &detail.user_name;
+    match kind {
+        ModerationKind::AutomodTerms => {
+            let terms: Vec<_> = detail
+                .terms
+                .iter()
+                .map(|term| format!("\"{term}\""))
+                .collect();
+            let terms = terms.join(", ");
+            let list = &detail.list;
+            if action.starts_with("remove") {
+                format!("removed {terms} from the {list} AutoMod terms")
+            } else {
+                format!("added {terms} to the {list} AutoMod terms")
+            }
+        }
+        ModerationKind::UnbanRequest if detail.is_approved => {
+            format!("approved the unban request from {user}")
+        }
+        ModerationKind::UnbanRequest => format!("denied the unban request from {user}"),
+        ModerationKind::RaidStart if detail.viewer_count > 0 => {
+            format!(
+                "started a raid to {user} with {} viewers",
+                detail.viewer_count
+            )
+        }
+        ModerationKind::RaidStart => format!("started a raid to {user}"),
+        ModerationKind::RaidCancel => format!("canceled the raid to {user}"),
+        _ => String::new(),
+    }
 }
 
 /// The reason a moderator typed, then the chat rules they picked.
@@ -256,7 +340,7 @@ mod tests {
             ),
         ));
         assert_eq!(timeout.kind, ModerationKind::Timeout);
-        assert_eq!(timeout.timeout_secs, Some(600));
+        assert_eq!(timeout.duration_secs, Some(600));
         assert_eq!(timeout.reason, "spam");
 
         let delete = report(&payload(
@@ -324,6 +408,125 @@ mod tests {
         let unban = twitch_event(&unban);
         assert_eq!(unban.event_type, TwitchEventType::Unban);
         assert_eq!(unban.source_channel.as_deref(), Some("partner"));
+    }
+
+    #[test]
+    fn chat_modes_carry_their_wait() {
+        for (action, detail, mode, on, secs) in [
+            (
+                "slow",
+                serde_json::json!({ "wait_time_seconds": 30 }),
+                ChatMode::Slow,
+                true,
+                Some(30),
+            ),
+            (
+                "followers",
+                serde_json::json!({ "follow_duration_minutes": 10080 }),
+                ChatMode::Followers,
+                true,
+                Some(604_800),
+            ),
+            (
+                "followers",
+                serde_json::json!({ "follow_duration_minutes": 0 }),
+                ChatMode::Followers,
+                true,
+                None,
+            ),
+            (
+                "subscribersoff",
+                serde_json::Value::Null,
+                ChatMode::Subscribers,
+                false,
+                None,
+            ),
+            (
+                "uniquechat",
+                serde_json::Value::Null,
+                ChatMode::Unique,
+                true,
+                None,
+            ),
+            (
+                "emoteonly",
+                serde_json::Value::Null,
+                ChatMode::EmoteOnly,
+                true,
+                None,
+            ),
+        ] {
+            let report = report(&payload(action, action, detail));
+            assert_eq!(report.kind, chat_mode(mode, on), "{action}");
+            assert_eq!(report.duration_secs, secs, "{action}");
+        }
+    }
+
+    #[test]
+    fn other_actions_say_what_was_done() {
+        let terms = |change: &str, list: &str| {
+            serde_json::json!({
+                "action": change, "list": list, "terms": ["foo", "bar"], "from_automod": false,
+            })
+        };
+        let request = |approved: bool| {
+            user(serde_json::json!({ "is_approved": approved, "moderator_message": "ok then" }))
+        };
+        for (action, field, detail, kind, deed, reason) in [
+            (
+                "add_blocked_term",
+                "automod_terms",
+                terms("add", "blocked"),
+                ModerationKind::AutomodTerms,
+                "added \"foo\", \"bar\" to the blocked AutoMod terms",
+                "",
+            ),
+            (
+                "remove_permitted_term",
+                "automod_terms",
+                terms("remove", "permitted"),
+                ModerationKind::AutomodTerms,
+                "removed \"foo\", \"bar\" from the permitted AutoMod terms",
+                "",
+            ),
+            (
+                "approve_unban_request",
+                "unban_request",
+                request(true),
+                ModerationKind::UnbanRequest,
+                "approved the unban request from Alice",
+                "ok then",
+            ),
+            (
+                "deny_unban_request",
+                "unban_request",
+                request(false),
+                ModerationKind::UnbanRequest,
+                "denied the unban request from Alice",
+                "ok then",
+            ),
+            (
+                "raid",
+                "raid",
+                user(serde_json::json!({ "viewer_count": 12 })),
+                ModerationKind::RaidStart,
+                "started a raid to Alice with 12 viewers",
+                "",
+            ),
+            (
+                "unraid",
+                "unraid",
+                user(serde_json::json!({})),
+                ModerationKind::RaidCancel,
+                "canceled the raid to Alice",
+                "",
+            ),
+        ] {
+            let report = report(&payload(action, field, detail));
+            assert_eq!(report.kind, kind, "{action}");
+            assert_eq!(report.deed, deed, "{action}");
+            assert_eq!(report.reason, reason, "{action}");
+        }
     }
 
     #[test]

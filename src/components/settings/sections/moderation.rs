@@ -327,7 +327,7 @@ pub fn render_moderation_section<T: 'static>(
             .flex_col()
             .child(render_user_card_toggle(
                 SHOW_MODERATION_NOTICES,
-                "Post a row in chat when someone is timed out, banned or unbanned, or chat is cleared. Notices about you always show.",
+                "Post a row in chat for timeouts, bans, unbans, warnings, chat clears and other moderator actions. Notices about you always show.",
                 backend::settings::get_show_moderation_notices(),
                 defaults.show_moderation_notices,
                 stacked,
