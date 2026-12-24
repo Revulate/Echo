@@ -478,8 +478,8 @@ struct ClosedSplitHotkeyState {
     /// The tab the split was closed in, by id: its position can change before
     /// the split is reopened.
     tab_id: String,
-    /// The split's own filters.
-    filters: Vec<String>,
+    /// The closed leaf, for what the user set up on it.
+    leaf: SplitNode,
     restore_anchor: Option<ClosedSplitRestoreAnchor>,
 }
 
@@ -6013,13 +6013,13 @@ impl EchoApp {
         self.split_layout
             .update(cx, |layout, _| layout.forget_split_bounds(&key));
 
-        let (split_id, channel, filters, tab_id, restore_anchor) = {
+        let (split_id, channel, leaf, tab_id, restore_anchor) = {
             let app_state = self.app_state.read(cx);
             let active_tab = app_state.active_tab();
             (
                 active_tab.layout.split_id_at_path(&path),
                 active_tab.layout.channel_at_path(&path),
-                active_tab.layout.filters_at_path(&path).to_vec(),
+                active_tab.layout.node_at_path(&path).cloned(),
                 active_tab.id.clone(),
                 active_tab
                     .reopen_anchor_for_path(&path)
@@ -6047,11 +6047,13 @@ impl EchoApp {
         let closed_channel = channel
             .filter(|channel| !is_placeholder(channel))
             .or(pending_previous);
-        if let Some(channel) = closed_channel.as_ref() {
+        if let Some(channel) = closed_channel.as_ref()
+            && let Some(leaf) = leaf
+        {
             self.last_closed_split = Some(ClosedSplitHotkeyState {
                 channel: channel.clone(),
                 tab_id,
-                filters,
+                leaf,
                 restore_anchor,
             });
         }
@@ -6137,8 +6139,13 @@ impl EchoApp {
             return false;
         };
 
-        self.set_channel_for_path(path.clone(), closed_split.channel, cx);
-        self.set_split_filters(path, closed_split.filters, cx);
+        // Before the channel: its chat view reads them when it is created, and
+        // setting the channel saves the layout.
+        self.app_state.update(cx, |state, _| {
+            std::sync::Arc::make_mut(&mut state.active_tab_mut().layout)
+                .copy_pane_options_at_path(&path, &closed_split.leaf)
+        });
+        self.set_channel_for_path(path, closed_split.channel, cx);
         self.last_closed_split = None;
         true
     }
@@ -6365,6 +6372,11 @@ impl EchoApp {
         });
         if detached {
             self.save_workspace_layout(cx);
+        }
+        if let Some(closed) = &mut self.last_closed_split {
+            closed
+                .leaf
+                .map_filters(&|id| is_saved(id).then(|| id.to_string()));
         }
         let chat_views: Vec<_> = self
             .chat_views

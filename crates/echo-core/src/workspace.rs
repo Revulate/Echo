@@ -579,6 +579,39 @@ impl SplitNode {
         true
     }
 
+    /// Give the leaf at `path` what the user set up on the leaf `from`:
+    /// everything but the split's identity and its channel. Returns whether
+    /// both are leaves.
+    pub fn copy_pane_options_at_path(&mut self, path: &[usize], from: &SplitNode) -> bool {
+        // Bound in full, so that a new option cannot be forgotten here.
+        let SplitNode::Leaf {
+            split_id: _,
+            channel: _,
+            header_collapsed: from_header_collapsed,
+            deleted_mode: from_deleted_mode,
+            filters: from_filters,
+            mod_mode: from_mod_mode,
+        } = from
+        else {
+            return false;
+        };
+        let Some(SplitNode::Leaf {
+            header_collapsed,
+            deleted_mode,
+            filters,
+            mod_mode,
+            ..
+        }) = self.node_at_path_mut(path)
+        else {
+            return false;
+        };
+        *header_collapsed = *from_header_collapsed;
+        *deleted_mode = *from_deleted_mode;
+        filters.clone_from(from_filters);
+        *mod_mode = *from_mod_mode;
+        true
+    }
+
     /// Remove a node at the provided path. Collapses single-child splits.
     pub fn remove_at_path(self, path: &[usize]) -> Option<SplitNode> {
         if path.is_empty() {
@@ -1810,6 +1843,38 @@ mod tests {
 
         let left = restored.remove_leaf("a").unwrap();
         assert_eq!(left.mod_mode_at_path(&[]), Some(true));
+    }
+
+    #[test]
+    fn a_reopened_pane_gets_back_everything_set_on_the_closed_one() {
+        let mut closed = leaf("alpha");
+        closed.set_header_collapsed_at_path(&[], true);
+        closed.set_deleted_mode_at_path(&[], Some(DeletedMessageMode::Hide));
+        closed.set_mod_mode_at_path(&[], true);
+        attach(&mut closed, &[], &["subs"]);
+
+        let mut layout = SplitNode::split(
+            SplitOrientation::Horizontal,
+            vec![leaf("bravo"), leaf("charlie")],
+            vec![0.5, 0.5],
+        );
+        let reopened_id = layout.split_id_at_path(&[1]);
+        assert!(
+            !layout.copy_pane_options_at_path(&[], &closed),
+            "not a pane"
+        );
+        assert!(layout.copy_pane_options_at_path(&[1], &closed));
+
+        assert_eq!(layout.header_collapsed_at_path(&[1]), Some(true));
+        assert_eq!(
+            layout.deleted_mode_at_path(&[1]),
+            Some(DeletedMessageMode::Hide)
+        );
+        assert_eq!(layout.mod_mode_at_path(&[1]), Some(true));
+        assert_eq!(layout.filters_at_path(&[1]), ["subs"]);
+        assert_eq!(layout.split_id_at_path(&[1]), reopened_id);
+        assert_eq!(layout.channel_at_path(&[1]).as_deref(), Some("charlie"));
+        assert_eq!(layout.mod_mode_at_path(&[0]), Some(false));
     }
 
     #[test]
