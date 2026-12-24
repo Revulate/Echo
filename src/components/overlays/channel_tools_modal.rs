@@ -225,7 +225,11 @@ impl ChannelToolsModal {
         }));
     }
 
+    /// Close the dialog and give the keyboard back to the composer.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.is_open {
+            crate::backend::ui_actions::push_pending_refocus_active_input();
+        }
         self.is_open = false;
         self.focus_lost = None;
         self.error_message = None;

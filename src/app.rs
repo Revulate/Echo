@@ -964,6 +964,13 @@ impl EchoApp {
     ) -> Vec<Subscription> {
         let mut subscriptions = Vec::new();
 
+        // Keys go to the focused element. Once that is gone, as with a closed
+        // panel's text field, they would reach nothing, not even Escape or a
+        // shortcut, until the next click.
+        subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
+            window.focus(&this.focus_handle, cx);
+        }));
+
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             let is_active = window.is_window_active();
             if is_active != this.last_window_active {
