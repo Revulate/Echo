@@ -2416,6 +2416,9 @@ pub struct AppSettings {
     /// `open_links_incognito` is enabled.
     #[serde(default)]
     pub exclude_stream_links_from_incognito: bool,
+    /// Ask the recent-messages service for a channel's messages when it opens
+    /// or reconnects. Off, chat fills from the local history cache alone.
+    pub load_recent_messages: bool,
     /// Optional custom recent-messages API base URL (empty uses default Zonian/Robotty).
     #[serde(default)]
     pub recent_messages_url: String,
@@ -3157,6 +3160,7 @@ impl Default for AppSettings {
             deleted_log_char_limit: 500,
             open_links_incognito: false,
             exclude_stream_links_from_incognito: false,
+            load_recent_messages: true,
             recent_messages_url: String::new(),
             skip_open_link_confirmation: false,
             web_search_url: String::new(),
@@ -3232,7 +3236,7 @@ const SETTINGS_BACKUP_ROTATION_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(5 * 60);
 
 /// Fingerprint of the privacy settings (streamer mode, anonymous mode, chat
-/// logging and history persistence) in the settings file last written or
+/// logging, history persistence and history loading) in the settings file last written or
 /// loaded. `None` until the first load or save.
 static SAVED_PRIVACY_SETTINGS: Mutex<Option<u64>> = Mutex::new(None);
 
@@ -3248,6 +3252,7 @@ fn privacy_settings_fingerprint(settings: &AppSettings) -> u64 {
     settings.logged_channels.hash(&mut hasher);
     settings.log_deleted_messages.hash(&mut hasher);
     settings.persist_history_enabled.hash(&mut hasher);
+    settings.load_recent_messages.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -6640,6 +6645,7 @@ pub fn apply_display_option(settings: &mut AppSettings, option: &ImportedDisplay
             set(&mut settings.chat_font_family, Some(family.clone()))
         }
         ImportedDisplayOption::CheckSpelling => set(&mut settings.check_spelling, true),
+        ImportedDisplayOption::NoRecentMessages => set(&mut settings.load_recent_messages, false),
     }
 }
 
@@ -9210,6 +9216,15 @@ pub fn set_exclude_stream_links_from_incognito(enabled: bool) {
     save_settings();
 }
 
+pub fn get_load_recent_messages() -> bool {
+    SETTINGS.lock_or_recover().load_recent_messages
+}
+
+pub fn set_load_recent_messages(enabled: bool) {
+    SETTINGS.lock_or_recover().load_recent_messages = enabled;
+    save_settings();
+}
+
 pub fn get_recent_messages_url() -> String {
     SETTINGS.lock_or_recover().recent_messages_url.clone()
 }
@@ -9655,6 +9670,7 @@ mod salvage_tests {
             |s: &mut AppSettings| s.logged_channels.push("a_channel".to_string()),
             |s: &mut AppSettings| s.log_deleted_messages = !s.log_deleted_messages,
             |s: &mut AppSettings| s.persist_history_enabled = !s.persist_history_enabled,
+            |s: &mut AppSettings| s.load_recent_messages = !s.load_recent_messages,
             |s: &mut AppSettings| {
                 let mut mode = s.streamer_mode.clone().unwrap_or_default();
                 mode.hide_link_urls = !mode.hide_link_urls;
@@ -10239,6 +10255,7 @@ mod security_tests {
             ImportedDisplayOption::FadeMessageHistory,
             ImportedDisplayOption::AnimateOnlyWhenFocused,
             ImportedDisplayOption::ChatFont("Georgia".to_string()),
+            ImportedDisplayOption::NoRecentMessages,
         ] {
             assert!(apply_display_option(&mut settings, &option), "{option:?}");
             assert!(!apply_display_option(&mut settings, &option), "{option:?}");
@@ -10249,5 +10266,6 @@ mod security_tests {
         );
         assert_eq!(settings.message_line_limit, 3);
         assert_eq!(settings.chat_font_family.as_deref(), Some("Georgia"));
+        assert!(!settings.load_recent_messages);
     }
 }

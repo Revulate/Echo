@@ -341,6 +341,8 @@ pub enum ImportedDisplayOption {
     ChatFont(String),
     /// Only on Windows, where Echo has a spell checker.
     CheckSpelling,
+    /// Don't ask a service for a channel's recent messages when it opens.
+    NoRecentMessages,
 }
 
 impl ImportedDisplayOption {
@@ -364,6 +366,9 @@ impl ImportedDisplayOption {
             Self::AnimateOnlyWhenFocused => "animate only while Echo is focused".to_string(),
             Self::ChatFont(family) => format!("chat font {family} (after a restart)"),
             Self::CheckSpelling => "check spelling while you type".to_string(),
+            Self::NoRecentMessages => {
+                "don't load recent messages from the history service".to_string()
+            }
         }
     }
 }
@@ -833,6 +838,7 @@ struct RawSettings {
     behaviour: Option<Value>,
     notifications: Option<Value>,
     logging: Option<Value>,
+    misc: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -897,6 +903,7 @@ fn parse_settings(plan: &mut ImportPlan, settings: &RawSettings) {
         plan,
         settings.appearance.as_ref(),
         settings.behaviour.as_ref(),
+        settings.misc.as_ref(),
     );
     parse_overlay(plan, settings.appearance.as_ref());
     plan.live_alert_channels = parse_channel_list(
@@ -956,6 +963,7 @@ fn parse_display_options(
     plan: &mut ImportPlan,
     appearance: Option<&Value>,
     behaviour: Option<&Value>,
+    misc: Option<&Value>,
 ) {
     let appearance = appearance.unwrap_or(&Value::Null);
     let options = &mut plan.display_options;
@@ -1005,6 +1013,12 @@ fn parse_display_options(
             .is_some_and(|spelling| flag(spelling, "enabled", false))
     {
         options.push(ImportedDisplayOption::CheckSpelling);
+    }
+    if misc
+        .and_then(|misc| misc.get("twitch"))
+        .is_some_and(|twitch| !flag(twitch, "loadMessageHistoryOnConnect", true))
+    {
+        options.push(ImportedDisplayOption::NoRecentMessages);
     }
     if !options.is_empty() {
         let list: Vec<String> = options
@@ -2372,7 +2386,7 @@ mod tests {
                         "separateMessages": true,
                         "fadeMessageHistory": true
                     }
-                }}"#,
+                }, "misc": {"twitch": {"loadMessageHistoryOnConnect": false}}}"#,
             ),
             None,
             None,
@@ -2387,14 +2401,16 @@ mod tests {
                 ImportedDisplayOption::FadeMessageHistory,
                 ImportedDisplayOption::AnimateOnlyWhenFocused,
                 ImportedDisplayOption::ChatFont("Georgia".to_string()),
+                ImportedDisplayOption::NoRecentMessages,
             ]
         );
-        assert_eq!(changed.count(ImportGroup::DisplayOptions), 7);
+        assert_eq!(changed.count(ImportGroup::DisplayOptions), 8);
         assert_eq!(changed.notes_for(ImportGroup::DisplayOptions).count(), 1);
 
         for untouched in [
             r#"{"appearance": {}}"#,
             r#"{"appearance": "broken"}"#,
+            r#"{"misc": {"twitch": {"loadMessageHistoryOnConnect": true}}}"#,
             r#"{"appearance": {
                 "currentFontFamily": "Segoe UI",
                 "messages": {"collapseMessagesMinLines": 0}

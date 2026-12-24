@@ -574,11 +574,20 @@ const SETTINGS_EXPORT: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
+const LOAD_RECENT_MESSAGES: SettingDescriptor = SettingDescriptor {
+    id: "developer-tools.load-recent-messages",
+    label: "Load recent messages when a channel opens",
+    aliases: &["message history", "recent messages", "privacy", "robotty"],
+    control_id: "load-recent-messages",
+    disclosures: &[],
+};
+
 /// Developer Tools › Configuration.
 pub const DEVELOPER_CONFIGURATION_SETTINGS: &[SettingDescriptor] = &[
     SETTINGS_FILE,
     SETTINGS_IMPORT,
     SETTINGS_EXPORT,
+    LOAD_RECENT_MESSAGES,
     super::chatterino_import::CHATTERINO_IMPORT,
     super::chatterino_import::CHATTERINO_IMPORT_FOLDER,
     super::chatterino_import::CHATTERINO_IMPORT_GROUPS,

@@ -169,8 +169,12 @@ pub(crate) fn apply_blocked_visibility(
 }
 
 /// The channel's cached rows that no filter hides, without slots: the merge
-/// parses every row against the current catalogs. Blocking file work.
+/// parses every row against the current catalogs. Empty when the cache is
+/// turned off. Blocking file work.
 pub(crate) fn load_shown_cached_history(channel: &str) -> Vec<ChatMessage> {
+    if !super::settings::get_persist_history_enabled() {
+        return Vec::new();
+    }
     let mut messages = super::history_cache::load_channel_history(channel, false);
     super::irc::retain_cached_rows_filters_show(&mut messages, channel);
     messages
@@ -213,7 +217,7 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
             if cached.is_empty() {
                 crate::log_net!(
                     info,
-                    "No history for {} (API empty, no local cache)",
+                    "No history for {} (no rows from the API, no local cache)",
                     channel
                 );
                 Ok(HistoryFetchResult {
@@ -224,7 +228,7 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
                 let count = cached.len();
                 crate::log_net!(
                     info,
-                    "Loaded {} history messages for {} (local cache, API empty)",
+                    "Loaded {} history messages for {} (local cache, no rows from the API)",
                     count,
                     channel
                 );
@@ -273,85 +277,71 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
     }
 }
 
+/// The recent-messages services to ask, in order, each with its number of
+/// retries. Empty when loading recent messages is turned off, so that nothing
+/// is requested.
+fn recent_messages_hosts(enabled: bool, custom_url: &str) -> Vec<(&str, usize)> {
+    if !enabled {
+        return Vec::new();
+    }
+    let custom_base = custom_url.trim().trim_end_matches('/');
+    let mut hosts = Vec::with_capacity(3);
+    if custom_base.starts_with("https://") || custom_base.starts_with("http://") {
+        hosts.push((custom_base, 1));
+    }
+    hosts.extend([(RECENT_MESSAGES_API, 0), (RECENT_MESSAGES_FALLBACK_API, 3)]);
+    hosts
+}
+
+/// Ask `hosts` in order until one answers. A refusal of the channel is final;
+/// an unreachable host passes the request on to the next.
+async fn fetch_raw_recent_messages_from_hosts(
+    hosts: &[(&str, usize)],
+    channel: &str,
+    limit: u32,
+) -> Result<Vec<String>, String> {
+    let mut last_error = String::new();
+    for (index, &(base_url, retries)) in hosts.iter().enumerate() {
+        match fetch_raw_recent_messages(base_url, channel, limit, retries).await {
+            Ok(raw) => return Ok(raw),
+            Err(RecentMessagesError::Rejected(error)) => return Err(error),
+            Err(RecentMessagesError::Unavailable(error)) => {
+                if index + 1 < hosts.len() {
+                    crate::log_net!(
+                        warn,
+                        "Recent-message API {} failed for {}: {}; trying the next one",
+                        crate::log::redact_url(base_url),
+                        channel,
+                        error
+                    );
+                }
+                last_error = error;
+            }
+        }
+    }
+    Err(last_error)
+}
+
 /// Fetch recent messages with custom limit (clamped to the API's 800),
 /// optionally skipping initial slot tokenization when the caller will filter
 /// and tokenize against resolved channel emote catalogs in a single pass.
+/// Returns no rows, without a request, when loading them is turned off.
 pub async fn fetch_recent_messages_with_limit_tokenized(
     channel: &str,
     limit: u32,
     tokenize: bool,
 ) -> Result<HistoryRows, String> {
-    let clamped_limit = std::cmp::min(limit, 800);
     let custom_url = crate::backend::settings::get_recent_messages_url();
-    let custom_base = custom_url.trim().trim_end_matches('/');
-    let raw_messages = if !custom_base.is_empty()
-        && (custom_base.starts_with("https://") || custom_base.starts_with("http://"))
-    {
-        match fetch_raw_recent_messages(custom_base, channel, clamped_limit, 1).await {
-            Ok(raw) => raw,
-            Err(RecentMessagesError::Rejected(error)) => return Err(error),
-            Err(RecentMessagesError::Unavailable(error)) => {
-                crate::log_net!(
-                    warn,
-                    "Custom recent-message API ({}) failed for {}: {}; trying default",
-                    custom_base,
-                    channel,
-                    error
-                );
-                match fetch_raw_recent_messages(RECENT_MESSAGES_API, channel, clamped_limit, 0)
-                    .await
-                {
-                    Ok(raw) => raw,
-                    Err(RecentMessagesError::Rejected(error)) => return Err(error),
-                    Err(RecentMessagesError::Unavailable(_)) => {
-                        match fetch_raw_recent_messages(
-                            RECENT_MESSAGES_FALLBACK_API,
-                            channel,
-                            clamped_limit,
-                            3,
-                        )
-                        .await
-                        {
-                            Ok(raw) => raw,
-                            Err(
-                                RecentMessagesError::Rejected(error)
-                                | RecentMessagesError::Unavailable(error),
-                            ) => return Err(error),
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        match fetch_raw_recent_messages(RECENT_MESSAGES_API, channel, clamped_limit, 0).await {
-            Ok(raw) => raw,
-            Err(RecentMessagesError::Rejected(error)) => return Err(error),
-            Err(RecentMessagesError::Unavailable(error)) => {
-                crate::log_net!(
-                    warn,
-                    "Primary recent-message API failed for {}: {}; trying fallback",
-                    channel,
-                    error
-                );
-                match fetch_raw_recent_messages(
-                    RECENT_MESSAGES_FALLBACK_API,
-                    channel,
-                    clamped_limit,
-                    3,
-                )
-                .await
-                {
-                    Ok(raw) => raw,
-                    Err(
-                        RecentMessagesError::Rejected(error)
-                        | RecentMessagesError::Unavailable(error),
-                    ) => {
-                        return Err(error);
-                    }
-                }
-            }
-        }
-    };
+    let hosts = recent_messages_hosts(
+        crate::backend::settings::get_load_recent_messages(),
+        &custom_url,
+    );
+    if hosts.is_empty() {
+        return Ok(HistoryRows::default());
+    }
+    let raw_messages =
+        fetch_raw_recent_messages_from_hosts(&hosts, channel, limit.min(HISTORY_FETCH_LIMIT))
+            .await?;
 
     let channel_owned = channel.to_string();
     tokio::task::spawn_blocking(move || {
@@ -1017,6 +1007,27 @@ mod tests {
     use core::prelude::v1::test;
 
     const CHANNEL: &str = "history_rules";
+
+    #[test]
+    fn recent_messages_ask_no_service_when_turned_off() {
+        let custom = "https://history.example/api/";
+        assert!(recent_messages_hosts(false, "").is_empty());
+        assert!(recent_messages_hosts(false, custom).is_empty());
+
+        let bases = |custom| {
+            recent_messages_hosts(true, custom)
+                .into_iter()
+                .map(|(base, _)| base)
+                .collect::<Vec<_>>()
+        };
+        let public = [RECENT_MESSAGES_API, RECENT_MESSAGES_FALLBACK_API];
+        assert_eq!(bases(""), public);
+        assert_eq!(bases("not a url"), public);
+        assert_eq!(
+            bases(custom),
+            ["https://history.example/api", public[0], public[1]]
+        );
+    }
 
     fn parse(raw: &str, source: MessageSource) -> Option<ChatMessage> {
         convert_irc_message(

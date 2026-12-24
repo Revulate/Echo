@@ -488,9 +488,6 @@ pub(super) async fn load_channel_history_async(channel: &str) {
     // runs alongside it instead of after it. Join-time fetches skip while this
     // pass is in flight, so it must not be held up by the disk merge.
     let cached = async {
-        if !crate::backend::settings::get_persist_history_enabled() {
-            return;
-        }
         // The file read and decode are synchronous, so they run on the
         // blocking pool.
         let load_channel = channel.to_string();

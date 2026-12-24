@@ -713,6 +713,7 @@ fn render_recent_messages_url_group<T: 'static>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
+    let enabled = crate::backend::settings::get_load_recent_messages();
     let saved = crate::backend::settings::get_recent_messages_url();
     let draft = RECENT_MESSAGES_URL_DRAFT
         .lock()
@@ -748,18 +749,31 @@ fn render_recent_messages_url_group<T: 'static>(
 
     settings_group(
         "advanced-recent-messages-api",
-        "Recent messages history API",
+        "Recent messages",
         true,
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap_2()
+            .child(crate::components::settings::widgets::setting_toggle_row(
+                LOAD_RECENT_MESSAGES,
+                enabled,
+                settings_defaults().load_recent_messages,
+                "Ask a history service for the messages sent before you joined. It learns which channels you open. Off, chat fills only from messages Echo saved itself.",
+                stacked,
+                cx,
+                crate::backend::settings::set_load_recent_messages,
+            ))
             .child(
                 div()
                     .text_size(px(FontSize::SM))
-                    .text_color(colors::text_secondary())
-                    .child("Override the base URL used to fetch recent channel history (leave empty for default Zonian/Robotty)."),
+                    .text_color(if enabled {
+                        colors::text_secondary()
+                    } else {
+                        colors::text_muted()
+                    })
+                    .child("Base URL of the history service. Leave empty for the default, Zonian with Robotty as its fallback. When a custom service can't be reached, Echo asks the default ones instead."),
             )
             .child(url_input.render(cx))
             .child(
