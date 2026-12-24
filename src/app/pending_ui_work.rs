@@ -16,6 +16,14 @@ use crate::components::chat::{ChatInputRenderer, ComposerHost};
 use crate::state::SplitId;
 use gpui::*;
 
+/// What a search result says when nothing shows its channel any more.
+fn closed_channel_notice(channel: &str) -> String {
+    match echo_core::channel_identity::special_channel_label(channel) {
+        Some(label) => format!("{label} is no longer open"),
+        None => format!("#{} is no longer open", channel.trim_start_matches('#')),
+    }
+}
+
 impl EchoApp {
     /// Drain every pending UI queue that needs EchoApp-owned entities, in a
     /// fixed order. Returns whether any of them did work.
@@ -709,13 +717,7 @@ impl EchoApp {
                     jump.channel
                 );
                 self.overlay_manager.update(cx, |overlays, cx| {
-                    overlays.toast_info(
-                        format!(
-                            "#{} is no longer open",
-                            jump.channel.trim_start_matches('#')
-                        ),
-                        cx,
-                    );
+                    overlays.toast_info(closed_channel_notice(&jump.channel), cx);
                 });
                 continue;
             };
@@ -751,5 +753,21 @@ impl EchoApp {
         }
 
         processed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::closed_channel_notice;
+    use core::prelude::v1::test;
+    use echo_core::channel_identity::MENTIONS_CHANNEL;
+
+    #[test]
+    fn a_closed_channel_is_named_as_its_split_was() {
+        assert_eq!(closed_channel_notice("#alice"), "#alice is no longer open");
+        assert_eq!(
+            closed_channel_notice(MENTIONS_CHANNEL),
+            "Mentions is no longer open"
+        );
     }
 }

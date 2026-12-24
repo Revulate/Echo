@@ -5,6 +5,7 @@ use super::traits::{Openable, block_overlay_pointer_passthrough};
 use crate::EchoApp;
 use crate::backend::{self, ChatMessage};
 use crate::components::chat::ChatView;
+use crate::components::chat::chat_ui::header_channel_label;
 use crate::components::ui::input::{Input, InputEvent, InputState};
 use crate::components::ui::{Button, ButtonExt, ButtonVariant};
 use crate::theme::colors;
@@ -895,7 +896,7 @@ impl SearchModal {
                         .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .overflow_hidden()
-                        .child(channel.to_string()),
+                        .child(header_channel_label(channel, false)),
                 )
             })
             .child(
@@ -1500,16 +1501,17 @@ impl SearchModal {
             )
             .children(channels.iter().map(|ch| {
                 let ch_clone = ch.clone();
+                let label = SharedString::from(header_channel_label(ch, false));
                 Self::channel_tab(
                     format!("channel-{ch}").into(),
-                    ch.to_string().into(),
+                    label.clone(),
                     current == Some(ch.as_str()),
                 )
                 .on_activate(cx.listener(move |this, _, _window, cx| {
                     this.set_channel_filter(Some(ch_clone.clone()), cx);
                     cx.notify();
                 }))
-                .child(ch.to_string())
+                .child(label)
             }))
     }
 
