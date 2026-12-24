@@ -8,6 +8,7 @@
 //! - Live status indicators
 //! - Recent mention badges
 //! - A "Live now" group of followed channels that are live
+//! - Opening a channel that is not listed, by its typed name
 
 use super::traits::{Openable, OverlayPointerIsolation};
 use crate::backend::bridge::followed_live::{self, FollowedLiveStatus, FollowedLiveStream};
@@ -18,6 +19,7 @@ use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
 use crate::state::SplitId;
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
+use crate::utils::channel_input::{is_valid_twitch_login, normalize_channel_input};
 use echo_core::quick_switch::{QuickSwitchCandidate, rank_channels};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -25,7 +27,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 const QUICK_SWITCHER_HISTORY_LIMIT: usize = 32;
-const PLACEHOLDER: &str = "Type to search channels…";
+const PLACEHOLDER: &str = "Search channels or open a new one…";
 const LIVE_ONLY_PLACEHOLDER: &str = "Search live followed channels…";
 /// Live now rows listed at once; the rest wait for a narrower query.
 const MAX_SWITCHER_LIVE_ROWS: usize = 50;
@@ -50,12 +52,65 @@ pub enum QuickSwitchSelection {
         tab_index: usize,
         split_path: Vec<usize>,
     },
-    /// Open a followed live channel: in `fill_split` while that split is
-    /// still empty, otherwise in a new tab (or where it is already open).
-    FollowedLive {
+    /// Open a channel by login: in `fill_split` while that split is still
+    /// empty, otherwise in a new tab (or where it is already open).
+    Channel {
         login: String,
         fill_split: Option<SplitId>,
     },
+    /// Open a channel in its own popup window.
+    Popup { login: String },
+}
+
+/// The two ways a typed channel that is not listed can be opened, in row order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TypedChannelRow {
+    NewTab,
+    Popup,
+}
+
+impl TypedChannelRow {
+    const ALL: [Self; 2] = [Self::NewTab, Self::Popup];
+
+    fn label(self, login: &str) -> String {
+        match self {
+            Self::NewTab => format!("Open #{login} in a new tab"),
+            Self::Popup => format!("Open #{login} in a popup"),
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::NewTab => "icons/plus.svg",
+            Self::Popup => "icons/external-link.svg",
+        }
+    }
+
+    /// The typed row at `index`, given how many rows are listed above them.
+    fn at(index: usize, listed: usize) -> Option<Self> {
+        Self::ALL.get(index.checked_sub(listed)?).copied()
+    }
+
+    fn selection(self, login: String) -> QuickSwitchSelection {
+        match self {
+            Self::NewTab => QuickSwitchSelection::Channel {
+                login,
+                fill_split: None,
+            },
+            Self::Popup => QuickSwitchSelection::Popup { login },
+        }
+    }
+}
+
+/// The channel `query` names when it is a valid login that `is_listed` does
+/// not already have a row for.
+fn unlisted_login(query: &str, is_listed: impl Fn(&str) -> bool) -> Option<String> {
+    let login = normalize_channel_input(query).ok()?;
+    (is_valid_twitch_login(&login)
+        && !echo_core::channel_identity::is_whispers_channel(&login)
+        && !echo_core::channel_identity::is_watching_channel(&login)
+        && !is_listed(&login))
+    .then_some(login)
 }
 
 /// Which rows the switcher shows.
@@ -77,11 +132,16 @@ impl QuickSwitchSelection {
                 tab_index,
                 split_path,
             } => crate::backend::push_pending_quick_switch(tab_index, split_path),
-            Self::FollowedLive { login, fill_split } => {
+            Self::Channel { login, fill_split } => {
                 crate::backend::ui_actions::push_pending_channel_open(
                     login,
                     crate::backend::ui_actions::ChannelPlacement::Tab { fill_split },
                 );
+            }
+            Self::Popup { login } => {
+                crate::backend::push_ui_action(crate::backend::UiAction::OpenChannelPopup {
+                    channel: login,
+                });
             }
         }
     }
@@ -104,6 +164,8 @@ pub struct QuickSwitcher {
     followed_filtered: Vec<usize>,
     /// Matches left out by [`MAX_SWITCHER_LIVE_ROWS`].
     followed_more: usize,
+    /// The typed channel, when it is a valid login no row above stands for.
+    typed_login: Option<String>,
     followed_version: u64,
     /// Streamer mode hides the follow list.
     followed_hidden: bool,
@@ -139,6 +201,7 @@ impl QuickSwitcher {
             followed: Arc::default(),
             followed_filtered: Vec::new(),
             followed_more: 0,
+            typed_login: None,
             followed_version: 0,
             followed_hidden: false,
             hide_viewer_stats: false,
@@ -212,8 +275,15 @@ impl QuickSwitcher {
             .checked_sub(self.filtered.len())
             .and_then(|pos| self.followed_filtered.get(pos))
             .map(|&index| self.followed[index].login.clone());
+        let selected_typed_row = self.selected_typed_row().map(|(row, _)| row);
         self.read_followed();
         self.update_followed_filter();
+        self.update_typed_login();
+        if let Some(row) = selected_typed_row.filter(|_| self.typed_login.is_some()) {
+            self.selected_index = self.listed_count() + row as usize;
+            cx.notify();
+            return;
+        }
         let reselected = selected_login.and_then(|login| {
             self.followed_filtered
                 .iter()
@@ -235,8 +305,41 @@ impl QuickSwitcher {
         self.followed = snapshot.streams;
     }
 
-    fn row_count(&self) -> usize {
+    /// Rows for channels that exist somewhere already: the open ones, then the
+    /// followed live ones.
+    fn listed_count(&self) -> usize {
         self.filtered.len() + self.followed_filtered.len()
+    }
+
+    fn row_count(&self) -> usize {
+        let typed_rows = if self.typed_login.is_some() {
+            TypedChannelRow::ALL.len()
+        } else {
+            0
+        };
+        self.listed_count() + typed_rows
+    }
+
+    /// The selected typed row and the channel it opens.
+    fn selected_typed_row(&self) -> Option<(TypedChannelRow, &str)> {
+        let login = self.typed_login.as_deref()?;
+        TypedChannelRow::at(self.selected_index, self.listed_count()).map(|row| (row, login))
+    }
+
+    /// Offer to open the typed name as a channel, after every real match, so
+    /// Enter still goes to the best of those.
+    fn update_typed_login(&mut self) {
+        self.typed_login = if self.is_live_only() {
+            None
+        } else {
+            unlisted_login(&self.query, |login| {
+                self.open_logins.contains(login)
+                    || self
+                        .followed_filtered
+                        .iter()
+                        .any(|&index| self.followed[index].login == login)
+            })
+        };
     }
 
     /// Take keyboard focus right away instead of on the next render, so keys
@@ -328,6 +431,7 @@ impl QuickSwitcher {
     fn update_filter(&mut self) {
         self.filtered.clear();
         self.update_followed_filter();
+        self.update_typed_login();
 
         if self.is_live_only() {
             return;
@@ -423,6 +527,14 @@ impl QuickSwitcher {
         let max_index = row_count as i32 - 1;
 
         self.selected_index = new_index.clamp(0, max_index) as usize;
+        if let Some((row, _)) = self.selected_typed_row() {
+            // The Live now group is one child of the list, when it shows.
+            let group = usize::from(self.shows_followed_group());
+            self.results_scroll
+                .scroll_to_item(self.filtered.len() + group + row as usize);
+            cx.notify();
+            return;
+        }
         match self.selected_index.checked_sub(self.filtered.len()) {
             None => self.results_scroll.scroll_to_item(self.selected_index),
             // Followed rows sit in the Live now group, below its header.
@@ -446,13 +558,17 @@ impl QuickSwitcher {
             };
             self.touch_recent_channel(&channel);
             selection
+        } else if let Some((row, login)) = self.selected_typed_row() {
+            let login = login.to_owned();
+            self.touch_recent_channel(&login);
+            row.selection(login)
         } else {
             let &stream_idx = self
                 .followed_filtered
                 .get(self.selected_index - self.filtered.len())?;
             let login = self.followed[stream_idx].login.clone();
             self.touch_recent_channel(&login);
-            QuickSwitchSelection::FollowedLive {
+            QuickSwitchSelection::Channel {
                 login,
                 fill_split: self.fill_split(),
             }
@@ -460,6 +576,80 @@ impl QuickSwitcher {
 
         self.close_switcher(cx);
         Some(selection)
+    }
+
+    /// Rows that open the typed channel, below every match.
+    fn render_typed_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(login) = self.typed_login.as_deref() else {
+            return Vec::new();
+        };
+        let first_idx = self.listed_count();
+        let divided = first_idx > 0 || self.shows_followed_group();
+        TypedChannelRow::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(pos, row)| {
+                let display_idx = first_idx + pos;
+                let is_selected = display_idx == self.selected_index;
+                let label = SharedString::from(row.label(login));
+                let entity = cx.entity();
+                div()
+                    .id(("qs-typed", pos))
+                    .role(Role::ListBoxOption)
+                    .aria_label(label.clone())
+                    .aria_selected(is_selected)
+                    .aria_position_in_set(display_idx + 1)
+                    .when(is_selected, |el| el.aria_active_descendant())
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(pos == 0 && divided, |el| {
+                        el.mt_1().border_t_1().border_color(colors::border())
+                    })
+                    .when(is_selected, |el| el.bg(colors::accent().opacity(0.15)))
+                    .when(!is_selected, |el| el.hover(|el| el.bg(colors::bg_hover())))
+                    .on_activate_without_tab_stop(cx.listener(
+                        move |this, _event: &ClickEvent, _window, cx| {
+                            this.selected_index = display_idx;
+                            if let Some(selection) = this.confirm_selection(cx) {
+                                selection.push_pending();
+                            }
+                        },
+                    ))
+                    .on_a11y_action(AccessibleAction::Click, move |_data, _window, app| {
+                        entity.update(app, |this, cx| {
+                            this.selected_index = display_idx;
+                            if let Some(selection) = this.confirm_selection(cx) {
+                                selection.push_pending();
+                            }
+                        });
+                    })
+                    .child(
+                        svg()
+                            .path(row.icon())
+                            .size(px(FontSize::SM))
+                            .flex_shrink_0()
+                            .text_color(colors::text_secondary()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(FontSize::MD))
+                            .text_color(if is_selected {
+                                colors::accent_text()
+                            } else {
+                                colors::text_primary()
+                            })
+                            .child(label),
+                    )
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// The Live now group: its header, then followed rows or the line
@@ -712,7 +902,9 @@ impl Render for QuickSwitcher {
             search_input.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         }
         let followed_group = self.render_followed_group(cx);
-        let show_no_channels = self.filtered.is_empty() && followed_group.is_none();
+        let typed_rows = self.render_typed_rows(cx);
+        let show_no_channels =
+            self.filtered.is_empty() && followed_group.is_none() && typed_rows.is_empty();
         if std::mem::take(&mut self.focus_pending) {
             let focus = search_input.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
@@ -939,9 +1131,70 @@ impl Render for QuickSwitcher {
                                     })
                                     .collect()
                             })
-                            .children(followed_group),
+                            .children(followed_group)
+                            .children(typed_rows),
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_valid_unlisted_name_can_be_opened() {
+        let none_listed = |_: &str| false;
+        for query in ["xqc", " #XQC ", "@xqc", "https://www.twitch.tv/xqc"] {
+            assert_eq!(
+                unlisted_login(query, none_listed).as_deref(),
+                Some("xqc"),
+                "{query}"
+            );
+        }
+        assert_eq!(unlisted_login("xqc", |login| login == "xqc"), None);
+        assert_eq!(
+            unlisted_login("xq", |login| login == "xqc").as_deref(),
+            Some("xq"),
+            "a partial match is not that channel"
+        );
+        for query in [
+            "",
+            "  ",
+            "two words",
+            "naïve",
+            "whispers",
+            echo_core::channel_identity::WATCHING_CHANNEL,
+        ] {
+            assert_eq!(unlisted_login(query, none_listed), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn typed_rows_come_after_every_listed_row() {
+        assert_eq!(TypedChannelRow::at(0, 0), Some(TypedChannelRow::NewTab));
+        assert_eq!(TypedChannelRow::at(1, 0), Some(TypedChannelRow::Popup));
+        assert_eq!(TypedChannelRow::at(2, 0), None);
+        assert_eq!(TypedChannelRow::at(2, 3), None);
+        assert_eq!(TypedChannelRow::at(3, 3), Some(TypedChannelRow::NewTab));
+    }
+
+    #[test]
+    fn typed_rows_open_a_tab_or_a_popup() {
+        assert_eq!(
+            TypedChannelRow::NewTab.selection("xqc".into()),
+            QuickSwitchSelection::Channel {
+                login: "xqc".into(),
+                fill_split: None,
+            }
+        );
+        assert_eq!(
+            TypedChannelRow::Popup.selection("xqc".into()),
+            QuickSwitchSelection::Popup {
+                login: "xqc".into()
+            }
+        );
     }
 }

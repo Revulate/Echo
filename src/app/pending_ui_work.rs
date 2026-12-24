@@ -581,7 +581,8 @@ impl EchoApp {
         processed
     }
 
-    /// Open channels picked from the followed-live list or a context menu.
+    /// Open channels picked in the quick switcher or a context menu, or the
+    /// channel of a live alert.
     fn drain_channel_opens(&mut self, cx: &mut Context<Self>) -> bool {
         use backend::ui_actions::ChannelPlacement;
 

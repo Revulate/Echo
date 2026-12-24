@@ -422,10 +422,13 @@ pub fn register_event_handlers(element: Stateful<Div>, cx: &mut Context<EchoApp>
                                     this.activate_tab_split(tab_index, split_path, cx);
                                     this.refocus_active_input(cx);
                                 }
-                                crate::components::overlays::QuickSwitchSelection::FollowedLive {
+                                crate::components::overlays::QuickSwitchSelection::Channel {
                                     login,
                                     fill_split,
                                 } => this.open_channel_in_tab(login, fill_split, cx),
+                                popup @ crate::components::overlays::QuickSwitchSelection::Popup {
+                                    ..
+                                } => popup.push_pending(),
                             }
                         }
                         cx.notify();
