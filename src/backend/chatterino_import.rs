@@ -491,6 +491,8 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
                     enabled: true,
                     replacement: None,
                     pattern_is_regex: false,
+                    name: None,
+                    split_only: false,
                 },
                 IgnoreAction::Replace(replacement) => {
                     let (expression, pattern_is_regex) = imported.replace_pattern();
@@ -501,6 +503,8 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
                         enabled: true,
                         replacement: (!replacement.is_empty()).then(|| replacement.clone()),
                         pattern_is_regex,
+                        name: None,
+                        split_only: false,
                     }
                 }
             };
@@ -549,6 +553,8 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
                 enabled: false,
                 replacement: None,
                 pattern_is_regex: false,
+                name: None,
+                split_only: false,
             });
             outcome.imported[ImportGroup::Filters.index()] += 1;
         }

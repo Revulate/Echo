@@ -64,7 +64,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
     let color = msg
         .name_color
         .map(|color| format_color_rgb(color.r, color.g, color.b).to_string());
-    let filters = run_usernotice_filters(&UsernoticeFacts {
+    let facts = UsernoticeFacts {
         source: MessageSource::Live,
         tags: &msg.source.tags,
         channel: &msg.channel_login,
@@ -75,7 +75,8 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         authored_text,
         highlight_type: highlight_type.as_ref(),
         is_shared_chat: mirrored,
-    });
+    };
+    let filters = run_usernotice_filters(&facts);
     if filters.hide {
         crate::log_irc!(
             debug,
@@ -85,6 +86,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         );
         return;
     }
+    let filter_facts = [true, false].map(|badges| usernotice_filter_facts(&facts, badges));
     highlight_type = shown_usernotice_highlight(highlight_type, filters);
 
     let display_name = msg
@@ -131,6 +133,15 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
             highlight_type.clone(),
             mirrored,
         ));
+    }
+
+    let [content_facts, system_facts] = filter_facts;
+    for row in &mut rows {
+        row.flags.filter_facts = if row.flags.is_system {
+            system_facts.clone()
+        } else {
+            content_facts.clone()
+        };
     }
 
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();

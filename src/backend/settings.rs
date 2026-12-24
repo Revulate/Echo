@@ -2410,6 +2410,37 @@ pub struct FilterRule {
     /// of a case-insensitive literal substring.
     #[serde(default)]
     pub pattern_is_regex: bool,
+    /// Name a split filter goes by in the split menu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A split filter: it applies only to the splits it is attached to, which
+    /// then show just the messages it matches. Saved as a disabled Allow rule,
+    /// which builds without split filters leave alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split_only: bool,
+}
+
+impl FilterRule {
+    /// A split filter with `id`, shown as `name` or, without one, as its
+    /// expression.
+    pub fn for_splits(id: String, name: &str, expression: String) -> Self {
+        let name = name.trim();
+        Self {
+            id,
+            expression,
+            action: FilterAction::Allow,
+            enabled: false,
+            replacement: None,
+            pattern_is_regex: false,
+            name: (!name.is_empty()).then(|| name.to_string()),
+            split_only: true,
+        }
+    }
+
+    /// What the rule is called in lists and menus.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.expression)
+    }
 }
 
 /// User entries that suppress highlight side effects.
@@ -5533,13 +5564,14 @@ pub fn set_exclude_user_messages_from_filter(excluded: bool) {
         settings.exclude_user_messages_from_filter = excluded;
     }
     CACHED_EXCLUDE_USER_MESSAGES_FROM_FILTER.store(excluded, Ordering::Release);
+    bump_filters_version();
     save_settings();
     broadcast_settings_event(SettingsEvent::FiltersChanged);
 }
 
-/// Monotonic version stamp for the filter rule set. Bumped by every filter
-/// mutation so the ignore-phrase replace cache can invalidate its compiled
-/// regexes without recompiling on every message.
+/// Monotonic version stamp for the filter rules and what they apply to. Bumped
+/// by every filter mutation so whatever compiled the rules, or filtered rows
+/// with them, notices without comparing them for every message.
 pub fn filters_version() -> u64 {
     FILTERS_VERSION.load(Ordering::Acquire)
 }
@@ -5550,6 +5582,17 @@ fn bump_filters_version() {
 
 pub fn get_filters() -> Vec<FilterRule> {
     SETTINGS.lock_or_recover().filters.clone()
+}
+
+/// The saved split filters, in list order.
+pub fn get_split_filters() -> Vec<FilterRule> {
+    SETTINGS
+        .lock_or_recover()
+        .filters
+        .iter()
+        .filter(|filter| filter.split_only)
+        .cloned()
+        .collect()
 }
 
 pub fn add_filter(filter: FilterRule) {

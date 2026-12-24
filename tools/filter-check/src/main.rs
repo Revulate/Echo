@@ -17,6 +17,7 @@ mod backend {
             pub expression: String,
             pub action: FilterAction,
             pub enabled: bool,
+            pub split_only: bool,
         }
 
         #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -183,6 +184,7 @@ fn evaluate_filter_case(ctx: &TestContext, id: &str, expression: &str) -> bool {
         expression: expression.to_string(),
         action: settings::FilterAction::Highlight,
         enabled: true,
+        split_only: false,
     }]);
 
     FILTER_STORE

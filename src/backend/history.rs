@@ -4,8 +4,9 @@
 
 use super::irc::format::{CTCP_ACTION_PREFIX_CHARS, strip_ctcp_action};
 use super::irc::{
-    AccountRelation, MessageSource, PrivmsgFacts, PrivmsgRules, PrivmsgTagFacts, UsernoticeFacts,
-    run_usernotice_filters, shown_usernotice_highlight, usernotice_system_text,
+    AccountRelation, MessageSource, PrivmsgFacts, PrivmsgOutcome, PrivmsgRules, PrivmsgTagFacts,
+    UsernoticeFacts, run_usernotice_filters, shown_usernotice_highlight, usernotice_filter_facts,
+    usernotice_system_text,
 };
 use super::models::{ChatMessage, HighlightType, MessageFlags, SystemMessageType};
 use super::slots::compute_structure_hash;
@@ -626,7 +627,11 @@ fn convert_irc_message(
                 return None;
             }
             // Only the row's look: history plays no sound and sends no alert.
-            let (decision, in_mentions) = rules.decide_highlight(false);
+            let PrivmsgOutcome {
+                highlight: decision,
+                in_mentions,
+                filter_facts,
+            } = rules.decide_highlight(false);
 
             let source_room_id = tag_value(&msg, "source-room-id");
             let source_broadcaster_login = tag_value(&msg, "source-broadcaster-user-login");
@@ -731,6 +736,7 @@ fn convert_irc_message(
                     is_elevated_message: tag_facts.is_elevated_message,
                     is_hype_chat: tag_facts.is_hype_chat,
                     bits: tag_facts.bits_amount,
+                    filter_facts,
                     ..Default::default()
                 },
                 twitch_gifs_tag,
@@ -785,7 +791,7 @@ fn convert_history_usernotice(
         .params
         .get(1)
         .filter(|content| !content.trim().is_empty());
-    let filters = run_usernotice_filters(&UsernoticeFacts {
+    let facts = UsernoticeFacts {
         source,
         tags: &msg.tags,
         channel,
@@ -801,10 +807,12 @@ fn convert_history_usernotice(
         authored_text: authored_text.map(String::as_str),
         highlight_type: highlight_type.as_ref(),
         is_shared_chat,
-    });
+    };
+    let filters = run_usernotice_filters(&facts);
     if filters.hide && source != MessageSource::Fake {
         return None;
     }
+    let filter_facts = usernotice_filter_facts(&facts, authored_text.is_some());
     let highlight_type = shown_usernotice_highlight(highlight_type, filters);
     let base_id = tag_value(msg, "id").unwrap_or_else(|| Uuid::new_v4().to_string());
     let timestamp = tag_value(msg, "tmi-sent-ts")
@@ -868,6 +876,7 @@ fn convert_history_usernotice(
                 highlight_type,
                 is_usernotice: true,
                 is_shared_chat,
+                filter_facts,
                 ..Default::default()
             },
             twitch_gifs_tag: None,
@@ -903,6 +912,7 @@ fn convert_history_usernotice(
     message.slots = slots.into();
     message.flags.is_usernotice = true;
     message.flags.is_shared_chat = is_shared_chat;
+    message.flags.filter_facts = filter_facts;
     Some(message)
 }
 
@@ -1044,6 +1054,8 @@ mod tests {
                     enabled: true,
                     replacement: None,
                     pattern_is_regex: false,
+                    name: None,
+                    split_only: false,
                 });
                 id
             })

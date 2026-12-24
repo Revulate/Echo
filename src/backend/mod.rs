@@ -72,6 +72,7 @@ pub mod similarity;
 pub mod slots;
 pub mod sound_events;
 pub mod sounds;
+pub mod split_filters;
 pub mod streamer_mode;
 pub mod theme_files;
 pub mod twitch_api;

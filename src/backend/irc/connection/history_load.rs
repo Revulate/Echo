@@ -148,11 +148,14 @@ fn mark_history_rows(messages: &mut [ChatMessage]) {
 /// Give the buffer's rows from the disk cache what was just decided about the
 /// same messages: their highlights follow rules and switches changed since they
 /// were saved, and rows of older cache formats get the flags those did not
-/// hold. Rows that arrived live keep theirs. Returns the ids of the rows that
-/// changed.
+/// hold. Rows that arrived live keep theirs. `with_filter_facts` adds what only
+/// split filters read; the disk cache saves none of it, so without a split
+/// filter to use it, it would change nearly every row for nothing. Returns the
+/// ids of the rows that changed.
 fn adopt_history_decisions(
     buffer: &mut MessageBuffer,
     decided: &[ChatMessage],
+    with_filter_facts: bool,
 ) -> HashSet<Arc<str>> {
     let decided: HashMap<&str, &ChatMessage> = decided
         .iter()
@@ -176,6 +179,11 @@ fn adopt_history_decisions(
             is_elevated_message: decided.flags.is_elevated_message,
             is_hype_chat: decided.flags.is_hype_chat,
             bits: decided.flags.bits,
+            filter_facts: if with_filter_facts {
+                decided.flags.filter_facts.clone()
+            } else {
+                row.flags.filter_facts.clone()
+            },
             ..row.flags.clone()
         };
         let mut changed = flags != row.flags;
@@ -285,6 +293,7 @@ pub(super) async fn merge_visible_history_messages(channel: &str, rows: HistoryR
     let decided_now = decided_for
         .as_deref()
         .is_some_and(|account| account == get_username_lowercase());
+    let with_filter_facts = crate::backend::split_filters::any_saved();
     let defer_visibility = crate::backend::blocked_users::initial_visibility_pending();
     let mut inserted_ids = Vec::new();
     let mut buffer = CHAT_MESSAGES
@@ -292,7 +301,7 @@ pub(super) async fn merge_visible_history_messages(channel: &str, rows: HistoryR
         .or_insert_with(MessageBuffer::with_default_capacity);
     buffered.extend(take_buffered_history_rows(&mut messages, Some(&buffer)));
     let changed_ids = if decided_now {
-        adopt_history_decisions(&mut buffer, &buffered)
+        adopt_history_decisions(&mut buffer, &buffered, with_filter_facts)
     } else {
         HashSet::new()
     };
@@ -733,7 +742,7 @@ mod tests {
         let buffered = take_buffered_history_rows(&mut batch, Some(&buffer));
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].id.as_ref(), "new");
-        let mut changed: Vec<_> = adopt_history_decisions(&mut buffer, &buffered)
+        let mut changed: Vec<_> = adopt_history_decisions(&mut buffer, &buffered, false)
             .into_iter()
             .collect();
         changed.sort();
@@ -763,7 +772,7 @@ mod tests {
         };
         let mut buffer = MessageBuffer::with_default_capacity();
         buffer.merge_history(vec![cheer(0, true)]);
-        let changed = adopt_history_decisions(&mut buffer, &[cheer(100, false)]);
+        let changed = adopt_history_decisions(&mut buffer, &[cheer(100, false)], false);
         assert_eq!(changed.len(), 1);
         let held = buffer.iter().next().expect("the row");
         assert!(matches!(held.slots.as_ref(), [MessageSlot::Cheermote(_)]));
@@ -785,5 +794,23 @@ mod tests {
         };
         assert!(is_history("older"));
         assert!(!is_history("live"));
+    }
+
+    #[test]
+    fn cached_rows_take_filter_facts_only_for_split_filters() {
+        let mut buffer = MessageBuffer::with_default_capacity();
+        buffer.merge_history(vec![row("sub", None, true)]);
+        let mut decided = row("sub", None, false);
+        decided.flags.filter_facts.sub_months = 14;
+        let decided = [decided];
+
+        assert!(adopt_history_decisions(&mut buffer, &decided, false).is_empty());
+        assert_eq!(
+            adopt_history_decisions(&mut buffer, &decided, true).len(),
+            1
+        );
+        let held = buffer.iter().next().expect("the row");
+        assert_eq!(held.flags.filter_facts.sub_months, 14);
+        assert!(adopt_history_decisions(&mut buffer, &decided, true).is_empty());
     }
 }

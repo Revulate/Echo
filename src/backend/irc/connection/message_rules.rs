@@ -2,6 +2,7 @@
 //! message history so the same message gets the same answer on both paths.
 
 use super::*;
+use echo_core::message::{FilterFacts, NoticeKind, RareFilterFacts};
 use twitch_irc::message::IRCTags;
 
 /// Where a message under evaluation came from.
@@ -91,6 +92,20 @@ impl<'a> SenderBadges<'a> {
 
     fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.own.iter().chain(&self.source).map(|&(name, _)| name)
+    }
+
+    fn sub_months(&self) -> u16 {
+        self.sub_length
+            .map_or(0, |months| months.try_into().unwrap_or(u16::MAX))
+    }
+
+    /// The badges only a Shared Chat partner's channel gave the sender.
+    fn source_names(&self) -> Vec<String> {
+        self.source
+            .iter()
+            .filter(|(name, _)| !self.own.iter().any(|(own, _)| own == name))
+            .map(|(name, _)| name.to_string())
+            .collect()
     }
 }
 
@@ -206,6 +221,15 @@ pub(crate) struct PrivmsgFacts<'a, 't> {
     pub(crate) is_monitored: bool,
 }
 
+/// What the filters and highlight rules decided about a message they show.
+pub(crate) struct PrivmsgOutcome {
+    pub(crate) highlight: PrivmsgHighlightDecision,
+    /// The message joins Activity Mentions.
+    pub(crate) in_mentions: bool,
+    /// What the row keeps for the filters of a split.
+    pub(crate) filter_facts: FilterFacts,
+}
+
 /// A PRIVMSG with its filters evaluated, ready for the highlight decision.
 pub(crate) struct PrivmsgRules<'a, 't> {
     facts: PrivmsgFacts<'a, 't>,
@@ -260,11 +284,8 @@ impl<'a, 't> PrivmsgRules<'a, 't> {
         self.filters.hide && self.facts.source != MessageSource::Fake
     }
 
-    /// The highlight, and whether the message joins Activity Mentions.
-    pub(crate) fn decide_highlight(
-        self,
-        dim_similar_messages: bool,
-    ) -> (PrivmsgHighlightDecision, bool) {
+    /// The highlight and what follows from it.
+    pub(crate) fn decide_highlight(self, dim_similar_messages: bool) -> PrivmsgOutcome {
         let facts = &self.facts;
         let matched_rule = |targets: &[HighlightRuleTarget]| {
             (!self.blacklisted_sender)
@@ -318,7 +339,33 @@ impl<'a, 't> PrivmsgRules<'a, 't> {
             decision.highlight_type.as_ref(),
             decision.rule_effects.as_ref(),
         );
-        (decision, in_mentions)
+        let is_builtin_on = crate::backend::settings::is_builtin_highlight_enabled;
+        let is_highlighted =
+            is_mention_highlight(self.blacklisted_sender, facts.relation.mentions_user)
+                || (!self.blacklisted_sender
+                    && facts.relation.participated_thread
+                    && is_builtin_on("thread"))
+                || (matched_configured_highlight.is_some() && is_builtin_on("custom_rule"))
+                || (matched_configured_badge_highlight.is_some() && is_builtin_on("custom_badge"));
+        let filter_facts = FilterFacts {
+            notice_bits: 0,
+            sub_months: facts.tags.badges.sub_months(),
+            notice: NoticeKind::None,
+            is_highlighted,
+            is_similar: facts.is_similar,
+            is_returning_chatter: facts.tags.is_returning_chatter,
+            is_points_redeemed: facts.tags.redeemed_highlight || !facts.tags.reward_id.is_empty(),
+            rare: RareFilterFacts {
+                reward_id: facts.tags.reward_id.to_string(),
+                hidden_badges: facts.tags.badges.source_names(),
+            }
+            .stored(),
+        };
+        PrivmsgOutcome {
+            highlight: decision,
+            in_mentions,
+            filter_facts,
+        }
     }
 }
 
@@ -461,6 +508,39 @@ pub(crate) fn run_usernotice_filters(facts: &UsernoticeFacts<'_>) -> PrivmsgFilt
     })
 }
 
+/// What the rows of a USERNOTICE keep for the filters of a split. The row with
+/// Twitch's notice text shows no badges, so it keeps all their names.
+pub(crate) fn usernotice_filter_facts(
+    facts: &UsernoticeFacts<'_>,
+    row_shows_badges: bool,
+) -> FilterFacts {
+    let badges = SenderBadges::read(facts.tags);
+    FilterFacts {
+        notice_bits: tag(facts.tags, "msg-param-threshold")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+        sub_months: badges.sub_months(),
+        notice: match facts.highlight_type {
+            Some(HighlightType::Subscription) => NoticeKind::Subscription,
+            Some(HighlightType::WatchStreak) => NoticeKind::WatchStreak,
+            Some(HighlightType::Announcement { .. }) => NoticeKind::Announcement,
+            Some(HighlightType::BitsBadge) => NoticeKind::BitsBadge,
+            _ => NoticeKind::Other,
+        },
+        is_highlighted: facts.highlight_type.is_some(),
+        rare: RareFilterFacts {
+            reward_id: String::new(),
+            hidden_badges: if row_shows_badges {
+                badges.source_names()
+            } else {
+                badges.names().map(str::to_string).collect()
+            },
+        }
+        .stored(),
+        ..Default::default()
+    }
+}
+
 /// The highlight a USERNOTICE row shows: its own when that kind is on, else a
 /// highlighting filter's.
 pub(crate) fn shown_usernotice_highlight(
@@ -485,6 +565,114 @@ pub(crate) fn shown_usernotice_highlight(
                 .highlighted
                 .then_some(HighlightType::HighlightedMessage)
         })
+}
+
+/// A stored row as the filters of a split see it: the answer
+/// [`privmsg_filter_context`] and [`run_usernotice_filters`] had when the
+/// message arrived, except for what depends on the moment (the stream and the
+/// browser). Rows read back from the disk cache lack their [`FilterFacts`].
+pub(crate) fn row_filter_context(
+    message: &ChatMessage,
+    costly: crate::backend::filters::CostlyVariables,
+) -> TestContext {
+    let flags = &message.flags;
+    let facts = &flags.filter_facts;
+    let rare = facts.rare.as_deref();
+    let channel = message.channel.trim_start_matches('#');
+    let shown = flags.highlight_type.as_ref();
+    let external_badges = if costly.external_badges && !flags.is_system {
+        TWITCH_BADGE_CACHE.external_badges_for_filter(
+            channel,
+            &message.sender,
+            message.user_id.as_deref(),
+        )
+    } else {
+        Vec::new()
+    };
+    let badges = badge_names_for_filter(
+        message
+            .badges
+            .iter()
+            .map(|badge| {
+                badge
+                    .split_once('/')
+                    .map_or(badge.as_ref(), |(name, _)| name)
+            })
+            .chain(
+                rare.iter()
+                    .flat_map(|rare| rare.hidden_badges.iter().map(String::as_str)),
+            ),
+    );
+    let redeemed = matches!(shown, Some(HighlightType::ChannelPointRedeem { .. }));
+    let reward_id = rare
+        .map(|rare| rare.reward_id.as_str())
+        .filter(|id| !id.is_empty())
+        .or(match shown {
+            Some(HighlightType::ChannelPointRedeem { reward_id, .. }) if flags.is_system => {
+                Some(reward_id.as_str())
+            }
+            _ => None,
+        })
+        .unwrap_or_default();
+    TestContext {
+        content: message.content.to_string(),
+        author: message.sender.to_string(),
+        author_login: message.sender.to_string(),
+        author_user_id: message.user_id.as_deref().unwrap_or_default().to_string(),
+        author_color: message.color.as_deref().map(str::to_string),
+        is_sub: badges.iter().any(|name| is_subscriber_badge_name(name)),
+        badges,
+        external_badges,
+        channel_name: channel.to_string(),
+        bits_amount: flags.bits.max(facts.notice_bits),
+        reward_id: reward_id.to_string(),
+        sub_length: (facts.sub_months > 0).then_some(facts.sub_months.into()),
+        is_first_msg: flags.is_first_message,
+        is_returning_chatter: facts.is_returning_chatter
+            || matches!(shown, Some(HighlightType::ReturningChatter)),
+        is_action: flags.is_action,
+        is_reply: message.reply.is_some(),
+        is_whisper: crate::backend::whispers::is_whispers_channel(channel),
+        is_announcement: facts.notice == NoticeKind::Announcement
+            || matches!(shown, Some(HighlightType::Announcement { .. })),
+        is_system: flags.is_system,
+        is_highlighted: facts.is_highlighted || shown.is_some_and(shows_rule_highlight),
+        is_cheer: flags.bits > 0 || facts.notice == NoticeKind::BitsBadge,
+        is_shared_chat: flags.is_shared_chat,
+        is_automod: flags.is_automod,
+        is_points_redeemed: facts.is_points_redeemed || redeemed,
+        is_reward_message: !reward_id.is_empty() && !flags.is_system,
+        is_restricted: flags.is_restricted,
+        is_monitored: flags.is_monitored,
+        is_sub_message: facts.notice == NoticeKind::Subscription
+            || matches!(shown, Some(HighlightType::Subscription)),
+        is_elevated_message: flags.is_elevated_message,
+        is_hype_chat: flags.is_hype_chat,
+        is_similar: facts.is_similar || flags.is_similar,
+        is_watch_streak: facts.notice == NoticeKind::WatchStreak
+            || matches!(shown, Some(HighlightType::WatchStreak)),
+        channel_watching: crate::backend::browser_watching::is_current_channel(channel),
+        channel_live: crate::backend::bridge::get_cached_channel_live_status(channel),
+        ..Default::default()
+    }
+}
+
+/// Whether a row's highlight comes from a mention or a highlight rule, for
+/// rows without [`FilterFacts`].
+fn shows_rule_highlight(highlight: &HighlightType) -> bool {
+    matches!(
+        highlight,
+        HighlightType::Whisper
+            | HighlightType::Mention
+            | HighlightType::User { .. }
+            | HighlightType::ParticipatedReply { .. }
+            | HighlightType::Badge { .. }
+            | HighlightType::Phrase { .. }
+            | HighlightType::HighlightedMessage
+            | HighlightType::CustomPhrase { .. }
+            | HighlightType::CustomUser { .. }
+            | HighlightType::CustomBadge { .. }
+    )
 }
 
 /// Drop rows of the disk cache that a filter hides. Rows are filtered before
@@ -557,8 +745,91 @@ fn tag<'a>(tags: &'a IRCTags, key: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{IRCTags, SenderBadges, is_subscriber_badge_name};
+    use super::*;
     use core::prelude::v1::test;
+
+    /// The filters of a split read the row; it has to answer like the tags did
+    /// when the message arrived.
+    #[test]
+    fn a_row_answers_filters_like_the_message_it_came_from() {
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let channel = "row_filter_context";
+        let line = |tags: &str, text: &str| {
+            format!(
+                "@color=#FF0000;display-name=Viewer;emotes=;id=m1;room-id=1;tmi-sent-ts=1700000000000;user-id=7;{tags} :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #{channel} :{text}"
+            )
+        };
+        for (tags, text) in [
+            (
+                "badge-info=subscriber/14;badges=subscriber/12,vip/1;bits=250;first-msg=0;returning-chatter=1",
+                "Cheer250 hi",
+            ),
+            (
+                "badge-info=;badges=;custom-reward-id=reward-1;first-msg=1;returning-chatter=0",
+                "my reward",
+            ),
+            (
+                "badge-info=;badges=;msg-id=highlighted-message;source-room-id=2;source-badges=moderator/1",
+                "from next door",
+            ),
+        ] {
+            let raw = line(tags, text);
+            let message = twitch_irc::message::IRCMessage::parse(&raw).expect("valid IRC line");
+            let tag_facts = PrivmsgTagFacts::read(&message.tags);
+            let facts = PrivmsgFacts {
+                source: MessageSource::Fake,
+                tags: &tag_facts,
+                channel,
+                sender_login: "viewer",
+                sender_user_id: "7",
+                content: text,
+                color: Some("#FF0000"),
+                username: "",
+                relation: AccountRelation::default(),
+                is_action: false,
+                is_reply: false,
+                is_similar: false,
+                is_monitored: false,
+            };
+            let arrived = privmsg_filter_context(&facts, false, &[], Default::default());
+            let row = runtime
+                .block_on(crate::backend::history::parse_raw_irc_message_for_channel(
+                    &raw, channel,
+                ))
+                .expect("a chat row");
+            assert_eq!(
+                format!("{:?}", row_filter_context(&row, Default::default())),
+                format!("{arrived:?}"),
+                "{tags}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_notice_text_row_keeps_the_badges_it_does_not_show() {
+        let raw = "@badge-info=subscriber/7;badges=subscriber/6;id=n1;login=viewer;msg-id=resub;system-msg=resub;source-badges=moderator/1 :tmi.twitch.tv USERNOTICE #alpha";
+        let message = twitch_irc::message::IRCMessage::parse(raw).expect("valid IRC line");
+        let facts = UsernoticeFacts {
+            source: MessageSource::Live,
+            tags: &message.tags,
+            channel: "alpha",
+            sender_login: "viewer",
+            sender_user_id: "7",
+            color: None,
+            system_text: Some("resub"),
+            authored_text: None,
+            highlight_type: Some(&HighlightType::Subscription),
+            is_shared_chat: false,
+        };
+        let hidden = |shows_badges| {
+            let facts = usernotice_filter_facts(&facts, shows_badges);
+            assert_eq!(facts.sub_months, 7);
+            assert_eq!(facts.notice, NoticeKind::Subscription);
+            facts.rare.expect("hidden badges").hidden_badges.clone()
+        };
+        assert_eq!(hidden(true), ["moderator"]);
+        assert_eq!(hidden(false), ["subscriber", "moderator"]);
+    }
 
     #[test]
     fn founders_count_as_subscribers_with_their_months() {

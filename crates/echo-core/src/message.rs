@@ -315,6 +315,62 @@ pub struct MessageFlags {
     /// Optional target chatter login for moderation system notices and gift-sub
     /// recipient notices so usercards include them in recent messages.
     pub target_user: Option<Arc<str>>,
+    /// What only a split's own filters still ask about the message.
+    pub filter_facts: FilterFacts,
+}
+
+/// Kind of USERNOTICE a row came from, whichever highlight it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum NoticeKind {
+    #[default]
+    None,
+    Subscription,
+    WatchStreak,
+    Announcement,
+    BitsBadge,
+    /// A raid or any other notice.
+    Other,
+}
+
+/// What a filter can read about a message that its row does not otherwise
+/// keep. Channel filters read the message's tags when it arrives; a split's
+/// own filters are evaluated against its row, possibly much later. Rows read
+/// back from the disk history cache have none of this until the message
+/// history service returns the same message.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FilterFacts {
+    /// Bits total a Bits badge notice announces. What a message was sent with
+    /// is [`MessageFlags::bits`].
+    pub notice_bits: u32,
+    /// Months the sender has been subscribed, or 0.
+    pub sub_months: u16,
+    pub notice: NoticeKind,
+    /// A mention or highlight rule matched, also when the row shows another
+    /// highlight.
+    pub is_highlighted: bool,
+    pub is_similar: bool,
+    pub is_returning_chatter: bool,
+    /// Sent with a channel point redemption.
+    pub is_points_redeemed: bool,
+    /// Kept apart because few messages have either.
+    pub rare: Option<Arc<RareFilterFacts>>,
+}
+
+/// The [`FilterFacts`] few messages have.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct RareFilterFacts {
+    /// Channel point custom reward attached to the message, or empty.
+    pub reward_id: String,
+    /// Names of the sender's badges the row does not show, such as those from
+    /// a Shared Chat partner's channel.
+    pub hidden_badges: Vec<String>,
+}
+
+impl RareFilterFacts {
+    /// The facts to store, or none when there is nothing in them.
+    pub fn stored(self) -> Option<Arc<Self>> {
+        (self != Self::default()).then(|| Arc::new(self))
+    }
 }
 
 /// Complete chat message with all parsed data

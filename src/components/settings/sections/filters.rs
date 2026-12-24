@@ -1313,6 +1313,8 @@ fn save_editor_filter(expected_generation: u64) {
             None
         },
         pattern_is_regex: is_replace && editor.pattern_is_regex,
+        name: None,
+        split_only: false,
     };
 
     let status = if let Some(editing_id) = editor.editing_id.as_deref() {
@@ -1442,6 +1444,8 @@ mod tests {
             enabled: false,
             replacement: is_replace.then(|| "replacement".to_string()),
             pattern_is_regex: is_replace,
+            name: None,
+            split_only: false,
         }
     }
 

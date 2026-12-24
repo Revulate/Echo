@@ -348,8 +348,11 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         crate::log_irc!(debug, "Filter: Hiding message from {}", sender_login);
         return;
     }
-    let (mut highlight_decision, is_mention_activity) =
-        rules.decide_highlight(similarity_settings.color_similar);
+    let PrivmsgOutcome {
+        highlight: mut highlight_decision,
+        in_mentions: is_mention_activity,
+        filter_facts,
+    } = rules.decide_highlight(similarity_settings.color_similar);
     let highlight_type = highlight_decision.highlight_type.take();
     let is_similar_dim = highlight_decision.is_similar_dim;
 
@@ -391,6 +394,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             is_ffz_giant_emote,
             is_suspicious_user: is_monitored,
             is_monitored,
+            filter_facts,
             ..Default::default()
         },
         twitch_gifs_tag,

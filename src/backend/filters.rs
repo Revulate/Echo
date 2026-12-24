@@ -102,10 +102,11 @@ impl FilterStore {
         }
     }
 
-    /// Get all filters from persisted settings.
+    /// Get the filters that apply to every channel from persisted settings.
     pub fn filters(&self) -> Vec<FilterRule> {
         let persisted: Vec<FilterRule> = crate::backend::settings::get_filters()
             .into_iter()
+            .filter(|filter| !filter.split_only)
             .map(Into::into)
             .collect();
 
