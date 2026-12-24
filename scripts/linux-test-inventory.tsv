@@ -941,6 +941,7 @@ root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	hue_rot
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	phases_change_exactly_when_announced
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	the_modifier_cache_stays_within_its_byte_budget
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	the_still_image_is_not_the_first_animated_pose
+root_test	src/components/chat/canvas_renderer/painter/height_anchor.rs	measuring_a_row_keeps_the_text_at_the_viewport_top
 root_test	src/components/chat/canvas_renderer/painter/height_anchor.rs	the_anchor_row_gives_the_same_offset_back
 root_test	src/components/chat/canvas_renderer/painter/message_delta.rs	a_history_merge_after_two_appends_in_one_frame_keeps_the_waiting_rows
 root_test	src/components/chat/canvas_renderer/painter/message_delta.rs	a_rebuild_while_scrolled_away_marks_the_rows_after_the_last_kept_one
@@ -1301,6 +1302,7 @@ root_test	src/storage_roots.rs	a_variable_set_after_resolution_without_it_is_ref
 root_test	src/storage_roots.rs	a_variable_set_before_first_use_isolates_every_root
 root_test	src/storage_roots.rs	an_unset_variable_resolves_to_normal_storage
 root_test	src/storage_roots.rs	the_library_tests_run_on_their_own_temp_profile
+root_test	src/theme/colors.rs	a_sample_name_is_readable_on_a_highlighted_row
 root_test	src/theme/colors.rs	accent_and_highlight_edits_are_visible_on_the_next_read
 root_test	src/theme/colors.rs	accent_switch_changes_only_the_minimum_necessary_lightness
 root_test	src/theme/colors.rs	accent_switch_matrix_preserves_contrast_hue_and_disabled_distinction
@@ -1343,6 +1345,7 @@ root_test	src/utils/web_search.rs	search_addresses_must_take_the_text_as_a_query
 root_test	src/utils/web_search.rs	search_is_named_after_the_engine_or_the_site
 root_test	src/utils/web_search.rs	selected_text_becomes_one_encoded_query
 root_test	src/utils/window.rs	a_window_reopens_at_the_frame_inside_its_resize_border
+root_test	src/utils/window.rs	the_main_window_reopens_on_the_monitor_it_was_closed_on
 cache_preload_tool_test	tools/cache-preload-check/src/lib.rs	no_argument_output_is_byte_exact
 media_cache_test	crates/echo-media-cache/src/decode.rs	decoded_gif_frames_hold_the_bulk_compress_bytes
 media_cache_test	crates/echo-media-cache/src/decode.rs	frame_compressor_matches_bulk_compress_and_stores_exact_size
@@ -1433,7 +1436,7 @@ chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_force_
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_growth_respects_hysteresis_threshold
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_shrink_respects_hysteresis_threshold
 summary	contract_tools	38
-summary	root_tests	835
+summary	root_tests	838
 summary	cache_preload_tool_tests	1
 summary	autocomplete_core_tests	30
 summary	cache_policy_tests	20
