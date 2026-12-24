@@ -1484,6 +1484,11 @@ impl EventSubClient {
         ) {
             let live = event.event_type == TwitchEventType::StreamOnline;
             crate::backend::bridge::set_cached_channel_live_status(&event.channel, live);
+            if live
+                && let Some(stream_id) = payload.event.get("id").and_then(serde_json::Value::as_str)
+            {
+                crate::backend::bridge::set_cached_channel_stream_id(&event.channel, stream_id);
+            }
             crate::backend::twitch_api::forget_proxy_stream_lookup(&event.channel);
             let started_at = live
                 .then(|| {

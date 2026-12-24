@@ -56,8 +56,8 @@ const LOG_SERVER_TIMESTAMPS: SettingDescriptor = SettingDescriptor {
 
 const LOG_BY_STREAM_ID: SettingDescriptor = SettingDescriptor {
     id: "developer-tools.log-by-stream-id",
-    label: "Organize by stream id",
-    aliases: &["stream id", "split", "session"],
+    label: "One log per stream",
+    aliases: &["organize by stream id", "stream id", "split", "session"],
     control_id: "log-by-stream-id",
     disclosures: &[LOG_OPTIONS_DISCLOSURE],
 };
@@ -636,7 +636,7 @@ pub fn render_logging_section<T: 'static>(
                 crate::components::settings::widgets::setting_compact_row(
                     LOG_BY_STREAM_ID.id,
                     LOG_BY_STREAM_ID.label,
-                    Some("Start a new readable log when the stream id changes."),
+                    Some("Also write each stream to a log of its own, next to the daily logs."),
                     labelled_toggle(
                         LOG_BY_STREAM_ID.control_id,
                         LOG_BY_STREAM_ID.label,

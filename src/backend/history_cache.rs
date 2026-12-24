@@ -578,10 +578,12 @@ pub fn record_live_chat_message(channel: &str, message: &ChatMessage) {
         return;
     };
 
-    let channel = sanitize_export_file_stem(channel.trim_start_matches('#'));
-    let line = format_readable_log_line(message);
-    let day = readable_log_day(message.timestamp);
-    send_readable_log_job(ReadableLogJob::Append { channel, day, line });
+    send_readable_log_job(ReadableLogJob::Append {
+        channel: sanitize_export_file_stem(channel.trim_start_matches('#')),
+        day: readable_log_day(message.timestamp),
+        stream_id: readable_log_stream_id(channel),
+        line: format_readable_log_line(message),
+    });
 }
 
 fn read_stored_history_file(path: &Path) -> Result<Vec<StoredMessage>, HistoryCacheReadError> {
@@ -1119,6 +1121,99 @@ mod tests {
         let foreign = path.with_file_name("forsen-2026-09-24.txt");
         std::fs::write(&foreign, "user notes\n").expect("foreign file should write");
         assert!(!file_starts_with(&foreign, READABLE_LOG_HEADER_PREFIX));
+    }
+
+    fn log_line(id: &str, text: &str) -> String {
+        format!("[2026-09-25 12:00:00] msg_id={id} <viewer> {text}")
+    }
+
+    #[test]
+    fn stream_logs_copy_lines_and_are_redacted_and_cleared_with_the_daily_log() {
+        let directory = tempfile::tempdir().expect("temporary log directory should exist");
+        let dir = directory.path();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 9, 25).expect("valid date");
+        let day_path = readable_log_day_path(dir, "forsen", "txt", day);
+        let first = readable_log_stream_path(dir, "forsen", "txt", "1001");
+        let second = readable_log_stream_path(dir, "forsen", "txt", "1002");
+        let mut recent = ReadableLogRecentIndex::default();
+        let mut write = |stream: Option<&str>, line: String| {
+            let mut pending = ReadableLogPending::default();
+            if let Some(stream) = stream {
+                pending.insert(
+                    ("forsen".to_string(), ReadableLogFile::Stream(stream.into())),
+                    vec![line.clone()],
+                );
+            }
+            pending.insert(
+                ("forsen".to_string(), ReadableLogFile::Day(day)),
+                vec![line],
+            );
+            write_readable_log_buffers(dir, "txt", &mut pending, &mut recent);
+        };
+        write(None, log_line("offline", "before the stream"));
+        write(Some("1001"), log_line("a", "first stream"));
+        write(Some("1002"), log_line("b", "second stream"));
+        write(Some("1002"), log_line("c", "kept"));
+
+        let read = |path: &Path| std::fs::read_to_string(path).expect("log should be readable");
+        assert_eq!(read(&day_path).lines().count(), 5, "header and every line");
+        assert_eq!(
+            read(&first).lines().count(),
+            2,
+            "one line of the first stream"
+        );
+        assert_eq!(
+            read(&second).lines().count(),
+            3,
+            "a new id starts a new file"
+        );
+
+        // Through the recent index, then by scanning files after a restart.
+        let redact = |id: &str, recent: Option<&mut ReadableLogChannelFile>| {
+            redact_deleted_readable_log_line(dir, "forsen", "txt", day, id, recent)
+                .expect("redaction should work")
+        };
+        assert!(redact("b", recent.get_mut("forsen")));
+        assert!(redact("a", None));
+        assert!(!redact("unknown", None));
+        for (path, text) in [
+            (&day_path, "second stream"),
+            (&second, "second stream"),
+            (&day_path, "first stream"),
+            (&first, "first stream"),
+        ] {
+            assert!(!read(path).contains(text), "{text} in {}", path.display());
+        }
+        assert!(read(&second).contains("kept"));
+
+        assert_eq!(
+            readable_log_files_newest_first(dir).expect("logs should list"),
+            [day_path],
+            "a search reads the daily file only, which holds every line"
+        );
+        let foreign = first.with_file_name("forsen-notes.txt");
+        std::fs::write(&foreign, "user notes\n").expect("foreign file should write");
+        let cleared = clear_readable_logs_in(dir).expect("clear should work");
+        assert_eq!((cleared.removed, cleared.failed), (3, 0));
+        assert!(!first.exists() && !second.exists() && foreign.exists());
+    }
+
+    #[test]
+    fn stream_log_names_need_a_numeric_stream_id() {
+        assert!(is_readable_stream_log_file_name(
+            "forsen",
+            "forsen-317164503771.txt"
+        ));
+        assert!(!is_readable_stream_log_file_name(
+            "forsen",
+            "forsen-2026-09-25.txt"
+        ));
+        assert!(!is_readable_stream_log_file_name("forsen", "forsen-.txt"));
+        assert!(!is_readable_stream_log_file_name("forsen", "forsen-1.md"));
+        assert!(!is_readable_day_log_file_name(
+            "forsen",
+            "forsen-3171645037.txt"
+        ));
     }
 
     #[test]

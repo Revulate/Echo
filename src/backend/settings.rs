@@ -8501,12 +8501,12 @@ pub fn set_log_server_timestamps(enabled: bool) {
     save_settings();
 }
 
-/// Check if logging should be organized by stream ID
+/// Whether each live stream also gets a readable log of its own
 pub fn get_log_by_stream_id() -> bool {
     SETTINGS.lock_or_recover().log_by_stream_id
 }
 
-/// Set logging organization by stream ID
+/// Set whether each live stream also gets a readable log of its own
 pub fn set_log_by_stream_id(enabled: bool) {
     SETTINGS.lock_or_recover().log_by_stream_id = enabled;
     save_settings();

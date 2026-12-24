@@ -1232,6 +1232,8 @@ pub fn trim_inactive_channels(active_channels: &[String]) {
 }
 
 static STREAM_LIVE_STATUS: LazyLock<DashMap<String, bool>> = LazyLock::new(DashMap::new);
+/// Twitch's stream id for each channel known to be live.
+static STREAM_IDS: LazyLock<DashMap<String, Arc<str>>> = LazyLock::new(DashMap::new);
 static LAST_STREAM_INFO: LazyLock<DashMap<String, StreamInfo>> = LazyLock::new(DashMap::new);
 static PENDING_STREAM_INFO: LazyLock<DashMap<String, Option<StreamInfo>>> =
     LazyLock::new(DashMap::new);
@@ -1261,8 +1263,39 @@ fn normalize_stream_status_channel(channel: &str) -> String {
 pub fn set_cached_channel_live_status(channel: &str, is_live: bool) {
     let channel_key = normalize_stream_status_channel(channel);
     if !channel_key.is_empty() {
+        if !is_live {
+            STREAM_IDS.remove(&channel_key);
+        }
         STREAM_LIVE_STATUS.insert(channel_key, is_live);
     }
+}
+
+/// Twitch stream ids are decimal numbers. They name log files, so nothing else
+/// is accepted.
+pub fn is_twitch_stream_id(value: &str) -> bool {
+    (1..=32).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Remember which stream a live channel is on. An offline status forgets it.
+pub fn set_cached_channel_stream_id(channel: &str, stream_id: &str) {
+    let channel_key = normalize_stream_status_channel(channel);
+    if channel_key.is_empty() || !is_twitch_stream_id(stream_id) {
+        return;
+    }
+    if STREAM_IDS
+        .get(&channel_key)
+        .is_some_and(|known| **known == *stream_id)
+    {
+        return;
+    }
+    STREAM_IDS.insert(channel_key, Arc::from(stream_id));
+}
+
+/// The id of the stream `channel` is live with, when known.
+pub fn cached_channel_stream_id(channel: &str) -> Option<Arc<str>> {
+    STREAM_IDS
+        .get(&normalize_stream_status_channel(channel))
+        .map(|stream_id| Arc::clone(&stream_id))
 }
 
 pub fn get_cached_channel_live_status(channel: &str) -> bool {
@@ -1298,6 +1331,11 @@ async fn fetch_stream_info(channel: &str) -> Option<StreamInfo> {
     match crate::backend::twitch_api::get_stream_info(channel).await {
         Ok(Some(result)) => {
             set_cached_channel_live_status(channel, result.is_live);
+            if result.is_live
+                && let Some(stream_id) = &result.stream_id
+            {
+                set_cached_channel_stream_id(channel, stream_id);
+            }
             let info = StreamInfo {
                 title: result.title,
                 game_name: result.game_name,
@@ -1414,6 +1452,9 @@ async fn poll_stream_infos(channels: &[String]) -> Option<Vec<(String, StreamInf
         set_cached_channel_live_status(&key, info.is_live);
         LAST_STREAM_INFO.insert(key, info);
     }
+    for (key, stream_id) in poll.stream_ids {
+        set_cached_channel_stream_id(&key, &stream_id);
+    }
     Some(poll.by_channel)
 }
 
@@ -1423,6 +1464,8 @@ struct PolledStreamInfos {
     by_channel: Vec<(String, StreamInfo)>,
     /// The same infos by normalized login.
     by_login: HashMap<String, StreamInfo>,
+    /// Stream ids of the live logins.
+    stream_ids: Vec<(String, String)>,
     /// Offline logins whose title and category this poll fetched. Only these
     /// count as refreshed, so a failed or partial `/channels` answer is asked
     /// again on the next poll.
@@ -1439,10 +1482,14 @@ fn stream_infos_from_poll(
     previous: impl Fn(&str) -> Option<StreamInfo>,
 ) -> PolledStreamInfos {
     let mut by_login = HashMap::with_capacity(states.len());
+    let mut stream_ids = Vec::new();
     let mut metadata_fetched = Vec::new();
     for (login, state) in states {
         let info = match state {
-            crate::backend::twitch_api::PolledStreamState::Live(result) => {
+            crate::backend::twitch_api::PolledStreamState::Live(mut result) => {
+                if let Some(stream_id) = result.stream_id.take() {
+                    stream_ids.push((login.clone(), stream_id));
+                }
                 stream_info_from_result(result)
             }
             crate::backend::twitch_api::PolledStreamState::Offline(metadata) => {
@@ -1465,6 +1512,7 @@ fn stream_infos_from_poll(
     PolledStreamInfos {
         by_channel,
         by_login,
+        stream_ids,
         metadata_fetched,
     }
 }
@@ -1844,6 +1892,7 @@ mod stream_poll_tests {
 
     fn metadata(title: &str, game: Option<&str>) -> StreamInfoResult {
         StreamInfoResult {
+            stream_id: None,
             title: title.to_string(),
             game_name: game.map(str::to_string),
             viewer_count: 0,
@@ -1885,6 +1934,7 @@ mod stream_poll_tests {
     fn a_poll_serves_every_spelling_and_counts_only_fetched_metadata() {
         use crate::backend::twitch_api::PolledStreamState;
         let live = StreamInfoResult {
+            stream_id: Some("317164503771".to_string()),
             title: "live title".to_string(),
             game_name: None,
             viewer_count: 5,
@@ -1924,10 +1974,34 @@ mod stream_poll_tests {
         assert_eq!(by_channel["#Unfetched"].title, "kept title");
         assert_eq!(poll.by_login.len(), 3);
         assert_eq!(
+            poll.stream_ids,
+            [("livechan".to_string(), "317164503771".to_string())]
+        );
+        assert_eq!(
             poll.metadata_fetched,
             ["fetched"],
             "a login whose metadata did not come back is asked again next poll"
         );
+    }
+
+    #[test]
+    fn a_stream_id_is_kept_until_the_channel_goes_offline() {
+        let channel = "#Stream_Id_Test";
+        set_cached_channel_live_status(channel, true);
+        assert_eq!(cached_channel_stream_id(channel), None);
+
+        set_cached_channel_stream_id(channel, "../evil");
+        assert_eq!(cached_channel_stream_id(channel), None);
+
+        set_cached_channel_stream_id(channel, "1001");
+        set_cached_channel_live_status(channel, true);
+        assert_eq!(
+            cached_channel_stream_id("stream_id_test").as_deref(),
+            Some("1001")
+        );
+
+        set_cached_channel_live_status(channel, false);
+        assert_eq!(cached_channel_stream_id(channel), None);
     }
 
     #[test]

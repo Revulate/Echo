@@ -58,6 +58,8 @@ pub struct ReadableLogGlobalSearchResults {
     pub truncated: bool,
 }
 
+/// Folder inside a channel's log folder that holds its per-stream logs.
+pub(super) const STREAM_LOGS_DIR_NAME: &str = "streams";
 pub(super) const HISTORY_EXPORTS_DIR_NAME: &str = "exports";
 pub(super) const READABLE_LOG_HEADER_PREFIX: &str = "# Echo readable chat log for #";
 pub(super) const HISTORY_EXPORT_HEADER_PREFIX: &str = "# Echo history export for #";
@@ -232,11 +234,14 @@ pub(super) const READABLE_LOG_FLUSH_MAX_BUFFERED: usize = 256;
 pub(super) const READABLE_LOG_QUEUE_CAPACITY: usize = 10_000;
 /// Recently written lines per channel whose file offsets are kept for in-place redaction.
 pub(super) const READABLE_LOG_RECENT_LINES_PER_CHANNEL: usize = 2_048;
-/// Tail of a daily log searched for a deleted row the recent index no longer holds.
+/// Per-stream logs searched, newest first, for a deleted row the recent index
+/// no longer holds: the current stream and the one before it.
+pub(super) const READABLE_LOG_REDACT_SCAN_STREAMS: usize = 2;
+/// Tail of a log file searched for a deleted row the recent index no longer holds.
 pub(super) const READABLE_LOG_REDACT_SCAN_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) static READABLE_LOG_DROPPED_JOBS: AtomicU64 = AtomicU64::new(0);
 
-/// Where a recently written, id-tagged line sits in its daily log file.
+/// Where a recently written, id-tagged line sits in its log file.
 pub(super) struct ReadableLogRecentLine {
     pub(super) message_id: Box<str>,
     pub(super) path: Arc<Path>,
@@ -244,14 +249,26 @@ pub(super) struct ReadableLogRecentLine {
     pub(super) len: usize,
 }
 
-/// A channel's recently written line offsets, across its daily files.
+/// Which of a channel's log files a line is written to.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum ReadableLogFile {
+    /// Local day of the message timestamp.
+    Day(chrono::NaiveDate),
+    /// The extra per-stream copy, by Twitch stream id.
+    Stream(Arc<str>),
+}
+
+/// A channel's recently written line offsets, across its files.
 #[derive(Default)]
 pub(super) struct ReadableLogChannelFile {
     pub(super) recent: std::collections::VecDeque<ReadableLogRecentLine>,
+    /// The same for the per-stream copies. Every line in it is also a daily
+    /// line, so it reaches at least as far back as `recent`.
+    pub(super) recent_stream: std::collections::VecDeque<ReadableLogRecentLine>,
 }
 
 pub(super) type ReadableLogRecentIndex = FxHashMap<String, ReadableLogChannelFile>;
-pub(super) type ReadableLogPending = FxHashMap<(String, chrono::NaiveDate), Vec<String>>;
+pub(super) type ReadableLogPending = FxHashMap<(String, ReadableLogFile), Vec<String>>;
 
 #[allow(clippy::large_enum_variant)]
 pub(super) enum ReadableLogJob {
@@ -260,6 +277,8 @@ pub(super) enum ReadableLogJob {
         channel: String,
         /// Local day of the message timestamp, which picks the daily file.
         day: chrono::NaiveDate,
+        /// Set when the line also goes to that stream's own file.
+        stream_id: Option<Arc<str>>,
         line: String,
     },
     RecordDeleted {
@@ -267,6 +286,7 @@ pub(super) enum ReadableLogJob {
         message_id: String,
         sender_login: String,
         original: Option<ChatMessage>,
+        stream_id: Option<Arc<str>>,
     },
     Shutdown(std::sync::mpsc::Sender<()>),
 }
@@ -345,8 +365,22 @@ pub(super) fn readable_log_writer_loop(rx: crossbeam_channel::Receiver<ReadableL
             ))
         };
         match job {
-            Ok(ReadableLogJob::Append { channel, day, line }) => {
-                pending.entry((channel, day)).or_default().push(line);
+            Ok(ReadableLogJob::Append {
+                channel,
+                day,
+                stream_id,
+                line,
+            }) => {
+                if let Some(stream_id) = stream_id {
+                    pending
+                        .entry((channel.clone(), ReadableLogFile::Stream(stream_id)))
+                        .or_default()
+                        .push(line.clone());
+                }
+                pending
+                    .entry((channel, ReadableLogFile::Day(day)))
+                    .or_default()
+                    .push(line);
                 buffered += 1;
                 if buffered >= READABLE_LOG_FLUSH_MAX_BUFFERED {
                     flush_readable_log_buffers(&mut pending, &mut recent);
@@ -358,6 +392,7 @@ pub(super) fn readable_log_writer_loop(rx: crossbeam_channel::Receiver<ReadableL
                 message_id,
                 sender_login,
                 original,
+                stream_id,
             }) => {
                 flush_readable_log_buffers(&mut pending, &mut recent);
                 buffered = 0;
@@ -366,6 +401,7 @@ pub(super) fn readable_log_writer_loop(rx: crossbeam_channel::Receiver<ReadableL
                     &message_id,
                     &sender_login,
                     original.as_ref(),
+                    stream_id.as_deref(),
                     &mut recent,
                 );
             }
@@ -426,18 +462,36 @@ pub(super) fn flush_readable_log_buffers(
         pending.clear();
         return;
     };
-    let extension = readable_log_extension();
+    write_readable_log_buffers(&log_dir, &readable_log_extension(), pending, recent);
+}
 
-    for ((channel_name, day), lines) in pending.drain() {
+pub(super) fn write_readable_log_buffers(
+    log_dir: &Path,
+    extension: &str,
+    pending: &mut ReadableLogPending,
+    recent: &mut ReadableLogRecentIndex,
+) {
+    for ((channel_name, log_file), lines) in pending.drain() {
         if lines.is_empty() {
             continue;
         }
-        let path = readable_log_day_path(&log_dir, &channel_name, &extension, day);
+        let path = match &log_file {
+            ReadableLogFile::Day(day) => {
+                readable_log_day_path(log_dir, &channel_name, extension, *day)
+            }
+            ReadableLogFile::Stream(stream_id) => {
+                readable_log_stream_path(log_dir, &channel_name, extension, stream_id)
+            }
+        };
         let Some((file, mut offset)) = open_readable_log_day_file(&path, &channel_name) else {
             continue;
         };
         let shared_path: Arc<Path> = Arc::from(path.as_path());
         let channel_file = recent.entry(channel_name).or_default();
+        let recent_lines = match log_file {
+            ReadableLogFile::Day(_) => &mut channel_file.recent,
+            ReadableLogFile::Stream(_) => &mut channel_file.recent_stream,
+        };
 
         let mut writer = std::io::BufWriter::new(file);
         for line in &lines {
@@ -448,14 +502,14 @@ pub(super) fn flush_readable_log_buffers(
                     path.display(),
                     error
                 );
-                channel_file.recent.clear();
+                recent_lines.clear();
                 break;
             }
             if let Some(message_id) = extract_log_message_id(line) {
-                if channel_file.recent.len() >= READABLE_LOG_RECENT_LINES_PER_CHANNEL {
-                    channel_file.recent.pop_front();
+                if recent_lines.len() >= READABLE_LOG_RECENT_LINES_PER_CHANNEL {
+                    recent_lines.pop_front();
                 }
-                channel_file.recent.push_back(ReadableLogRecentLine {
+                recent_lines.push_back(ReadableLogRecentLine {
                     message_id: message_id.into_boxed_str(),
                     path: Arc::clone(&shared_path),
                     offset,
@@ -465,7 +519,7 @@ pub(super) fn flush_readable_log_buffers(
             offset += line.len() as u64 + 1;
         }
         if let Err(error) = writer.flush() {
-            channel_file.recent.clear();
+            recent_lines.clear();
             rate_limited_flush_warn(&path, error);
         }
     }
@@ -484,8 +538,32 @@ pub(super) fn readable_log_day_path(
         .join(format!("{channel_name}-{day}.{extension}"))
 }
 
-/// Open a daily log for appending, writing its header when new, and return the
-/// byte offset where the next line starts.
+/// `<log dir>/<channel>/streams/<channel>-<stream id>.<ext>`: the extra copy of
+/// one stream's lines. It sits a folder below the daily logs, which hold the
+/// same lines, so searches and previews read each line once.
+pub(super) fn readable_log_stream_path(
+    log_dir: &Path,
+    channel_name: &str,
+    extension: &str,
+    stream_id: &str,
+) -> PathBuf {
+    log_dir
+        .join(channel_name)
+        .join(STREAM_LOGS_DIR_NAME)
+        .join(format!("{channel_name}-{stream_id}.{extension}"))
+}
+
+/// The stream a line for `channel` belongs to, when per-stream logs are on and
+/// the channel is known to be live.
+pub(super) fn readable_log_stream_id(channel: &str) -> Option<Arc<str>> {
+    if !crate::backend::settings::get_log_by_stream_id() {
+        return None;
+    }
+    crate::backend::bridge::cached_channel_stream_id(channel)
+}
+
+/// Open a daily or per-stream log for appending, writing its header when new,
+/// and return the byte offset where the next line starts.
 pub(super) fn open_readable_log_day_file(
     path: &Path,
     channel_name: &str,
@@ -570,6 +648,7 @@ pub fn record_readable_deleted_message(
         message_id: message_id.to_string(),
         sender_login: sender_login.to_string(),
         original: original.cloned(),
+        stream_id: readable_log_stream_id(channel),
     });
 }
 
@@ -619,12 +698,13 @@ pub(crate) fn shutdown_readable_chat_logs(timeout: std::time::Duration) -> bool 
 /// When deleted-message logging is disabled, the deleted row is overwritten in
 /// place with a same-length redacted placeholder: found through the recent
 /// offset index, or else by scanning the tail of the message's daily file and
-/// the day before it.
+/// the day before it. Its per-stream copy is redacted the same way.
 pub(super) fn record_readable_deleted_message_blocking(
     channel: &str,
     message_id: &str,
     sender_login: &str,
     original: Option<&ChatMessage>,
+    stream_id: Option<&str>,
     recent: &mut ReadableLogRecentIndex,
 ) {
     let _io_guard = history_cache_io_guard();
@@ -634,31 +714,20 @@ pub(super) fn record_readable_deleted_message_blocking(
 
     let channel_name = sanitize_export_file_stem(channel.trim_start_matches('#'));
     let extension = readable_log_extension();
-    let path = readable_log_day_path(
-        &log_dir,
-        &channel_name,
-        &extension,
-        Local::now().date_naive(),
-    );
 
     if !crate::backend::settings::get_log_deleted_messages() {
-        let redacted = redact_recent_readable_log_line(recent.get_mut(&channel_name), message_id)
-            .and_then(|found| {
-                if found {
-                    return Ok(true);
-                }
-                let day = original.map_or_else(
-                    || Local::now().date_naive(),
-                    |message| readable_log_day(message.timestamp),
-                );
-                for day in [Some(day), day.pred_opt()].into_iter().flatten() {
-                    let day_path = readable_log_day_path(&log_dir, &channel_name, &extension, day);
-                    if redact_readable_log_tail(&day_path, message_id)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            });
+        let day = original.map_or_else(
+            || Local::now().date_naive(),
+            |message| readable_log_day(message.timestamp),
+        );
+        let redacted = redact_deleted_readable_log_line(
+            &log_dir,
+            &channel_name,
+            &extension,
+            day,
+            message_id,
+            recent.get_mut(&channel_name),
+        );
         match redacted {
             Ok(true) => {}
             Ok(false) => {
@@ -681,19 +750,95 @@ pub(super) fn record_readable_deleted_message_blocking(
         }
     }
 
-    let Some((mut file, _)) = open_readable_log_day_file(&path, &channel_name) else {
-        return;
-    };
-
     let marker = format_readable_delete_log_line(message_id, sender_login, original);
-    if let Err(error) = writeln!(file, "{marker}") {
-        crate::log_net!(
-            warn,
-            "Failed to append readable delete log '{}': {}",
-            path.display(),
-            error
-        );
+    let day_path = readable_log_day_path(
+        &log_dir,
+        &channel_name,
+        &extension,
+        Local::now().date_naive(),
+    );
+    let stream_path = stream_id
+        .map(|stream_id| readable_log_stream_path(&log_dir, &channel_name, &extension, stream_id));
+    for path in std::iter::once(day_path).chain(stream_path) {
+        let Some((mut file, _)) = open_readable_log_day_file(&path, &channel_name) else {
+            continue;
+        };
+        if let Err(error) = writeln!(file, "{marker}") {
+            crate::log_net!(
+                warn,
+                "Failed to append readable delete log '{}': {}",
+                path.display(),
+                error
+            );
+        }
     }
+}
+
+/// Redact a deleted message in the channel's daily log and in its per-stream
+/// copy. Returns whether the daily log held it.
+pub(super) fn redact_deleted_readable_log_line(
+    log_dir: &Path,
+    channel_name: &str,
+    extension: &str,
+    day: chrono::NaiveDate,
+    message_id: &str,
+    recent: Option<&mut ReadableLogChannelFile>,
+) -> Result<bool, String> {
+    // Both copies are always tried: an error in one file must not leave the
+    // text in the other.
+    if let Some(recent) = recent {
+        let stream = redact_recent_readable_log_line(&mut recent.recent_stream, message_id);
+        let daily = redact_recent_readable_log_line(&mut recent.recent, message_id);
+        stream?;
+        if daily? {
+            return Ok(true);
+        }
+    }
+    let stream =
+        redact_first_readable_log_tail(newest_stream_log_paths(log_dir, channel_name), message_id);
+    let daily = redact_first_readable_log_tail(
+        [Some(day), day.pred_opt()]
+            .into_iter()
+            .flatten()
+            .map(|day| readable_log_day_path(log_dir, channel_name, extension, day)),
+        message_id,
+    );
+    stream?;
+    daily
+}
+
+/// Redact the row in the first of `paths` that holds it.
+fn redact_first_readable_log_tail(
+    paths: impl IntoIterator<Item = PathBuf>,
+    message_id: &str,
+) -> Result<bool, String> {
+    for path in paths {
+        if redact_readable_log_tail(&path, message_id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The channel's most recently written per-stream logs.
+fn newest_stream_log_paths(log_dir: &Path, channel_name: &str) -> Vec<PathBuf> {
+    let streams_dir = log_dir.join(channel_name).join(STREAM_LOGS_DIR_NAME);
+    let Ok(entries) = std::fs::read_dir(streams_dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| is_readable_stream_log_file_name(channel_name, name))
+        {
+            push_readable_log_file(&mut files, &entry);
+        }
+    }
+    files.sort_unstable_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    files.truncate(READABLE_LOG_REDACT_SCAN_STREAMS);
+    files.into_iter().map(|(_, path)| path).collect()
 }
 
 /// Export the newest persisted channel history cache file as readable text.
@@ -757,14 +902,19 @@ impl ClearedFiles {
 /// Delete the readable channel logs Echo wrote. The log folder is user-chosen
 /// and may hold other files, so only files that are both Echo-named and start
 /// with Echo's log header are touched: daily logs
-/// `<channel>/<channel>-YYYY-MM-DD.<ext>`, and legacy top-level `<channel>.<ext>`
-/// files. A file that cannot be removed is counted and skipped.
+/// `<channel>/<channel>-YYYY-MM-DD.<ext>`, per-stream logs
+/// `<channel>/streams/<channel>-<stream id>.<ext>`, and legacy top-level
+/// `<channel>.<ext>` files. A file that cannot be removed is counted and skipped.
 pub fn clear_readable_logs() -> Result<ClearedFiles, String> {
     let _io_guard = history_cache_io_guard();
     let Some(log_dir) = readable_log_dir_path() else {
         return Ok(ClearedFiles::default());
     };
-    let Some(entries) = read_dir_if_exists(&log_dir)? else {
+    clear_readable_logs_in(&log_dir)
+}
+
+pub(super) fn clear_readable_logs_in(log_dir: &Path) -> Result<ClearedFiles, String> {
+    let Some(entries) = read_dir_if_exists(log_dir)? else {
         return Ok(ClearedFiles::default());
     };
     let mut cleared = ClearedFiles::default();
@@ -778,28 +928,12 @@ pub fn clear_readable_logs() -> Result<ClearedFiles, String> {
             let Some(channel) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let Ok(channel_entries) = std::fs::read_dir(&path) else {
-                continue;
-            };
-            let removed_before = cleared.removed;
-            for channel_entry in channel_entries.flatten() {
-                let day_path = channel_entry.path();
-                let is_day_log = channel_entry
-                    .file_type()
-                    .is_ok_and(|file_type| file_type.is_file())
-                    && channel_entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| is_readable_day_log_file_name(&channel, name))
-                    && file_starts_with(&day_path, READABLE_LOG_HEADER_PREFIX);
-                if is_day_log {
-                    cleared.remove(&day_path);
-                }
-            }
-            if cleared.removed > removed_before {
-                // Only succeeds when the channel folder is now empty.
-                let _ = std::fs::remove_dir(&path);
-            }
+            clear_named_logs(&path.join(STREAM_LOGS_DIR_NAME), &mut cleared, |name| {
+                is_readable_stream_log_file_name(&channel, name)
+            });
+            clear_named_logs(&path, &mut cleared, |name| {
+                is_readable_day_log_file_name(&channel, name)
+            });
         } else if file_type.is_file()
             && has_readable_log_extension(&path)
             && file_starts_with(&path, READABLE_LOG_HEADER_PREFIX)
@@ -809,6 +943,28 @@ pub fn clear_readable_logs() -> Result<ClearedFiles, String> {
     }
 
     Ok(cleared)
+}
+
+/// Delete the files in `dir` that `is_log_name` accepts and that start with
+/// Echo's log header, then the folder itself if that emptied it.
+fn clear_named_logs(dir: &Path, cleared: &mut ClearedFiles, is_log_name: impl Fn(&str) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let removed_before = cleared.removed;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_log = entry.file_type().is_ok_and(|file_type| file_type.is_file())
+            && entry.file_name().to_str().is_some_and(&is_log_name)
+            && file_starts_with(&path, READABLE_LOG_HEADER_PREFIX);
+        if is_log {
+            cleared.remove(&path);
+        }
+    }
+    if cleared.removed > removed_before {
+        // Only succeeds when the folder is now empty.
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 /// Delete the text exports Echo wrote to the history exports folder. A file
@@ -849,18 +1005,24 @@ pub(super) fn read_dir_if_exists(dir: &Path) -> Result<Option<std::fs::ReadDir>,
 
 /// `<channel>-YYYY-MM-DD.<log|txt>` inside the `<channel>` folder.
 pub(super) fn is_readable_day_log_file_name(channel: &str, file_name: &str) -> bool {
-    let Some(rest) = file_name
-        .strip_prefix(channel)
-        .and_then(|rest| rest.strip_prefix('-'))
-    else {
-        return false;
-    };
-    let Some((day, extension)) = rest.rsplit_once('.') else {
-        return false;
-    };
-    matches!(extension.to_ascii_lowercase().as_str(), "log" | "txt")
-        && day.len() == 10
-        && chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok()
+    readable_log_file_name_suffix(channel, file_name).is_some_and(|day| {
+        day.len() == 10 && chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok()
+    })
+}
+
+/// `<channel>-<stream id>.<log|txt>` inside the `<channel>/streams` folder.
+pub(super) fn is_readable_stream_log_file_name(channel: &str, file_name: &str) -> bool {
+    readable_log_file_name_suffix(channel, file_name)
+        .is_some_and(crate::backend::bridge::is_twitch_stream_id)
+}
+
+/// The part of `<channel>-<part>.<log|txt>` that names the day or stream.
+fn readable_log_file_name_suffix<'a>(channel: &str, file_name: &'a str) -> Option<&'a str> {
+    let (part, extension) = file_name
+        .strip_prefix(channel)?
+        .strip_prefix('-')?
+        .rsplit_once('.')?;
+    matches!(extension.to_ascii_lowercase().as_str(), "log" | "txt").then_some(part)
 }
 
 /// `<stem>.txt` where the stem is what `sanitize_export_file_stem` produces.
@@ -1255,21 +1417,17 @@ pub(super) fn format_readable_delete_log_line(
 /// Overwrite a recently appended row in place, keeping its byte length so no other
 /// row moves and the file is never rewritten.
 pub(super) fn redact_recent_readable_log_line(
-    channel_file: Option<&mut ReadableLogChannelFile>,
+    recent: &mut std::collections::VecDeque<ReadableLogRecentLine>,
     message_id: &str,
 ) -> Result<bool, String> {
-    let Some(channel_file) = channel_file else {
-        return Ok(false);
-    };
     let message_id = log_field_value(message_id);
-    let Some(index) = channel_file
-        .recent
+    let Some(index) = recent
         .iter()
         .rposition(|line| *line.message_id == *message_id)
     else {
         return Ok(false);
     };
-    let Some(entry) = channel_file.recent.remove(index) else {
+    let Some(entry) = recent.remove(index) else {
         return Ok(false);
     };
 

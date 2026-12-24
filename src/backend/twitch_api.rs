@@ -1011,6 +1011,7 @@ mod live_logins_helix_url_tests {
 
     fn stream_row(login: &str, stream_type: &str, game: &str) -> StreamData {
         StreamData {
+            id: String::new(),
             user_login: login.to_string(),
             game_name: game.to_string(),
             stream_type: stream_type.to_string(),
@@ -1036,6 +1037,7 @@ mod live_logins_helix_url_tests {
         let mut metadata = HashMap::from([(
             "offchan".to_string(),
             StreamInfoResult {
+                stream_id: None,
                 title: "configured".to_string(),
                 game_name: Some("Chess".to_string()),
                 viewer_count: 0,
@@ -2380,6 +2382,8 @@ struct ChannelData {
 
 #[derive(Deserialize, Debug)]
 struct StreamData {
+    #[serde(default)]
+    id: String,
     user_login: String,
     game_name: String,
     #[serde(rename = "type")]
@@ -2392,6 +2396,9 @@ struct StreamData {
 
 /// Stream info result
 pub struct StreamInfoResult {
+    /// Twitch's id of the live stream; `None` while offline or when the source
+    /// did not send one.
+    pub stream_id: Option<String>,
     pub title: String,
     pub game_name: Option<String>,
     pub viewer_count: u32,
@@ -2430,6 +2437,7 @@ pub async fn get_stream_info(username: &str) -> Result<Option<StreamInfoResult>,
 
     if let Some(stream) = data.data.first() {
         Ok(Some(StreamInfoResult {
+            stream_id: non_empty_trimmed_string(&stream.id),
             title: stream.title.clone(),
             game_name: if stream.game_name.is_empty() {
                 None
@@ -2487,6 +2495,7 @@ pub async fn get_stream_info_helix(
 
     if let Some(stream) = data.data.first() {
         Ok(Some(StreamInfoResult {
+            stream_id: non_empty_trimmed_string(&stream.id),
             title: stream.title.clone(),
             game_name: if stream.game_name.is_empty() {
                 None
@@ -2545,6 +2554,7 @@ async fn get_offline_channel_info_helix(
         .ok_or_else(|| format!("Offline channel metadata not found: {}", username))?;
 
     Ok(StreamInfoResult {
+        stream_id: None,
         title: channel.title,
         game_name: if channel.game_name.trim().is_empty() {
             None
@@ -2568,6 +2578,7 @@ pub enum PolledStreamState {
 
 fn stream_info_from_helix(stream: StreamData) -> StreamInfoResult {
     StreamInfoResult {
+        stream_id: non_empty_trimmed_string(&stream.id),
         game_name: (!stream.game_name.is_empty()).then_some(stream.game_name),
         viewer_count: stream.viewer_count,
         started_at: parse_iso8601_to_unix(&stream.started_at),
@@ -2729,6 +2740,7 @@ async fn fetch_offline_channel_infos_helix(
                 infos.insert(
                     login.clone(),
                     StreamInfoResult {
+                        stream_id: None,
                         game_name: (!row.game_name.trim().is_empty()).then_some(row.game_name),
                         title: row.title,
                         viewer_count: 0,
