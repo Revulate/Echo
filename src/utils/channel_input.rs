@@ -1,11 +1,13 @@
 //! Normalization of what a user types into a channel chooser.
 
-/// twitch.tv paths whose next segment is the channel.
+/// twitch.tv paths that come before the channel, alone or combined as in
+/// `popout/moderator/<channel>`.
 const CHANNEL_PATH_PREFIXES: &[&str] = &["popout/", "moderator/", "embed/", "subs/"];
 
 /// First twitch.tv path segments that are site pages, not channels.
 const NON_CHANNEL_PATHS: &[&str] = &[
     "bits",
+    "clip",
     "collections",
     "directory",
     "downloads",
@@ -77,7 +79,7 @@ pub fn normalize_channel_input(raw: &str) -> Result<String, ChannelInputError> {
             break;
         }
     }
-    if let Some(channel_path) = CHANNEL_PATH_PREFIXES
+    while let Some(channel_path) = CHANNEL_PATH_PREFIXES
         .iter()
         .find_map(|prefix| rest.strip_prefix(prefix))
     {
@@ -185,6 +187,13 @@ mod tests {
             ("https://go.twitch.tv/xqc", Some("xqc")),
             ("https://WWW.Twitch.TV/xqc/videos?filter=all", Some("xqc")),
             ("https://www.twitch.tv/popout/xqc/chat", Some("xqc")),
+            (
+                "https://www.twitch.tv/popout/moderator/xqc/chat",
+                Some("xqc"),
+            ),
+            ("https://www.twitch.tv/xqc/clip/SomeSlug", Some("xqc")),
+            ("https://m.twitch.tv/clip/SomeSlug", None),
+            ("https://www.twitch.tv/popout/", None),
             ("https://www.twitch.tv/", None),
             ("https://www.twitch.tv/videos/123456", None),
             ("https://www.twitch.tv/directory/category/chess", None),
