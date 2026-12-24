@@ -6138,7 +6138,7 @@ pub fn filter_highlight_variables() -> Option<echo_core::filter_expression::Cost
 pub fn match_highlight_rule_for_targets(
     message: &str,
     sender_login: &str,
-    badges: &[String],
+    badges: &[Arc<str>],
     targets: &[HighlightRuleTarget],
 ) -> Option<MatchedHighlightRule> {
     match_highlight_rule_for_targets_with_context(message, sender_login, badges, targets, None)
@@ -6147,7 +6147,7 @@ pub fn match_highlight_rule_for_targets(
 pub fn match_highlight_rule_for_targets_with_context(
     message: &str,
     sender_login: &str,
-    badges: &[String],
+    badges: &[Arc<str>],
     targets: &[HighlightRuleTarget],
     filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
 ) -> Option<MatchedHighlightRule> {
@@ -6182,7 +6182,7 @@ pub struct HighlightRuleEffects {
 pub fn match_highlight_rule_effects_for_targets(
     message: &str,
     sender_login: &str,
-    badges: &[String],
+    badges: &[Arc<str>],
     targets: &[HighlightRuleTarget],
 ) -> Option<HighlightRuleEffects> {
     match_highlight_rule_effects_for_targets_with_context(
@@ -6197,7 +6197,7 @@ pub fn match_highlight_rule_effects_for_targets(
 pub fn match_highlight_rule_effects_for_targets_with_context(
     message: &str,
     sender_login: &str,
-    badges: &[String],
+    badges: &[Arc<str>],
     targets: &[HighlightRuleTarget],
     filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
 ) -> Option<HighlightRuleEffects> {
@@ -6242,7 +6242,7 @@ impl HighlightRuleSet {
         &self,
         message: &str,
         sender_login: &str,
-        badges: &[String],
+        badges: &[Arc<str>],
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
     ) -> Option<MatchedHighlightRule> {
@@ -6260,7 +6260,7 @@ impl HighlightRuleSet {
         &self,
         message: &str,
         sender_login: &str,
-        badges: &[String],
+        badges: &[Arc<str>],
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
         filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
@@ -6280,7 +6280,7 @@ impl HighlightRuleSet {
         &self,
         message: &str,
         sender_login: &str,
-        badges: &[String],
+        badges: &[Arc<str>],
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
     ) -> Option<HighlightRuleEffects> {
@@ -6298,7 +6298,7 @@ impl HighlightRuleSet {
         &self,
         message: &str,
         sender_login: &str,
-        badges: &[String],
+        badges: &[Arc<str>],
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
         filter_ctx: Option<&echo_core::filter_expression::FilterContext>,

@@ -32,6 +32,9 @@ fn history_knows_variable(name: &str) -> bool {
     )
 }
 
+/// Badges as `name/version` keys.
+type BadgeKeys = smallvec::SmallVec<[Arc<str>; 4]>;
+
 /// The Twitch badges of a sender, from the `badges`, `source-badges` and
 /// `badge-info` tags.
 pub(crate) struct SenderBadges<'a> {
@@ -66,25 +69,20 @@ impl<'a> SenderBadges<'a> {
     }
 
     /// The sender's badges in this channel as `name/version` keys.
-    pub(crate) fn keys(&self) -> smallvec::SmallVec<[Arc<str>; 4]> {
+    fn keys(&self) -> BadgeKeys {
         self.own
             .iter()
             .map(|(name, version)| format_badge(name, version))
             .collect()
     }
 
-    /// Every `name/version` key a badge highlight rule can match.
-    fn highlight_keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = Vec::with_capacity(self.own.len() + self.source.len());
-        keys.extend(
-            self.own
-                .iter()
-                .map(|(name, version)| format_badge(name, version).to_string()),
-        );
+    /// Every `name/version` key a badge highlight rule can match: the sender's
+    /// `own` keys, as [`Self::keys`] built them, and the source channel's.
+    fn highlight_keys(&self, own: &BadgeKeys) -> BadgeKeys {
+        let mut keys = own.clone();
         for (name, version) in &self.source {
-            let key = format_badge(name, version).to_string();
-            if !keys.contains(&key) {
-                keys.push(key);
+            if !self.own.contains(&(*name, *version)) {
+                keys.push(format_badge(name, version));
             }
         }
         keys
@@ -112,6 +110,8 @@ impl<'a> SenderBadges<'a> {
 /// What the tags of a PRIVMSG say about it.
 pub(crate) struct PrivmsgTagFacts<'a> {
     pub(crate) badges: SenderBadges<'a>,
+    /// The keys of `badges` in this channel, which the row shows.
+    pub(crate) badge_keys: BadgeKeys,
     pub(crate) bits_amount: u32,
     /// Channel point custom reward attached to the message, or empty.
     pub(crate) reward_id: &'a str,
@@ -126,8 +126,10 @@ pub(crate) struct PrivmsgTagFacts<'a> {
 
 impl<'a> PrivmsgTagFacts<'a> {
     pub(crate) fn read(tags: &'a IRCTags) -> Self {
+        let badges = SenderBadges::read(tags);
         Self {
-            badges: SenderBadges::read(tags),
+            badge_keys: badges.keys(),
+            badges,
             bits_amount: tag(tags, "bits")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0),
@@ -234,7 +236,7 @@ pub(crate) struct PrivmsgOutcome {
 pub(crate) struct PrivmsgRules<'a, 't> {
     facts: PrivmsgFacts<'a, 't>,
     blacklisted_sender: bool,
-    badge_keys: Vec<String>,
+    badge_keys: BadgeKeys,
     /// Built only when a filter or a filter highlight rule reads it.
     filter_ctx: Option<TestContext>,
     filters: PrivmsgFilterOutcome,
@@ -245,9 +247,9 @@ impl<'a, 't> PrivmsgRules<'a, 't> {
         let blacklisted_sender =
             crate::backend::settings::is_highlight_blacklisted_user(facts.sender_login);
         let badge_keys = if blacklisted_sender {
-            Vec::new()
+            BadgeKeys::new()
         } else {
-            facts.tags.badges.highlight_keys()
+            facts.tags.badges.highlight_keys(&facts.tags.badge_keys)
         };
         let exclude_from_filters = facts.relation.own_sender
             && crate::backend::settings::get_exclude_user_messages_from_filter();
@@ -372,7 +374,7 @@ impl<'a, 't> PrivmsgRules<'a, 't> {
 fn privmsg_filter_context(
     facts: &PrivmsgFacts<'_, '_>,
     blacklisted_sender: bool,
-    badge_keys: &[String],
+    badge_keys: &[Arc<str>],
     costly: crate::backend::filters::CostlyVariables,
 ) -> TestContext {
     let tags = facts.tags;
@@ -866,7 +868,10 @@ mod tests {
             .collect(),
         );
         let badges = SenderBadges::read(&tags);
-        assert_eq!(badges.keys().as_slice(), ["vip/1".into()]);
-        assert_eq!(badges.highlight_keys(), ["vip/1", "moderator/1"]);
+        let own = badges.keys();
+        assert_eq!(own.as_slice(), ["vip/1".into()]);
+        let keys = badges.highlight_keys(&own);
+        assert_eq!(keys.as_slice(), ["vip/1".into(), "moderator/1".into()]);
+        assert!(Arc::ptr_eq(&keys[0], &own[0]), "built once per message");
     }
 }

@@ -149,7 +149,7 @@ impl CompiledHighlightRules {
         &self,
         message: &str,
         sender_login: &str,
-        badges: &[String],
+        badges: &[Arc<str>],
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
         filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
@@ -170,7 +170,7 @@ impl CompiledHighlightRules {
         &self,
         message: &str,
         sender_login: &str,
-        badges: &[String],
+        badges: &[Arc<str>],
         targets: &[HighlightRuleTarget],
         is_self_sender: bool,
         filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
@@ -229,7 +229,7 @@ impl CompiledHighlightRule {
         &self,
         message: &str,
         sender_login: &str,
-        badges: &[String],
+        badges: &[Arc<str>],
         is_self_sender: bool,
         filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
     ) -> Option<Option<String>> {
@@ -256,14 +256,12 @@ impl CompiledHighlightRule {
                 badges
                     .iter()
                     .find(|badge| badge_matches(candidate, badge, *case_sensitive))
-                    .cloned()
-                    .map(Some)
+                    .map(|badge| Some(badge.to_string()))
             }),
             HighlightMatcher::BadgeRegex(regex) => badges
                 .iter()
                 .find(|badge| regex.is_match(badge))
-                .cloned()
-                .map(Some),
+                .map(|badge| Some(badge.to_string())),
             HighlightMatcher::Filter(expr) => {
                 let ctx = filter_ctx?;
                 expr.evaluate(ctx)
@@ -419,7 +417,7 @@ pub(super) fn rule_produces_origin(
                 })
         }
         HighlightRuleKind::Badge => {
-            let badges = [origin.value.to_owned()];
+            let badges = [Arc::from(origin.value)];
             rule.target == HighlightRuleTarget::Badge
                 && CompiledHighlightRule::from_rule(rule).is_some_and(|compiled| {
                     compiled.matches("", "", &badges, false, None).is_some()
@@ -435,7 +433,7 @@ pub(super) fn filter_variables() -> Option<CostlyVariables> {
 pub(super) fn match_rule_for_targets(
     message: &str,
     sender_login: &str,
-    badges: &[String],
+    badges: &[Arc<str>],
     targets: &[HighlightRuleTarget],
     current_user: &str,
     filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
@@ -455,7 +453,7 @@ pub(super) fn match_rule_for_targets(
 pub(super) fn match_effects_for_targets(
     message: &str,
     sender_login: &str,
-    badges: &[String],
+    badges: &[Arc<str>],
     targets: &[HighlightRuleTarget],
     current_user: &str,
     filter_ctx: Option<&echo_core::filter_expression::FilterContext>,
@@ -649,7 +647,7 @@ mod tests {
             .first_match(
                 "ignored",
                 "sender",
-                &["subscriber/12".to_owned()],
+                &["subscriber/12".into()],
                 &[HighlightRuleTarget::Badge],
                 false,
                 None,

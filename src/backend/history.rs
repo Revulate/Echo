@@ -710,7 +710,7 @@ fn convert_irc_message(
                 display_name: display_name_arc,
                 content: clean_content.into(),
                 color: color.map(|c| std::sync::Arc::from(c.as_str())),
-                badges: tag_facts.badges.keys(),
+                badges: tag_facts.badge_keys.clone(),
                 timestamp,
                 slots,
                 structure_hash,

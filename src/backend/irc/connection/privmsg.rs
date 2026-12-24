@@ -378,7 +378,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         display_name: display_name_arc,
         content: content.into(),
         color: color.clone(),
-        badges: tag_facts.badges.keys(),
+        badges: tag_facts.badge_keys.clone(),
         timestamp,
         slots,
         structure_hash,

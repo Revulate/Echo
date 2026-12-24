@@ -12,6 +12,7 @@ use super::models::HighlightType;
 use super::settings::{HighlightRuleEffects, HighlightRuleTarget, MatchedHighlightRule};
 use super::sound_events::sound_for_highlight_type;
 use super::sounds::{SOUND_STORE, SoundEventType};
+use std::sync::Arc;
 
 /// Targets of the first configured match, in match order.
 pub const CUSTOM_RULE_TARGETS: [HighlightRuleTarget; 3] = [
@@ -534,17 +535,18 @@ pub fn test_highlight_sample(sample: &HighlightSample) -> HighlightTestOutcome {
         &super::filters_replace::TwitchEmotePositionMap::default(),
     )
     .map_or(clean_text, |(text, _)| text);
-    let badges: Vec<String> = sample
+    let badges: Vec<Arc<str>> = sample
         .badges
         .iter()
         .filter_map(|badge| sample_badge_key(badge))
+        .map(Arc::from)
         .collect();
     let badge_names: Vec<&str> = badges
         .iter()
         .map(|badge| {
             badge
                 .split_once('/')
-                .map_or(badge.as_str(), |(name, _)| name)
+                .map_or(badge.as_ref(), |(name, _)| name)
         })
         .collect();
 
@@ -1066,7 +1068,7 @@ mod tests {
         signals: PrivmsgHighlightSignals<'_>,
     ) -> PrivmsgHighlightDecision {
         let set = crate::backend::settings::HighlightRuleSet::from_rules(rules);
-        let badges = ["vip/1".to_string()];
+        let badges = [Arc::from("vip/1")];
         let matched = |targets: &[HighlightRuleTarget]| {
             set.match_for_targets("hello", "friend", &badges, targets, false)
         };
