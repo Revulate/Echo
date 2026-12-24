@@ -65,6 +65,11 @@ impl ChatState {
         }
     }
 
+    /// Append rows and emit [`ChatStateEvent::Added`] without `cx.notify()`:
+    /// every `ChatView` render reads this entity, so a notify would draw the
+    /// window for each arrival, also when paced reveal holds the row back and
+    /// nothing on screen changes. Whatever has to follow new rows subscribes
+    /// to the event and decides for itself.
     pub fn update_messages_reactive(
         &mut self,
         new_messages: Vec<ChatMessage>,
@@ -78,7 +83,6 @@ impl ChatState {
             return false;
         }
         cx.emit(ChatStateEvent::Added);
-        cx.notify();
         true
     }
 

@@ -335,8 +335,9 @@ impl ChatBackend {
         any_updates
     }
 
-    /// Process observer events using reactive methods (emits events + notifies)
-    /// Batches consecutive NewMessage events to reduce cx.notify() calls
+    /// Process observer events using the reactive methods, which emit
+    /// [`crate::state::ChatStateEvent`]s; appended rows are announced by event
+    /// only. Batches consecutive NewMessage events into one append.
     fn process_observer_events_reactive(
         state: &mut ChatState,
         observer: &ChatStateObserver,

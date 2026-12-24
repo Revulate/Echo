@@ -319,11 +319,13 @@ impl SplitLeafView {
         view
     }
 
+    /// Clears the empty-pane status when the channel's first rows arrive. Rows
+    /// are announced by event only: appending them does not notify observers.
     fn observe_empty_chat(
         chat: &Entity<crate::state::ChatState>,
         cx: &mut Context<Self>,
     ) -> Subscription {
-        cx.observe(chat, |view, chat, cx| {
+        cx.subscribe(chat, |view, chat, _: &crate::state::ChatStateEvent, cx| {
             if !chat.read(cx).messages.is_empty()
                 && let Some(watch) = view.empty_chat.take()
                 && watch.state.is_some()

@@ -190,7 +190,10 @@ flowchart TD
   While a split follows live chat, paced reveal
   (`echo_core::reveal_pacer`) holds the newest rows back; a sync whose
   visible rows are the shown ones, row for row by pointer, keeps the list the
-  canvas has. The canvas applies an append, a history prepend, and a drop of
+  canvas has. Appended rows reach the views as `ChatStateEvent::Added` only:
+  `ChatState` does not notify for them, because every `ChatView` render reads
+  it and the notify would draw the window for a held row too. The canvas
+  applies an append, a history prepend, and a drop of
   rows from the front with or without an append (a rotation at the buffer
   cap, or front rows removed) incrementally (`painter/message_delta.rs`),
   shifting its row-index state (prepared paint rows, emote-preload, embed,
