@@ -10,8 +10,9 @@ use crate::components::chat::chat_settings_bar::{
     active_room_state_label_count, clear_chat_settings_tooltips,
 };
 use crate::components::overlays::{
-    clear_global_tooltip, clear_global_tooltip_if_source, ensure_global_tooltip_animation_waker,
-    render_global_tooltip_overlay, update_global_tooltip_position, window_has_global_tooltip,
+    ContextMenu, ContextMenuState, clear_global_tooltip, clear_global_tooltip_if_source,
+    context_menu_layer, ensure_global_tooltip_animation_waker, render_global_tooltip_overlay,
+    update_global_tooltip_position, window_has_global_tooltip,
 };
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Input, InputEvent, InputState};
@@ -31,10 +32,11 @@ const FIXTURE_POPUP_WIDTH: f32 = 720.0;
 const FIXTURE_POPUP_HEIGHT: f32 = 640.0;
 static NEXT_POPUP_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct PopupHandleEntry {
     id: u64,
     handle: AnyWindowHandle,
+    popup: WeakEntity<ChannelPopup>,
 }
 
 static POPUP_HANDLES: LazyLock<Mutex<HashMap<String, PopupHandleEntry>>> =
@@ -83,7 +85,7 @@ pub fn close_ui_fixture_popup(channel: &str, cx: &mut App) -> bool {
     if !is_ui_fixture_popup(channel) {
         return false;
     }
-    let handle = POPUP_HANDLES.lock_or_recover().get(channel).copied();
+    let handle = POPUP_HANDLES.lock_or_recover().get(channel).cloned();
     let Some(handle) = handle else {
         return true;
     };
@@ -100,6 +102,27 @@ fn remove_popup_handle_if_current(channel: &str, popup_id: u64) -> bool {
     }
     handles.remove(channel);
     true
+}
+
+/// Open a context menu in the channel popup it was asked for in. Hands the
+/// state back when it belongs to the main window, and drops it when its window
+/// has closed meanwhile.
+pub fn open_context_menu(state: ContextMenuState, cx: &mut App) -> Option<ContextMenuState> {
+    let Some(owner) = state.owner_window else {
+        return Some(state);
+    };
+    let popup = POPUP_HANDLES
+        .lock_or_recover()
+        .values()
+        .find(|entry| entry.handle == owner)
+        .map(|entry| entry.popup.clone());
+    let Some(popup) = popup else {
+        return cx.windows().contains(&owner).then_some(state);
+    };
+    let _ = owner.update(cx, |_, window, cx| {
+        popup.update(cx, |popup, cx| popup.show_context_menu(state, window, cx))
+    });
+    None
 }
 
 fn popup_header_tooltip_source(popup_id: u64) -> String {
@@ -122,7 +145,7 @@ pub fn open_channel_popup(channel: String, app_state: Entity<AppState>, cx: &mut
         backend::connect_channel(&channel);
     }
 
-    let existing_popup = POPUP_HANDLES.lock_or_recover().get(&channel).copied();
+    let existing_popup = POPUP_HANDLES.lock_or_recover().get(&channel).cloned();
     if let Some(existing_popup) = existing_popup {
         if existing_popup
             .handle
@@ -193,13 +216,6 @@ pub fn open_channel_popup(channel: String, app_state: Entity<AppState>, cx: &mut
             crate::components::chat::canvas_renderer::initialize_font_metrics(window, cx);
             let window_handle = window.window_handle();
             let window_id = window_handle.window_id();
-            POPUP_HANDLES.lock_or_recover().insert(
-                channel.clone(),
-                PopupHandleEntry {
-                    id: popup_id,
-                    handle: window_handle,
-                },
-            );
             if !fixture_popup {
                 backend::settings::set_chat_popup_window_open(&channel, true);
             }
@@ -229,7 +245,7 @@ pub fn open_channel_popup(channel: String, app_state: Entity<AppState>, cx: &mut
                     });
                 }
             });
-            cx.new(|cx| {
+            let popup = cx.new(|cx| {
                 ChannelPopup::new(
                     channel.clone(),
                     popup_id,
@@ -238,7 +254,16 @@ pub fn open_channel_popup(channel: String, app_state: Entity<AppState>, cx: &mut
                     window,
                     cx,
                 )
-            })
+            });
+            POPUP_HANDLES.lock_or_recover().insert(
+                channel,
+                PopupHandleEntry {
+                    id: popup_id,
+                    handle: window_handle,
+                    popup: popup.downgrade(),
+                },
+            );
+            popup
         },
     ) {
         Ok(_) => true,
@@ -274,6 +299,10 @@ pub struct ChannelPopup {
     chat_view: Entity<ChatView>,
     input: Option<Entity<InputState>>,
     pending_clear_input: bool,
+    context_menu: Entity<ContextMenu>,
+    /// Holds the keyboard while the menu is open, so its keys do not edit the
+    /// message being typed.
+    context_menu_focus: FocusHandle,
     /// Whether the last frame drew a tooltip, so its removal is repainted.
     tooltip_drawn: bool,
     last_persisted_position: Option<(f32, f32)>,
@@ -332,10 +361,13 @@ impl ChannelPopup {
         let chat_state_subscription = cx.observe(&chat_state, |_this, _state, cx| {
             cx.notify();
         });
+        let context_menu = cx.new(|_| ContextMenu::new(ContextMenuState::default()));
+        let context_menu_subscription = cx.observe(&context_menu, |_this, _menu, cx| cx.notify());
         let window_activation_subscription =
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     clear_global_tooltip();
+                    this.close_context_menu(cx);
                 }
                 let modifiers = window.modifiers();
                 if this.sync_chat_pause_modifiers(modifiers, window.is_window_active(), cx) {
@@ -350,6 +382,8 @@ impl ChannelPopup {
             chat_view,
             input: None,
             pending_clear_input: false,
+            context_menu,
+            context_menu_focus: cx.focus_handle(),
             tooltip_drawn: false,
             last_persisted_position,
             last_persisted_size,
@@ -362,6 +396,7 @@ impl ChannelPopup {
                 app_state_subscription,
                 chat_state_subscription,
                 window_activation_subscription,
+                context_menu_subscription,
             ],
         }
     }
@@ -540,6 +575,58 @@ impl ChannelPopup {
         );
     }
 
+    fn show_context_menu(
+        &mut self,
+        state: ContextMenuState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu
+            .update(cx, |menu, _| menu.update_state(state));
+        window.focus(&self.context_menu_focus, cx);
+        cx.notify();
+    }
+
+    fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        self.context_menu.update(cx, |menu, cx| {
+            if menu.is_open() {
+                menu.state.close();
+                cx.notify();
+            }
+        });
+    }
+
+    /// The menu closes itself when an item is picked, so the input gets the
+    /// keyboard back here rather than at each way of closing.
+    fn restore_input_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.read(cx).is_open() || !self.context_menu_focus.is_focused(window) {
+            return;
+        }
+        if let Some(input) = &self.input {
+            let focus = input.read(cx).focus_handle().clone();
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.context_menu.read(cx).is_open().then(|| {
+            context_menu_layer(
+                self.context_menu.clone(),
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| this.close_context_menu(cx)),
+            )
+            .track_focus(&self.context_menu_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                cx.stop_propagation();
+                let done = this
+                    .context_menu
+                    .update(cx, |menu, cx| menu.handle_key_down(event, cx));
+                if done {
+                    this.close_context_menu(cx);
+                }
+            }))
+        })
+    }
+
     /// Move this window's tooltip with the pointer, and repaint once when what
     /// it described is no longer hovered.
     fn follow_pointer_with_tooltip(
@@ -588,6 +675,7 @@ impl Render for ChannelPopup {
         self.ensure_eligibility_visibility_observer(window, cx);
         self.ensure_eligibility_waker(window, cx);
         self.clear_input_if_needed(window, cx);
+        self.restore_input_focus(window, cx);
         self.persist_window_bounds(window);
         let _ = self.sync_chat_pause_modifiers(window.modifiers(), window.is_window_active(), cx);
 
@@ -825,6 +913,7 @@ impl Render for ChannelPopup {
                         )
                     })
             )
+            .children(self.render_context_menu(cx))
             .children(tooltip)
     }
 }

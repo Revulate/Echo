@@ -352,90 +352,14 @@ pub fn register_event_handlers(element: Stateful<Div>, cx: &mut Context<EchoApp>
                 return;
             }
 
-            let context_menu_open = this
-                .overlay_manager
-                .read(cx)
-                .context_menu
-                .read(cx)
-                .is_open();
-            if context_menu_open {
-                match key.as_str() {
-                    "escape" => {
-                        this.overlay_manager.update(cx, |mgr, cx| {
-                            mgr.close_context_menu(cx);
-                        });
-                        cx.notify();
-                        return;
-                    }
-                    "up" | "k" => {
-                        this.overlay_manager.read(cx).context_menu.clone().update(
-                            cx,
-                            |menu, cx| {
-                                menu.select_previous(cx);
-                            },
-                        );
-                        cx.notify();
-                        return;
-                    }
-                    "down" | "j" => {
-                        this.overlay_manager.read(cx).context_menu.clone().update(
-                            cx,
-                            |menu, cx| {
-                                menu.select_next(cx);
-                            },
-                        );
-                        cx.notify();
-                        return;
-                    }
-                    "right" | "l" => {
-                        this.overlay_manager.read(cx).context_menu.clone().update(
-                            cx,
-                            |menu, cx| {
-                                menu.open_selected_submenu(cx);
-                            },
-                        );
-                        cx.notify();
-                        return;
-                    }
-                    "left" | "h" => {
-                        this.overlay_manager.read(cx).context_menu.clone().update(
-                            cx,
-                            |menu, cx| {
-                                menu.close_submenu(cx);
-                            },
-                        );
-                        cx.notify();
-                        return;
-                    }
-                    "home" | "end" => {
-                        let last = key == "end";
-                        this.overlay_manager.read(cx).context_menu.clone().update(
-                            cx,
-                            |menu, cx| {
-                                menu.select_edge(last, cx);
-                            },
-                        );
-                        cx.notify();
-                        return;
-                    }
-                    "enter" | "space" if event.is_held => return,
-                    "enter" | "space" => {
-                        let confirmed = this
-                            .overlay_manager
-                            .read(cx)
-                            .context_menu
-                            .clone()
-                            .update(cx, |menu, cx| menu.confirm_selection(cx));
-                        if confirmed {
-                            this.overlay_manager.update(cx, |mgr, cx| {
-                                mgr.close_context_menu(cx);
-                            });
-                        }
-                        cx.notify();
-                        return;
-                    }
-                    _ => {}
+            let context_menu = this.overlay_manager.read(cx).context_menu.clone();
+            if context_menu.read(cx).is_open() {
+                if context_menu.update(cx, |menu, cx| menu.handle_key_down(event, cx)) {
+                    this.overlay_manager.update(cx, |mgr, cx| {
+                        mgr.close_context_menu(cx);
+                    });
                 }
+                cx.notify();
                 return;
             }
 

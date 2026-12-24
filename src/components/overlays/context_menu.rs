@@ -13,7 +13,7 @@ use crate::components::ui::PressToClick;
 use crate::components::ui::menu::{
     MenuRow, menu_content_height, menu_divider, menu_panel, menu_rows, scroll_menu_row_into_view,
 };
-use crate::icons::MenuMetrics;
+use crate::icons::{MenuMetrics, modal_backdrop_style};
 use crate::state::SplitId;
 use crate::theme::colors;
 use crate::theme::tokens::Spacing;
@@ -164,6 +164,9 @@ pub struct ContextMenuState {
     pub active_submenu: Option<usize>,
     /// Currently selected item in the open secondary pane.
     pub submenu_selected_index: Option<usize>,
+    /// Window the menu was asked for in, whose coordinates `x` and `y` use.
+    /// `None` is the main window.
+    pub owner_window: Option<AnyWindowHandle>,
 }
 
 /// The chat message a message menu acts on.
@@ -220,6 +223,9 @@ pub enum ContextMenuType {
         display_name: String,
         user_id: Option<String>,
         channel: String,
+        /// The split "Mention user" types into; without one, any tab that
+        /// shows the channel.
+        source_split_id: Option<SplitId>,
         show_user_card: bool,
     },
     /// Several menus stacked in order and separated by dividers.
@@ -239,9 +245,7 @@ impl ContextMenuState {
             x,
             y,
             menu_type: ContextMenuType::Message(message),
-            selected_index: None,
-            active_submenu: None,
-            submenu_selected_index: None,
+            ..Self::default()
         }
     }
 
@@ -270,9 +274,7 @@ impl ContextMenuState {
                 rule_channel,
                 rules,
             },
-            selected_index: None,
-            active_submenu: None,
-            submenu_selected_index: None,
+            ..Self::default()
         }
     }
 
@@ -312,9 +314,7 @@ impl ContextMenuState {
                 emotes: targets,
                 rule_channel,
             },
-            selected_index: None,
-            active_submenu: None,
-            submenu_selected_index: None,
+            ..Self::default()
         }
     }
 
@@ -333,9 +333,7 @@ impl ContextMenuState {
                 resource_key,
                 preview_visible,
             },
-            selected_index: None,
-            active_submenu: None,
-            submenu_selected_index: None,
+            ..Self::default()
         }
     }
 
@@ -345,9 +343,7 @@ impl ContextMenuState {
             x,
             y,
             menu_type: ContextMenuType::Selection { text },
-            selected_index: None,
-            active_submenu: None,
-            submenu_selected_index: None,
+            ..Self::default()
         }
     }
 
@@ -371,9 +367,7 @@ impl ContextMenuState {
                 can_undo,
                 can_redo,
             },
-            selected_index: None,
-            active_submenu: None,
-            submenu_selected_index: None,
+            ..Self::default()
         }
     }
 
@@ -384,6 +378,7 @@ impl ContextMenuState {
         display_name: String,
         user_id: Option<String>,
         channel: String,
+        source_split_id: Option<SplitId>,
         show_user_card: bool,
     ) -> Self {
         Self {
@@ -395,11 +390,10 @@ impl ContextMenuState {
                 display_name,
                 user_id,
                 channel,
+                source_split_id,
                 show_user_card,
             },
-            selected_index: None,
-            active_submenu: None,
-            submenu_selected_index: None,
+            ..Self::default()
         }
     }
 
@@ -724,6 +718,54 @@ impl ContextMenu {
     pub fn is_open(&self) -> bool {
         self.state.is_open
     }
+
+    /// Keyboard handling of an open menu, shared by the windows that show one.
+    /// Returns whether the menu is done and its host should close it.
+    pub fn handle_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        match event.keystroke.key.as_str() {
+            "escape" => return true,
+            "up" | "k" => self.select_previous(cx),
+            "down" | "j" => self.select_next(cx),
+            "right" | "l" => {
+                self.open_selected_submenu(cx);
+            }
+            "left" | "h" => {
+                self.close_submenu(cx);
+            }
+            "home" => self.select_edge(false, cx),
+            "end" => self.select_edge(true, cx),
+            "enter" | "space" if !event.is_held => return self.confirm_selection(cx),
+            _ => {}
+        }
+        false
+    }
+}
+
+/// The open menu over a full-window backdrop that keeps the pointer from what
+/// lies behind it. A press outside the menu runs `dismiss`.
+pub fn context_menu_layer(
+    menu: Entity<ContextMenu>,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let dismiss = Rc::new(dismiss);
+    let dismiss_right = dismiss.clone();
+    modal_backdrop_style()
+        .id("context-menu-backdrop")
+        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            dismiss(event, window, cx);
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            dismiss_right(event, window, cx);
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .child(menu)
 }
 
 impl Render for ContextMenu {
@@ -893,8 +935,16 @@ impl ContextMenu {
                 display_name,
                 user_id,
                 channel,
+                source_split_id,
                 show_user_card,
-            } => self.build_chatter_menu(username, display_name, user_id, channel, *show_user_card),
+            } => self.build_chatter_menu(
+                username,
+                display_name,
+                user_id,
+                channel,
+                *source_split_id,
+                *show_user_card,
+            ),
             ContextMenuType::Composite(sections) => {
                 let mut items = Vec::new();
                 for section in sections {
@@ -1302,6 +1352,7 @@ impl ContextMenu {
         display_name: &str,
         user_id: &Option<String>,
         channel: &str,
+        source_split_id: Option<SplitId>,
         show_user_card: bool,
     ) -> Vec<ContextMenuItem> {
         let username = username.to_string();
@@ -1372,7 +1423,7 @@ impl ContextMenu {
                     backend::push_ui_action(backend::UiAction::InsertMention {
                         username: username.clone(),
                         channel: channel.clone(),
-                        source_split_id: None,
+                        source_split_id,
                     });
                 }
             }),

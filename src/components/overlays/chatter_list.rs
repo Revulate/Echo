@@ -708,6 +708,7 @@ fn render_chatter_row(
                             menu_display_name.clone(),
                             menu_user_id.clone(),
                             menu_channel.clone(),
+                            None,
                             true,
                         ),
                     ));

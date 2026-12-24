@@ -629,6 +629,7 @@ impl EchoApp {
             let Some(target_path) = self.open_or_focus_whispers_split(cx) else {
                 continue;
             };
+            crate::components::ui::bring_main_window_forward(cx);
             let Some((_resolved_channel, split_id)) = self.split_target_for_path(&target_path, cx)
             else {
                 continue;
@@ -773,6 +774,8 @@ impl EchoApp {
                 );
                 cx.notify();
             });
+            // A channel popup asks for threads too, and they open in here.
+            crate::components::ui::bring_main_window_forward(cx);
         }
 
         processed

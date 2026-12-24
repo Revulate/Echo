@@ -373,7 +373,7 @@ impl CanvasMessageList {
                 }
             }
 
-            self.show_context_menu(window_pos, local_pos, cx);
+            self.show_context_menu(window_pos, local_pos, window.window_handle());
         }
     }
 
@@ -495,19 +495,20 @@ impl CanvasMessageList {
             .unwrap_or_else(|| self.channel_name.clone())
     }
 
-    /// Show context menu at position (delegates to OverlayManager via UiAction)
+    /// Ask for a context menu at a position in `owner_window`.
     fn show_context_menu(
         &mut self,
         window_pos: Point<Pixels>,
         local_pos: Point<Pixels>,
-        _cx: &mut Context<Self>,
+        owner_window: AnyWindowHandle,
     ) {
         use crate::backend;
 
         let x: f32 = window_pos.x.into();
         let y: f32 = window_pos.y.into();
 
-        let show_menu = |state: ContextMenuState| {
+        let show_menu = |mut state: ContextMenuState| {
+            state.owner_window = Some(owner_window);
             backend::push_ui_action(backend::UiAction::ShowContextMenu(state));
         };
 
@@ -528,6 +529,7 @@ impl CanvasMessageList {
                         display_name.to_string(),
                         user_id.as_ref().map(ToString::to_string),
                         self.channel_name.clone(),
+                        Some(self.source_split_id),
                         false,
                     ));
                     return;
@@ -540,6 +542,7 @@ impl CanvasMessageList {
                         username.to_string(),
                         None,
                         self.channel_name.clone(),
+                        Some(self.source_split_id),
                         false,
                     ));
                     return;

@@ -5800,32 +5800,14 @@ impl EchoApp {
             return div().into_any_element();
         }
 
-        modal_backdrop_style()
-            .id("context-menu-backdrop")
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.overlay_manager
-                        .update(cx, |o, cx| o.close_context_menu(cx));
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
-                    this.overlay_manager
-                        .update(cx, |o, cx| o.close_context_menu(cx));
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .child(context_menu)
-            .into_any_element()
+        crate::components::overlays::context_menu_layer(
+            context_menu,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.overlay_manager
+                    .update(cx, |o, cx| o.close_context_menu(cx));
+            }),
+        )
+        .into_any_element()
     }
 
     /// Close the split that currently has focus (Ctrl+W).

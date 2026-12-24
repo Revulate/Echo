@@ -72,9 +72,13 @@ fn dispatch_ui_action(
             });
         }
         backend::UiAction::ShowContextMenu(state) => {
-            overlay_manager.update(cx, |manager, cx| {
-                manager.open_context_menu(state, cx);
-            });
+            let for_main_window = cx
+                .update(|cx| crate::components::chat::channel_popup::open_context_menu(state, cx));
+            if let Some(state) = for_main_window {
+                overlay_manager.update(cx, |manager, cx| {
+                    manager.open_context_menu(state, cx);
+                });
+            }
         }
         backend::UiAction::CloseContextMenu => {
             overlay_manager.update(cx, |manager, cx| {
@@ -557,6 +561,7 @@ fn dispatch_ui_action(
         }
         backend::UiAction::ExplainHighlight { highlight_type } => {
             show_highlight_explanation(highlight_type, overlay_manager, cx);
+            cx.update(crate::components::ui::bring_main_window_forward);
         }
         backend::UiAction::EditHighlightRule { highlight_type } => {
             edit_highlight_rule(&highlight_type, overlay_manager, cx);
