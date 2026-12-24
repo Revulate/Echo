@@ -156,6 +156,14 @@ impl SendEligibilityStore {
         changed
     }
 
+    /// Whether the account is a moderator, VIP or broadcaster here, as far as
+    /// Twitch has told us.
+    pub fn is_exempt(&self, account: &str, channel: &str) -> bool {
+        self.entries
+            .get(&(normalized_account(account), normalized_channel(channel)))
+            .is_some_and(|entry| entry.exempt)
+    }
+
     pub fn exemption_known(&self, account: &str, channel: &str) -> bool {
         self.entries
             .get(&(normalized_account(account), normalized_channel(channel)))

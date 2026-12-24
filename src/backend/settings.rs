@@ -2241,6 +2241,9 @@ pub struct AppSettings {
 
     pub show_char_counter: bool,
 
+    /// Vary a message that repeats the previous one so Twitch accepts it.
+    pub allow_duplicate_messages: bool,
+
     /// Confirm every pasted image before uploading it.
     pub ask_before_paste_upload: bool,
 
@@ -2955,6 +2958,7 @@ impl Default for AppSettings {
             show_pause_indicator: true,
             mouse_scroll_multiplier: 1.0,
             show_char_counter: false,
+            allow_duplicate_messages: true,
             ask_before_paste_upload: true,
             collapse_ascii_art: true,
             show_pronouns: true,
@@ -7954,6 +7958,15 @@ pub fn get_show_char_counter() -> bool {
 
 pub fn set_show_char_counter(show: bool) {
     SETTINGS.lock_or_recover().show_char_counter = show;
+    save_settings();
+}
+
+pub fn get_allow_duplicate_messages() -> bool {
+    SETTINGS.lock_or_recover().allow_duplicate_messages
+}
+
+pub fn set_allow_duplicate_messages(allow: bool) {
+    SETTINGS.lock_or_recover().allow_duplicate_messages = allow;
     save_settings();
 }
 

@@ -225,6 +225,14 @@ const CHARACTER_COUNTER: SettingDescriptor = SettingDescriptor {
     disclosures: &["chat-more-composing"],
 };
 
+const ALLOW_DUPLICATE_MESSAGES: SettingDescriptor = SettingDescriptor {
+    id: "chat.allow-duplicate-messages",
+    label: "Allow duplicate messages",
+    aliases: &["repeat", "same message", "identical", "spam"],
+    control_id: "toggle-general-allow-duplicate-messages",
+    disclosures: &["chat-more-composing"],
+};
+
 /// Chat › Input & composing.
 pub const CHAT_INPUT_COMPOSING_SETTINGS: &[SettingDescriptor] = &[
     UNIFIED_INPUT,
@@ -232,6 +240,7 @@ pub const CHAT_INPUT_COMPOSING_SETTINGS: &[SettingDescriptor] = &[
     TAB_COMPLETE_USERNAMES,
     MENTION_COMMA,
     CHARACTER_COUNTER,
+    ALLOW_DUPLICATE_MESSAGES,
 ];
 
 const COLLAPSE_ASCII_ART: SettingDescriptor = SettingDescriptor {
@@ -398,8 +407,12 @@ pub const CHAT_READING_MORE_SETTINGS: &[SettingDescriptor] = &[
 ];
 
 /// Secondary Composing controls, grouped in its one disclosure.
-pub const CHAT_COMPOSING_MORE_SETTINGS: &[SettingDescriptor] =
-    &[TAB_COMPLETE_USERNAMES, MENTION_COMMA, CHARACTER_COUNTER];
+pub const CHAT_COMPOSING_MORE_SETTINGS: &[SettingDescriptor] = &[
+    TAB_COMPLETE_USERNAMES,
+    MENTION_COMMA,
+    CHARACTER_COUNTER,
+    ALLOW_DUPLICATE_MESSAGES,
+];
 
 const OPEN_LINKS_INCOGNITO: SettingDescriptor = SettingDescriptor {
     id: "links-media.open-links-incognito",
@@ -1495,15 +1508,17 @@ pub fn render_chat_composing_more<T: 'static>(
         )
     };
     let character_counter = crate::backend::settings::get_show_char_counter();
+    let allow_duplicates = crate::backend::settings::get_allow_duplicate_messages();
     let modified = usize::from(tab_complete != defaults.tab_complete_usernames)
         + usize::from(mention_comma != defaults.mention_users_with_comma)
-        + usize::from(character_counter != defaults.show_char_counter);
+        + usize::from(character_counter != defaults.show_char_counter)
+        + usize::from(allow_duplicates != defaults.allow_duplicate_messages);
     let disclosure = ui.disclosure("chat-more-composing", cx);
 
     settings_disclosure_with_layout(
         "chat-more-composing",
         "More composing settings",
-        Some("Autocomplete, mentions, and character count"),
+        Some("Autocomplete, mentions, character count, and duplicates"),
         modified,
         &disclosure,
         stacked,
@@ -1603,6 +1618,38 @@ pub fn render_chat_composing_more<T: 'static>(
                                 cx,
                                 move |cx| {
                                     crate::backend::settings::set_show_char_counter(value);
+                                    cx.notify();
+                                },
+                            )
+                        }),
+                        stacked,
+                    ),
+                ))
+                .child(setting_target(
+                    ALLOW_DUPLICATE_MESSAGES,
+                    crate::components::settings::widgets::setting_compact_row(
+                        ALLOW_DUPLICATE_MESSAGES.id,
+                        ALLOW_DUPLICATE_MESSAGES.label,
+                        Some("Add an invisible change when you repeat your last message, so Twitch accepts it."),
+                        labelled_toggle(
+                            ALLOW_DUPLICATE_MESSAGES.control_id,
+                            ALLOW_DUPLICATE_MESSAGES.label,
+                            allow_duplicates,
+                            cx,
+                            |enabled, cx| {
+                                crate::backend::settings::set_allow_duplicate_messages(enabled);
+                                cx.notify();
+                            },
+                        ),
+                        allow_duplicates != defaults.allow_duplicate_messages,
+                        (allow_duplicates != defaults.allow_duplicate_messages).then(|| {
+                            let value = defaults.allow_duplicate_messages;
+                            setting_reset(
+                                "reset-allow-duplicate-messages",
+                                ALLOW_DUPLICATE_MESSAGES.label,
+                                cx,
+                                move |cx| {
+                                    crate::backend::settings::set_allow_duplicate_messages(value);
                                     cx.notify();
                                 },
                             )

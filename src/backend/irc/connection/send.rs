@@ -1,6 +1,8 @@
 //! Sending chat messages through Helix and publishing the confirmed rows.
 
 use super::*;
+use std::borrow::Cow;
+use std::time::{Duration, Instant};
 
 /// Sending chat through Helix is serialized per account/channel, and bounded so
 /// repeated Ctrl+Enter cannot accumulate an unbounded backlog behind Twitch.
@@ -9,6 +11,58 @@ pub(super) const MAX_PENDING_CONFIRMED_SENDS_PER_LANE: usize = 8;
 pub(super) struct ConfirmedSendLane {
     pub(super) capacity: Arc<tokio::sync::Semaphore>,
     pub(super) serial: tokio::sync::Mutex<()>,
+    /// The text Twitch last received from this account in this channel. Read
+    /// and written while `serial` is held, so a queued send sees its
+    /// predecessor.
+    last_sent: Mutex<Option<(String, Instant)>>,
+}
+
+/// Twitch drops a message identical to the sender's previous one for 30
+/// seconds; the margin covers the time until Twitch handles the next request.
+const DUPLICATE_MESSAGE_WINDOW: Duration = Duration::from_secs(35);
+
+impl ConfirmedSendLane {
+    /// `text` as it should go to Twitch: varied when it repeats the previous
+    /// message closely enough to be dropped as a duplicate.
+    fn wire_text<'a>(&self, account: &str, channel: &str, text: &'a str) -> Cow<'a, str> {
+        if !crate::backend::settings::get_allow_duplicate_messages()
+            || crate::backend::irc::room_state::is_send_exempt(account, channel)
+        {
+            return Cow::Borrowed(text);
+        }
+        match self.last_sent.lock().as_ref() {
+            Some((last, sent_at))
+                if last == text && sent_at.elapsed() < DUPLICATE_MESSAGE_WINDOW =>
+            {
+                vary_duplicate(text)
+            }
+            _ => Cow::Borrowed(text),
+        }
+    }
+
+    /// Remember what was sent rather than what was typed: a third identical
+    /// message then differs from the varied second one and goes out unchanged.
+    fn note_sent(&self, wire_text: &str) {
+        *self.last_sent.lock() = Some((wire_text.to_string(), Instant::now()));
+    }
+}
+
+/// Change `text` invisibly so Twitch does not take it for a repeat: double its
+/// first space, or append a zero-width character when it has none. Twitch drops
+/// the first space of text starting with `/` or `.`, so the second one is used
+/// there. Text without room for the extra characters is returned unchanged.
+fn vary_duplicate(text: &str) -> Cow<'_, str> {
+    const SUFFIX: &str = " \u{034F}";
+
+    let skipped_spaces = usize::from(text.starts_with(['/', '.']));
+    let varied = match text.match_indices(' ').nth(skipped_spaces) {
+        Some((space, _)) => format!("{} {}", &text[..space], &text[space..]),
+        None => format!("{text}{SUFFIX}"),
+    };
+    if varied.chars().count() > crate::config::TWITCH_MESSAGE_CHAR_LIMIT {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(varied)
 }
 
 pub(super) static CONFIRMED_SEND_LANES: LazyLock<
@@ -151,6 +205,7 @@ pub(super) fn confirmed_send_lane(account_user_id: &str, channel: &str) -> Arc<C
                     MAX_PENDING_CONFIRMED_SENDS_PER_LANE,
                 )),
                 serial: tokio::sync::Mutex::new(()),
+                last_sent: Mutex::new(None),
             })
         })
         .clone()
@@ -161,7 +216,7 @@ pub(super) async fn send_confirmed_helix_message(
     message: &str,
     reply_parent_message_id: Option<&str>,
     local_reply: Option<ReplyInfo>,
-    mut auth: crate::backend::auth::AuthenticatedUserResource,
+    auth: crate::backend::auth::AuthenticatedUserResource,
 ) -> Result<(), SendError> {
     ensure_authenticated_send_ready()?;
     let channel_key = ensure_channel_send_ready(channel)?;
@@ -182,7 +237,34 @@ pub(super) async fn send_confirmed_helix_message(
     if !auth.is_current() {
         return Err("The active Twitch account changed before the message was sent.".into());
     }
-    let broadcaster_id = get_user_id_cached(&channel_key)
+    let message = lane.wire_text(&auth.user_id, &channel_key, message);
+    let result = post_confirmed_helix_message(
+        &channel_key,
+        &message,
+        reply_parent_message_id,
+        local_reply,
+        auth,
+    )
+    .await;
+    if result
+        .as_ref()
+        .err()
+        .is_none_or(|error| error.delivery_unknown)
+    {
+        lane.note_sent(&message);
+    }
+    result
+}
+
+/// Post one message to Helix and publish its row. The caller holds the lane.
+async fn post_confirmed_helix_message(
+    channel_key: &str,
+    message: &str,
+    reply_parent_message_id: Option<&str>,
+    local_reply: Option<ReplyInfo>,
+    mut auth: crate::backend::auth::AuthenticatedUserResource,
+) -> Result<(), SendError> {
+    let broadcaster_id = get_user_id_cached(channel_key)
         .await
         .map_err(|error| format!("Could not resolve #{channel_key} for Twitch chat: {error}"))?;
     if !auth.is_current() {
@@ -254,11 +336,10 @@ pub(super) async fn send_confirmed_helix_message(
             .to_string();
         if !status.is_server_error() {
             let account_id = auth.user_id.clone();
-            let channel = channel_key.clone();
             let _ = auth.commit_if_current(|| {
                 crate::backend::irc::room_state::note_send_rejection(
                     &account_id,
-                    &channel,
+                    channel_key,
                     "",
                     &reason,
                 );
@@ -292,13 +373,12 @@ pub(super) async fn send_confirmed_helix_message(
         .and_then(|result| result.drop_reason.as_ref())
     {
         let account_id = auth.user_id.clone();
-        let channel = channel_key.clone();
         let code = drop_reason.code.clone();
         let text = drop_reason.message.clone();
         let _ = auth.commit_if_current(|| {
             crate::backend::irc::room_state::note_send_rejection(
                 &account_id,
-                &channel,
+                channel_key,
                 &code,
                 &text,
             );
@@ -308,7 +388,7 @@ pub(super) async fn send_confirmed_helix_message(
     let authenticated_user_id = auth.user_id.clone();
     auth.commit_if_current(|| {
         publish_confirmed_message(
-            &channel_key,
+            channel_key,
             message,
             &message_id,
             local_reply,
@@ -316,7 +396,7 @@ pub(super) async fn send_confirmed_helix_message(
         );
         crate::backend::irc::room_state::record_confirmed_send(
             &authenticated_user_id,
-            &channel_key,
+            channel_key,
         );
     })
     .ok_or_else(|| {
@@ -342,12 +422,19 @@ pub(crate) async fn send_message_with_auth(
         ensure_authenticated_send_ready()?;
         let channel_key = ensure_channel_send_ready(channel)?;
         let client = get_irc_client().ok_or("IRC client not connected")?;
+        let lane = confirmed_send_lane(&auth.user_id, &channel_key);
+        let _serial = lane.serial.lock().await;
+        if !auth.is_current() {
+            return Err("The active Twitch account changed before the message was sent.".into());
+        }
+        let wire_text = lane.wire_text(&auth.user_id, &channel_key, action_body);
         client
-            .me(channel_key, action_body.to_string())
+            .me(channel_key, wire_text.to_string())
             .await
             .map_err(|error| {
                 SendError::delivery_unknown(format!("Failed to send action message: {error}"))
             })?;
+        lane.note_sent(&wire_text);
         add_system_message(
             channel.trim_start_matches('#'),
             "Action message submitted over IRC. Delivery is unconfirmed; no local sent row has been added.",
@@ -642,12 +729,19 @@ pub(crate) async fn send_reply_with_auth(
         ensure_authenticated_send_ready()?;
         let client = get_irc_client().ok_or("IRC client not connected")?;
         let reply_target = (channel_key.as_str(), reply_to_msg_id);
+        let lane = confirmed_send_lane(&auth.user_id, &channel_key);
+        let _serial = lane.serial.lock().await;
+        if !auth.is_current() {
+            return Err("The active Twitch account changed before the reply was sent.".into());
+        }
+        let wire_text = lane.wire_text(&auth.user_id, &channel_key, action_body);
         client
-            .me_in_reply_to(&reply_target, action_body.to_string())
+            .me_in_reply_to(&reply_target, wire_text.to_string())
             .await
             .map_err(|error| {
                 SendError::delivery_unknown(format!("Failed to send action reply: {error}"))
             })?;
+        lane.note_sent(&wire_text);
         add_system_message(
             &channel_key,
             "Action reply submitted over IRC. Delivery is unconfirmed; no local sent row has been added.",
@@ -670,4 +764,59 @@ pub(crate) async fn send_reply_with_auth(
         auth,
     )
     .await
+}
+
+#[cfg(test)]
+mod duplicate_message_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_repeat_is_varied_by_its_first_usable_space() {
+        for (text, expected) in [
+            ("one two three", "one  two three"),
+            ("KEKW", "KEKW \u{034F}"),
+            ("/me one two", "/me one  two"),
+            (". .a b", ". .a  b"),
+            (".command arg", ".command arg \u{034F}"),
+        ] {
+            assert_eq!(vary_duplicate(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_repeat_with_no_room_left_is_sent_unchanged() {
+        let limit = crate::config::TWITCH_MESSAGE_CHAR_LIMIT;
+        let without_space = "a".repeat(limit - 1);
+        assert_eq!(vary_duplicate(&without_space), without_space);
+        assert_ne!(vary_duplicate(&without_space[1..]), without_space[1..]);
+        let with_space = format!("a {}", "b".repeat(limit - 2));
+        assert_eq!(vary_duplicate(&with_space), with_space);
+    }
+
+    #[test]
+    fn every_repeat_differs_from_the_message_before_it() {
+        let lane = ConfirmedSendLane {
+            capacity: Arc::new(tokio::sync::Semaphore::new(1)),
+            serial: tokio::sync::Mutex::new(()),
+            last_sent: Mutex::new(None),
+        };
+        let send = |text: &str| {
+            let wire = lane
+                .wire_text("duplicate-account", "duplicate-channel", text)
+                .into_owned();
+            lane.note_sent(&wire);
+            wire
+        };
+        assert_eq!(send("a b"), "a b");
+        assert_eq!(send("a b"), "a  b");
+        assert_eq!(send("a b"), "a b");
+        assert_eq!(send("other"), "other");
+        assert_eq!(send("a b"), "a b");
+
+        *lane.last_sent.lock() = Instant::now()
+            .checked_sub(DUPLICATE_MESSAGE_WINDOW)
+            .map(|sent_at| ("a b".to_string(), sent_at));
+        assert_eq!(send("a b"), "a b");
+    }
 }

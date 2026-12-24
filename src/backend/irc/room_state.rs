@@ -193,6 +193,13 @@ pub(crate) fn current_send_eligibility(channel: &str) -> Option<EligibilityStatu
         .status(&account, channel, Instant::now())
 }
 
+/// Whether Twitch exempts the account from this channel's chat limits.
+pub(crate) fn is_send_exempt(account: &str, channel: &str) -> bool {
+    SEND_ELIGIBILITY
+        .read_or_recover()
+        .is_exempt(account, channel)
+}
+
 pub(crate) fn clear_current_send_restriction(channel: &str) {
     let Some(auth) = crate::backend::auth::capture_authenticated_user_resource() else {
         return;
