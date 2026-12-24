@@ -5,6 +5,9 @@ use super::*;
 use crate::components::ui::menu::{
     MenuRow, menu_check_icon, menu_content_height, menu_divider, menu_height_below,
 };
+use crate::event_handlers::{
+    ChannelPage, open_channel_page, set_channel_notifications_muted, toggle_overlay_for_split,
+};
 use crate::managers::overlay_manager::SplitMenuPage;
 
 /// Width band the split action menu may ask for before the viewport clamps it.
@@ -30,7 +33,10 @@ enum SplitMenuAction {
     ResetWatching,
     OpenChatters,
     OpenChannelPopup,
+    ToggleOverlayWindow,
+    ToggleNotificationsMuted,
     ModLog,
+    OpenModView,
     OpenUnbanRequests,
     EditStreamInfo,
     RewardsQueue,
@@ -47,6 +53,7 @@ enum SplitMenuAction {
         logged: bool,
     },
     ToggleModMode,
+    OpenInBrowser,
     OpenCustomPlayer,
     OpenStreamlink,
     CloseSplit,
@@ -72,18 +79,21 @@ impl SplitMenuAction {
             }
             Self::OpenChatters
             | Self::OpenChannelPopup
+            | Self::ToggleOverlayWindow
+            | Self::ToggleNotificationsMuted
             | Self::CycleDeletedMode
             | Self::ShowFilters
             | Self::ToggleLiveAlert { .. }
             | Self::ToggleLogging { .. } => 2,
             Self::ModLog
             | Self::ToggleModMode
+            | Self::OpenModView
             | Self::OpenUnbanRequests
             | Self::EditStreamInfo
             | Self::RewardsQueue
             | Self::CreatePrediction
             | Self::CrossBanUser => 3,
-            Self::OpenCustomPlayer | Self::OpenStreamlink => 4,
+            Self::OpenInBrowser | Self::OpenCustomPlayer | Self::OpenStreamlink => 4,
             Self::CloseSplit => 5,
             Self::ShowActions => 0,
             Self::ToggleFilter { .. } => 1,
@@ -387,6 +397,7 @@ impl EchoApp {
             .channel_ref_at_path(path_key.as_slice())
             .is_some_and(crate::state::is_placeholder)
             || crate::state::is_placeholder(&channel);
+        let notifications_muted = backend::sounds::SOUND_STORE.is_channel_muted(&channel);
         let channel_rows =
             !backend::whispers::is_whispers_channel(&channel) && !is_placeholder_split;
         let saved_filters = backend::settings::get_split_filters();
@@ -460,6 +471,28 @@ impl EchoApp {
                     shortcut: None,
                 },
                 SplitMenuRow {
+                    action: SplitMenuAction::ToggleOverlayWindow,
+                    label: if crate::components::streamer_overlay::overlay_shows(&channel) {
+                        "Close overlay window".into()
+                    } else {
+                        "Open overlay window".into()
+                    },
+                    shortcut: shortcut_for(
+                        crate::backend::hotkeys::HotkeyAction::ToggleStreamerOverlay,
+                    ),
+                },
+                SplitMenuRow {
+                    action: SplitMenuAction::ToggleNotificationsMuted,
+                    label: if notifications_muted {
+                        "Unmute notifications".into()
+                    } else {
+                        "Mute notifications".into()
+                    },
+                    shortcut: shortcut_for(
+                        crate::backend::hotkeys::HotkeyAction::ToggleHighlightSounds,
+                    ),
+                },
+                SplitMenuRow {
                     action: SplitMenuAction::CycleDeletedMode,
                     label: match deleted_mode_override {
                         Some(mode) => format!("Deleted: {}", deleted_mode_label(mode)).into(),
@@ -511,6 +544,13 @@ impl EchoApp {
             }
             if can_moderate {
                 rows.push(SplitMenuRow {
+                    action: SplitMenuAction::OpenModView,
+                    label: "Open mod view".into(),
+                    shortcut: shortcut_for(
+                        crate::backend::hotkeys::HotkeyAction::OpenModViewInBrowser,
+                    ),
+                });
+                rows.push(SplitMenuRow {
                     action: SplitMenuAction::OpenUnbanRequests,
                     label: "Unban requests".into(),
                     shortcut: None,
@@ -544,6 +584,13 @@ impl EchoApp {
             }
         } else if !is_placeholder_split {
             rows.push(filters_row);
+        }
+        if channel_rows {
+            rows.push(SplitMenuRow {
+                action: SplitMenuAction::OpenInBrowser,
+                label: "Open in browser".into(),
+                shortcut: shortcut_for(crate::backend::hotkeys::HotkeyAction::OpenChannelInBrowser),
+            });
         }
         if channel_rows && custom_player_path.is_some() {
             rows.push(SplitMenuRow {
@@ -724,7 +771,34 @@ impl EchoApp {
                                             cx,
                                         );
                                     }
+                                    SplitMenuAction::ToggleOverlayWindow => {
+                                        // The stored value, so an overlay opened from
+                                        // a Watching split keeps following it.
+                                        let stored = this
+                                            .app_state
+                                            .read(cx)
+                                            .active_tab()
+                                            .layout
+                                            .channel_at_path(&path);
+                                        if let Some(stored) = stored {
+                                            toggle_overlay_for_split(this, &stored, cx);
+                                        }
+                                    }
+                                    SplitMenuAction::ToggleNotificationsMuted => {
+                                        set_channel_notifications_muted(
+                                            this,
+                                            &ch,
+                                            !notifications_muted,
+                                            cx,
+                                        );
+                                    }
                                     SplitMenuAction::ModLog => this.open_mod_log(cx),
+                                    SplitMenuAction::OpenModView => {
+                                        open_channel_page(&ch, ChannelPage::ModView);
+                                    }
+                                    SplitMenuAction::OpenInBrowser => {
+                                        open_channel_page(&ch, ChannelPage::Channel);
+                                    }
                                     SplitMenuAction::ToggleModMode => {
                                         this.set_split_mod_mode(path.clone(), !mod_mode, cx);
                                     }

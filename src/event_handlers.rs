@@ -1201,24 +1201,11 @@ pub fn dispatch_hotkey_action(
             cx.notify();
         }
         HotkeyAction::ToggleStreamerOverlay => {
-            use crate::components::streamer_overlay::OverlayTarget;
-
-            let Some(target) =
-                get_active_channel(app, cx).and_then(|stored| OverlayTarget::for_split(&stored))
-            else {
+            let toggled = get_active_channel(app, cx)
+                .is_some_and(|stored| toggle_overlay_for_split(app, &stored, cx));
+            if !toggled {
                 warn_no_active_channel(app, cx, "Toggle overlay window");
-                return;
-            };
-
-            let app_state = app.app_state.clone();
-            cx.spawn(async move |_this, cx| {
-                cx.update(|cx| {
-                    crate::components::streamer_overlay::toggle_overlay_window(
-                        target, app_state, cx,
-                    );
-                });
-            })
-            .detach();
+            }
         }
         HotkeyAction::ToggleOverlayClickThrough => {
             let enabled = crate::components::streamer_overlay::toggle_overlay_click_through();
@@ -1477,9 +1464,28 @@ fn set_highlight_sounds_for_active_channel(
         warn_no_active_channel(app, cx, "channel notification hotkeys");
         return;
     };
+    set_channel_notifications_muted(app, &channel, muted, cx);
+}
 
-    crate::backend::sounds::SOUND_STORE.set_channel_muted(&channel, muted);
+fn toggle_highlight_sounds_for_active_channel(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
+    let Some(channel) = get_normalized_active_channel(app, cx) else {
+        warn_no_active_channel(app, cx, "channel notification hotkeys");
+        return;
+    };
+    let muted = !crate::backend::sounds::SOUND_STORE.is_channel_muted(&channel);
+    set_channel_notifications_muted(app, &channel, muted, cx);
+}
+
+/// Mute or unmute one channel's sounds and desktop notifications, and say so.
+pub(crate) fn set_channel_notifications_muted(
+    app: &mut EchoApp,
+    channel: &str,
+    muted: bool,
+    cx: &mut Context<EchoApp>,
+) {
+    crate::backend::sounds::SOUND_STORE.set_channel_muted(channel, muted);
     let status = if muted { "muted" } else { "unmuted" };
+    let channel = channel.trim_start_matches('#');
     app.overlay_manager.update(cx, |manager, cx| {
         manager.toast_manager.update(cx, |toasts, cx| {
             toasts.success(format!(
@@ -1491,23 +1497,25 @@ fn set_highlight_sounds_for_active_channel(
     cx.notify();
 }
 
-fn toggle_highlight_sounds_for_active_channel(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
-    let Some(channel) = get_normalized_active_channel(app, cx) else {
-        warn_no_active_channel(app, cx, "channel notification hotkeys");
-        return;
+/// Open the overlay window on the split whose layout value is `stored`, or
+/// close it when it shows that channel already. `false` for a split without a
+/// channel to show.
+pub(crate) fn toggle_overlay_for_split(
+    app: &EchoApp,
+    stored: &str,
+    cx: &mut Context<EchoApp>,
+) -> bool {
+    let Some(target) = crate::components::streamer_overlay::OverlayTarget::for_split(stored) else {
+        return false;
     };
-
-    let muted = crate::backend::sounds::SOUND_STORE.toggle_channel_muted(&channel);
-    let status = if muted { "muted" } else { "unmuted" };
-    app.overlay_manager.update(cx, |manager, cx| {
-        manager.toast_manager.update(cx, |toasts, cx| {
-            toasts.success(format!(
-                "Sounds and desktop notifications {status} for #{channel}"
-            ));
-            cx.notify();
+    let app_state = app.app_state.clone();
+    cx.spawn(async move |_this, cx| {
+        cx.update(|cx| {
+            crate::components::streamer_overlay::toggle_overlay_window(target, app_state, cx);
         });
-    });
-    cx.notify();
+    })
+    .detach();
+    true
 }
 
 /// A Twitch web page that belongs to one channel.

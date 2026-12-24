@@ -1052,11 +1052,6 @@ impl SoundStore {
             .contains(&channel)
     }
 
-    pub fn toggle_channel_muted(&self, channel: &str) -> bool {
-        let muted = !self.is_channel_muted(channel);
-        self.set_channel_muted(channel, muted)
-    }
-
     pub fn clear_muted_channels(&self) {
         {
             let mut settings = self.settings.write_or_recover();

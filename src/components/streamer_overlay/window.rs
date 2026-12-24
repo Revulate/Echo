@@ -84,12 +84,16 @@ impl OverlayTarget {
     }
 }
 
+/// Whether the overlay is open on `channel`.
+pub fn overlay_shows(channel: &str) -> bool {
+    let channel = normalize_channel_key(channel);
+    OVERLAY.is_open()
+        && OVERLAY.with_pending(|current| current.is_some_and(|current| current.channel == channel))
+}
+
 /// Open the overlay on `target`, or close it when it already shows that channel.
 pub fn toggle_overlay_window(target: OverlayTarget, app_state: Entity<AppState>, cx: &mut App) {
-    let shows_channel = OVERLAY
-        .with_pending(|current| current.is_some_and(|current| current.channel == target.channel));
-
-    if !(OVERLAY.is_open() && shows_channel) {
+    if !overlay_shows(&target.channel) {
         open_overlay_window(target, app_state, cx);
     } else if !OVERLAY.close(cx) {
         release_overlay(&app_state, cx);
