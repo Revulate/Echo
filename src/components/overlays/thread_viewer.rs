@@ -5,7 +5,7 @@
 //! - Resizable (280-600px width, 150-700px height)
 //! - Root message + all replies
 //! - Reply input within thread
-//! - Close on Escape
+//! - Close on Escape (the app root's key handler, once nothing above it is open)
 
 use super::traits::{Openable, OverlayPointerIsolation};
 use super::{
@@ -1199,11 +1199,6 @@ impl Render for ThreadViewer {
                         });
                     }
                 }
-
-                if event.keystroke.key == "escape" {
-                    this.state.close();
-                    cx.notify();
-                }
             }))
             .child(self.render_header(cx))
             .child(self.render_messages(cx))
@@ -1480,7 +1475,8 @@ impl ThreadViewer {
                                     Input::new(&input)
                                         .appearance(false)
                                         .bordered(false)
-                                        .focus_bordered(false),
+                                        .focus_bordered(false)
+                                        .escape_passes(),
                                 ),
                         )
                     }),

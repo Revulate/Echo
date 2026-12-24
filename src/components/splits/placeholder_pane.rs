@@ -602,7 +602,11 @@ pub fn render_placeholder_pane(
                                         cx.stop_propagation();
                                     }
                                 }))
-                                .child(Input::new(&input).accessibility_label("Twitch channel")),
+                                .child(
+                                    Input::new(&input)
+                                        .accessibility_label("Twitch channel")
+                                        .escape_passes(),
+                                ),
                         )
                         .children(helper.map(|(text, color)| {
                             div()

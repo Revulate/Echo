@@ -27,9 +27,9 @@ pub(crate) fn is_input_focused(window: &Window) -> bool {
 }
 
 use super::{
-    Backspace, Copy, Cut, Delete, DeleteWord, DeleteWordForward, Enter, Escape, MoveLeft,
-    MoveRight, MoveToEnd, MoveToStart, MoveWordLeft, MoveWordRight, Paste, Redo, SelectAll,
-    SelectLeft, SelectRight, SelectToEnd, SelectToStart, SelectWordLeft, SelectWordRight, Undo,
+    Backspace, Copy, Cut, Delete, DeleteWord, DeleteWordForward, Enter, MoveLeft, MoveRight,
+    MoveToEnd, MoveToStart, MoveWordLeft, MoveWordRight, Paste, Redo, SelectAll, SelectLeft,
+    SelectRight, SelectToEnd, SelectToStart, SelectWordLeft, SelectWordRight, Undo,
 };
 
 /// Events emitted by InputState
@@ -1363,15 +1363,18 @@ impl InputState {
         cx.emit(InputEvent::PressEnter);
     }
 
-    pub fn handle_escape(&mut self, _: &Escape, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Escape cancels an IME composition, or else drops the selection.
+    /// Returns whether a composition took it.
+    pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let composing = self.valid_marked_range().is_some();
         if self.cancel_ime_composition() {
             cx.emit(InputEvent::Change);
-            cx.notify();
-            return;
+        } else if !composing {
+            self.selection = None;
+            self.set_cursor_canonical(self.cursor);
         }
-        self.selection = None;
-        self.set_cursor_canonical(self.cursor);
         cx.notify();
+        composing
     }
 
     pub fn handle_move_left(&mut self, _: &MoveLeft, _window: &mut Window, cx: &mut Context<Self>) {

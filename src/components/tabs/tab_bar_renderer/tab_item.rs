@@ -810,7 +810,8 @@ impl TabBarRenderer {
                     .appearance(true)
                     .bordered(true)
                     .focus_bordered(true)
-                    .accessibility_label("Rename tab"),
+                    .accessibility_label("Rename tab")
+                    .escape_passes(),
             )
             .into_any_element()
     }

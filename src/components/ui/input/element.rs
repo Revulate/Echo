@@ -14,9 +14,9 @@ use std::ops::Range;
 use crate::theme::colors;
 use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
 
-use super::CONTEXT;
 use super::bidi_probe;
 use super::state::InputState;
+use super::{CONTEXT, Escape};
 
 const CARET_WIDTH: Pixels = px(2.0);
 
@@ -44,6 +44,7 @@ pub struct Input {
     accessibility_label: Option<String>,
     accessibility_secure: bool,
     accessibility_search: bool,
+    escape_passes: bool,
 }
 
 impl Input {
@@ -58,6 +59,7 @@ impl Input {
             accessibility_label: None,
             accessibility_secure: false,
             accessibility_search: false,
+            escape_passes: false,
         }
     }
 
@@ -97,6 +99,13 @@ impl Input {
     /// Identify a search editor on its actual editable accessibility node.
     pub fn accessibility_search(mut self, search: bool) -> Self {
         self.accessibility_search = search;
+        self
+    }
+
+    /// Let Escape go on to the key listeners around the field, for a field
+    /// whose surface closes on it. An open IME composition still takes it.
+    pub fn escape_passes(mut self) -> Self {
+        self.escape_passes = true;
         self
     }
 }
@@ -287,7 +296,16 @@ impl RenderOnce for Input {
                 InputState::handle_delete_word_forward,
             ))
             .on_action(forward(&state_entity, InputState::handle_enter))
-            .on_action(forward(&state_entity, InputState::handle_escape))
+            .on_action({
+                let state = state_entity.clone();
+                let escape_passes = self.escape_passes;
+                move |_: &Escape, _window, cx| {
+                    let taken = state.update(cx, |state, cx| state.handle_escape(cx));
+                    if escape_passes && !taken {
+                        cx.propagate();
+                    }
+                }
+            })
             .on_action(forward(&state_entity, InputState::handle_move_left))
             .on_action(forward(&state_entity, InputState::handle_move_right))
             .on_action(forward(&state_entity, InputState::handle_move_to_start))

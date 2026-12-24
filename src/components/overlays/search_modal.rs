@@ -908,6 +908,7 @@ impl SearchModal {
                     .child(if let Some(input) = query_input.as_ref() {
                         Input::new(input)
                             .accessibility_label("Search messages")
+                            .escape_passes()
                             .into_any_element()
                     } else {
                         div().into_any_element()
@@ -1291,6 +1292,7 @@ impl SearchModal {
                     .child(if let Some(input) = query_input.as_ref() {
                         Input::new(input)
                             .accessibility_label("Search messages")
+                            .escape_passes()
                             .into_any_element()
                     } else {
                         div().into_any_element()
