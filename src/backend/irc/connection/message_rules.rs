@@ -100,6 +100,8 @@ pub(crate) struct PrivmsgTagFacts<'a> {
     pub(crate) bits_amount: u32,
     /// Channel point custom reward attached to the message, or empty.
     pub(crate) reward_id: &'a str,
+    /// Sent with Twitch's built-in "Highlight My Message" redemption.
+    pub(crate) redeemed_highlight: bool,
     pub(crate) is_first_msg: bool,
     pub(crate) is_returning_chatter: bool,
     pub(crate) is_elevated_message: bool,
@@ -115,6 +117,7 @@ impl<'a> PrivmsgTagFacts<'a> {
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0),
             reward_id: tag(tags, "custom-reward-id").unwrap_or_default(),
+            redeemed_highlight: is_redeemed_highlight(tag(tags, "msg-id")),
             is_first_msg: tag(tags, "first-msg") == Some("1"),
             is_returning_chatter: tag(tags, "returning-chatter") == Some("1"),
             is_elevated_message: tag(tags, "elevated-msg")
@@ -295,6 +298,7 @@ impl<'a, 't> PrivmsgRules<'a, 't> {
                 elevated: facts.tags.is_elevated_message || facts.tags.is_hype_chat,
                 redeem_reward_id: (!facts.tags.reward_id.is_empty())
                     .then_some(facts.tags.reward_id),
+                redeemed_highlight: facts.tags.redeemed_highlight,
                 similar_dim_candidate: facts.is_similar && dim_similar_messages,
             },
             matched_configured_highlight.as_ref(),
@@ -370,7 +374,7 @@ fn privmsg_filter_context(
         is_cheer: tags.bits_amount > 0,
         is_shared_chat: tags.is_shared_chat,
         is_similar: facts.is_similar,
-        is_points_redeemed: is_reward_message,
+        is_points_redeemed: is_reward_message || tags.redeemed_highlight,
         is_reward_message,
         is_elevated_message: tags.is_elevated_message,
         is_hype_chat: tags.is_hype_chat,

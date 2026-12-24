@@ -15,7 +15,7 @@ use crate::backend::highlight_decision::{
     CUSTOM_BADGE_TARGETS, CUSTOM_RULE_TARGETS, PrivmsgFilterOutcome, PrivmsgHighlightAlert,
     PrivmsgHighlightDecision, PrivmsgHighlightSignals, PrivmsgHighlightSound,
     custom_rule_highlights, decide_privmsg_highlight, fold_privmsg_filter_results,
-    is_mention_highlight, privmsg_shows_in_mentions,
+    is_mention_highlight, is_redeemed_highlight, privmsg_shows_in_mentions,
 };
 use crate::backend::models::{ChatMessage, HighlightType, ReplyInfo, SystemMessageType};
 use crate::backend::notifications::{

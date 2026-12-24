@@ -1260,6 +1260,23 @@ mod tests {
     }
 
     #[test]
+    fn a_highlight_my_message_redemption_keeps_its_highlight() {
+        let line = |tags: &str| {
+            convert(&format!(
+                "@{tags};display-name=Alice;user-id=7;id=m1;room-id=1 :alice!alice@alice.tmi.twitch.tv PRIVMSG #host :look at this"
+            ))
+            .expect("chat row")
+            .flags
+            .highlight_type
+        };
+        assert_eq!(
+            line("msg-id=highlighted-message"),
+            Some(crate::backend::highlight_decision::redeemed_highlight_type())
+        );
+        assert_eq!(line("msg-id=other"), None);
+    }
+
+    #[test]
     fn notices_mirrored_from_a_shared_chat_partner_stay_out_except_announcements() {
         crate::backend::twitch_api::cache_channel_id("partner", "history-partner-room");
         let notice = |tags: &str, text: &str| {

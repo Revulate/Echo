@@ -121,6 +121,21 @@ pub fn custom_rule_highlights(matches: impl Fn(&[HighlightRuleTarget]) -> bool) 
         || (is_builtin_highlight_enabled("custom_badge") && matches(&CUSTOM_BADGE_TARGETS))
 }
 
+/// Whether a PRIVMSG `msg-id` tag marks a message sent with Twitch's built-in
+/// "Highlight My Message" redemption, which carries no custom reward id.
+pub fn is_redeemed_highlight(msg_id: Option<&str>) -> bool {
+    msg_id.is_some_and(|ids| ids.split(';').any(|id| id == "highlighted-message"))
+}
+
+/// The highlight of a "Highlight My Message" redemption.
+pub fn redeemed_highlight_type() -> HighlightType {
+    HighlightType::ChannelPointRedeem {
+        reward_id: "highlighted-message".to_string(),
+        reward_title: "Highlight My Message".to_string(),
+        reward_cost: 0,
+    }
+}
+
 /// Facts about a message gathered before its highlight is decided.
 pub struct PrivmsgHighlightSignals<'a> {
     /// The sender is on the highlight exclusion list.
@@ -140,6 +155,8 @@ pub struct PrivmsgHighlightSignals<'a> {
     pub elevated: bool,
     /// Channel point custom reward redemption attached to this PRIVMSG.
     pub redeem_reward_id: Option<&'a str>,
+    /// Sent with Twitch's built-in "Highlight My Message" redemption.
+    pub redeemed_highlight: bool,
     /// Similar to a recent message while similar messages are dimmed.
     pub similar_dim_candidate: bool,
 }
@@ -338,7 +355,8 @@ pub fn decide_privmsg_highlight(
             reward_id: reward_id.to_string(),
             reward_title: "Channel reward".to_string(),
             reward_cost: 0,
-        });
+        })
+        .or_else(|| signals.redeemed_highlight.then(redeemed_highlight_type));
     let mut highlight_type = if signals.blacklisted_sender {
         None
     } else {
@@ -617,6 +635,7 @@ pub fn test_highlight_sample(sample: &HighlightSample) -> HighlightTestOutcome {
             returning_chatter: false,
             elevated: false,
             redeem_reward_id: None,
+            redeemed_highlight: false,
             similar_dim_candidate: false,
         },
         configured.as_ref(),
@@ -904,6 +923,47 @@ pub(crate) mod tests {
         assert!(is_mention_highlight(false, true));
         assert!(!is_mention_highlight(true, true));
         assert!(!is_mention_highlight(false, false));
+    }
+
+    #[test]
+    fn highlight_my_message_is_a_redeem_highlight_below_mentions() {
+        assert!(is_redeemed_highlight(Some("highlighted-message")));
+        assert!(is_redeemed_highlight(Some(
+            "gigantified-emote-message;highlighted-message"
+        )));
+        assert!(!is_redeemed_highlight(Some("gigantified-emote-message")));
+        assert!(!is_redeemed_highlight(None));
+
+        let decide = |redeemed_highlight, redeem_reward_id, account_name_mention| {
+            decide_privmsg_highlight(
+                PrivmsgHighlightSignals {
+                    blacklisted_sender: false,
+                    account_name_mention,
+                    own_sender: false,
+                    participated_thread_username: None,
+                    filter_matched_text: None,
+                    filter_highlighted: false,
+                    cheer: false,
+                    first_message: false,
+                    returning_chatter: false,
+                    elevated: false,
+                    redeem_reward_id,
+                    redeemed_highlight,
+                    similar_dim_candidate: false,
+                },
+                None,
+                None,
+                || None,
+            )
+            .highlight_type
+        };
+        assert_eq!(decide(false, None, false), None);
+        assert_eq!(decide(true, None, false), Some(redeemed_highlight_type()));
+        assert_eq!(decide(true, None, true), Some(HighlightType::Mention));
+        assert!(matches!(
+            decide(true, Some("reward-1"), false),
+            Some(HighlightType::ChannelPointRedeem { reward_id, .. }) if reward_id == "reward-1"
+        ));
     }
 
     #[test]
