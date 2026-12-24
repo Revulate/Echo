@@ -33,6 +33,9 @@ pub(super) struct VisibleAnimationFrame {
     /// `None` when none of them has frame timing. Known even without a
     /// signature, so one image that is not ready does not slow the others.
     pub(super) next_change_ms: Option<u64>,
+    /// Whether an emote modifier animates a visible image. It has no animation
+    /// metadata to register, so this is what keeps the waker running for it.
+    pub(super) modifiers_animate: bool,
 }
 
 /// Accumulates [`VisibleAnimationFrame`] over the visible animated images.
@@ -42,9 +45,31 @@ struct AnimationFrameScan {
     count: usize,
     unproven: bool,
     next_change_ms: Option<u64>,
+    modifiers_animate: bool,
 }
 
 impl AnimationFrameScan {
+    /// Lower the time of the next visible change to `change_ms`.
+    fn change_in(&mut self, change_ms: Option<u64>) {
+        self.next_change_ms = match (self.next_change_ms, change_ms) {
+            (Some(current), Some(candidate)) => Some(current.min(candidate)),
+            (current, candidate) => current.or(candidate),
+        };
+    }
+
+    /// Record the phase at `time_ms` of an animated emote modifier. An image
+    /// that is itself animated is recorded besides this.
+    fn modifier(&mut self, url: &str, flags: u32, time_ms: u64) {
+        use std::hash::Hash;
+
+        let (phase, change_ms) = super::emote_modifiers::phase_and_next_change(flags, time_ms);
+        self.change_in(Some(change_ms));
+        self.count += 1;
+        url.hash(&mut self.hasher);
+        flags.hash(&mut self.hasher);
+        phase.hash(&mut self.hasher);
+    }
+
     /// Record an animation's frame at the current time.
     fn frame(&mut self, url: &str, frame_index: u16, resident: bool, change_ms: Option<u64>) {
         use std::hash::Hash;
@@ -52,10 +77,7 @@ impl AnimationFrameScan {
         // A frame that is due but not resident shows as soon as its refill
         // lands, so check again at the next point of the cadence.
         let change_ms = if resident { change_ms } else { Some(0) };
-        self.next_change_ms = match (self.next_change_ms, change_ms) {
-            (Some(current), Some(candidate)) => Some(current.min(candidate)),
-            (current, candidate) => current.or(candidate),
-        };
+        self.change_in(change_ms);
         self.unproven |= !resident;
         self.count += 1;
         url.hash(&mut self.hasher);
@@ -109,6 +131,7 @@ impl AnimationFrameScan {
         VisibleAnimationFrame {
             signature,
             next_change_ms: self.next_change_ms,
+            modifiers_animate: self.modifiers_animate,
         }
     }
 }
@@ -581,7 +604,8 @@ impl CanvasMessageList {
     /// the waker keeps repainting until frames are ready.
     ///
     /// Returns `(registered_count, frame)`. `frame` matches
-    /// [`Self::visible_animation_frame`], and is empty unless `want_frame`.
+    /// [`Self::visible_animation_frame`]; without `want_frame` it holds only
+    /// `modifiers_animate`.
     pub(super) fn register_visible_direct_paint_animations(
         &self,
         want_frame: bool,
@@ -604,8 +628,9 @@ impl CanvasMessageList {
         self.scan_visible_animations(true, |_| {})
     }
 
-    /// Visit every visible animated image and name paint once, with one
-    /// metadata probe each. The returned frame is empty unless `want_frame`.
+    /// Visit every visible animated image, animated emote modifier and name
+    /// paint once, with one metadata probe per image. Without `want_frame` the
+    /// returned frame holds only `modifiers_animate`.
     fn scan_visible_animations(
         &self,
         want_frame: bool,
@@ -620,9 +645,11 @@ impl CanvasMessageList {
             if want_frame {
                 scan.image(url, metadata.as_deref(), time_ms);
             }
+            let has_metadata = metadata.is_some();
             if let Some(metadata) = metadata {
                 on_metadata(metadata);
             }
+            has_metadata
         };
 
         for row in &self.viewport_state.visible_render_rows {
@@ -641,9 +668,25 @@ impl CanvasMessageList {
             }
 
             for (command_index, cmd) in row.layout.image_paint_commands.iter().enumerate() {
-                if cmd.is_animated {
-                    command_index.hash(&mut scan.hasher);
-                    visit(&mut scan, cmd.url.as_ref());
+                let modifier_animates =
+                    super::emote_modifiers::modifier_is_animated(cmd.modifier_flags);
+                if !cmd.is_animated && !modifier_animates {
+                    continue;
+                }
+                let url = cmd.url.as_ref();
+                command_index.hash(&mut scan.hasher);
+                // A modifier has nothing to move until its image is decoded.
+                // The image-load waker renders the row again when that lands.
+                let decoded = if cmd.is_animated {
+                    visit(&mut scan, url)
+                } else {
+                    image_cache::has_cached_render_image(url)
+                };
+                if modifier_animates && decoded {
+                    scan.modifiers_animate = true;
+                    if want_frame {
+                        scan.modifier(url, cmd.modifier_flags, time_ms);
+                    }
                 }
             }
 
@@ -1202,6 +1245,36 @@ mod tests {
         let frame = scan.finish();
         assert_eq!(frame.signature, None);
         assert_eq!(frame.next_change_ms, Some(0));
+    }
+
+    #[test]
+    fn a_modifier_on_a_static_emote_is_an_animation_of_its_own() {
+        use echo_emote_core::emote_modifiers::SPIN;
+
+        let frame_at = |time_ms| {
+            let mut scan = super::AnimationFrameScan::default();
+            scan.modifier("static", SPIN, time_ms);
+            scan.finish()
+        };
+        let first = frame_at(0);
+        assert!(first.signature.is_some());
+        // A spin takes 1800 ms in 16 steps.
+        assert_eq!(first.next_change_ms, Some(113));
+        assert_eq!(frame_at(112).signature, first.signature);
+        assert_eq!(frame_at(112).next_change_ms, Some(1));
+        assert_ne!(frame_at(113).signature, first.signature);
+    }
+
+    #[test]
+    fn the_next_change_is_the_earlier_of_frame_and_modifier() {
+        use echo_emote_core::emote_modifiers::SPIN;
+
+        for (frame_change, expected) in [(30, 30), (500, 113)] {
+            let mut scan = super::AnimationFrameScan::default();
+            scan.frame("animated", 3, true, Some(frame_change));
+            scan.modifier("animated", SPIN, 0);
+            assert_eq!(scan.finish().next_change_ms, Some(expected));
+        }
     }
 
     #[test]

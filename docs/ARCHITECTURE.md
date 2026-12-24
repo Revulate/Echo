@@ -205,8 +205,9 @@ flowchart TD
   (`find_open_split_target` in `src/app.rs`); channel-only actions resolve to
   the tab's active split.
 - **Wake loops are per canvas** (`canvas_renderer/painter/wake.rs`): an
-  animation waker that sleeps until that split's next visible frame change
-  and skips the notify when the visible-frame signature is unchanged, an
+  animation waker that sleeps until that split's next visible frame change or
+  emote-modifier step and skips the notify when the visible-frame signature is
+  unchanged, an
   async-layout waker, an image-load waker keyed on a visible-image readiness
   signature, and a width-stabilization waker that renders once more after a
   pending width-bucket change settles. A canvas repaints only when one of

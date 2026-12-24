@@ -29,8 +29,6 @@ const MAX_MODIFIER_CACHE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_MODIFIER_CACHE_ENTRIES: usize = 4096;
 const ANIMATION_PHASES: u8 = 16;
 
-static ANIMATION_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ModifierCacheKey {
     source_id: gpui::ImageId,
@@ -121,17 +119,12 @@ pub(super) fn needs_pixel_transform(flags: u32) -> bool {
 
 #[inline]
 pub(super) fn modifier_is_animated(flags: u32) -> bool {
-    (flags & emote_modifiers::ANIMATED) != 0 && crate::backend::settings::get_animate_emotes()
+    (flags & emote_modifiers::ANIMATED) != 0 && crate::emote_renderer::animation_enabled()
 }
 
-/// Quantized animation phase in `0..ANIMATION_PHASES` for the current clock time.
-fn current_phase(flags: u32) -> u8 {
-    if !modifier_is_animated(flags) {
-        return 0;
-    }
-    let elapsed_ms = ANIMATION_EPOCH.elapsed().as_millis() as u64;
-    let cycle_ms = if (flags
-        & (emote_modifiers::SHAKE | emote_modifiers::BTTV_SHAKE | emote_modifiers::HYPER_RED))
+/// Length of one pass through the phases of `flags`.
+fn cycle_ms(flags: u32) -> u64 {
+    if (flags & (emote_modifiers::SHAKE | emote_modifiers::BTTV_SHAKE | emote_modifiers::HYPER_RED))
         != 0
     {
         640
@@ -141,8 +134,30 @@ fn current_phase(flags: u32) -> u8 {
         1200
     } else {
         1800
-    };
-    (((elapsed_ms % cycle_ms) * ANIMATION_PHASES as u64) / cycle_ms) as u8
+    }
+}
+
+/// Animation phase in `0..ANIMATION_PHASES` at `time_ms`, and the milliseconds
+/// until the next one. Only meaningful for flags that animate.
+pub(super) fn phase_and_next_change(flags: u32, time_ms: u64) -> (u8, u64) {
+    let cycle = cycle_ms(flags);
+    let phases = u64::from(ANIMATION_PHASES);
+    let position = time_ms % cycle;
+    let phase = position * phases / cycle;
+    let next_start = ((phase + 1) * cycle).div_ceil(phases);
+    (phase as u8, next_start - position)
+}
+
+/// Phase of `flags` on the clock animated frames use; 0 while nothing animates.
+fn current_phase(flags: u32) -> u8 {
+    if !modifier_is_animated(flags) {
+        return 0;
+    }
+    phase_and_next_change(
+        flags,
+        crate::cache::frame_layer::current_animation_time_ms(),
+    )
+    .0
 }
 
 /// Return a cached transformed `RenderImage` for `source` with `flags`.
@@ -440,6 +455,26 @@ mod tests {
             source_id: source.id,
             flags: emote_modifiers::SPIN,
             phase,
+        }
+    }
+
+    #[test]
+    fn phases_change_exactly_when_announced() {
+        for (flags, cycle) in [
+            (emote_modifiers::SPIN, 1800),
+            (emote_modifiers::PARTY, 1200),
+            (emote_modifiers::SHAKE, 640),
+        ] {
+            let mut time_ms = 0;
+            for expected in 0..ANIMATION_PHASES {
+                let (phase, next) = phase_and_next_change(flags, time_ms);
+                assert_eq!(phase, expected);
+                assert!((1..=113).contains(&next));
+                assert_eq!(phase_and_next_change(flags, time_ms + next - 1).0, phase);
+                time_ms += next;
+            }
+            assert_eq!(time_ms, cycle);
+            assert_eq!(phase_and_next_change(flags, time_ms).0, 0);
         }
     }
 

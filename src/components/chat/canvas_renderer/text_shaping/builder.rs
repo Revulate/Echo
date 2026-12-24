@@ -278,8 +278,7 @@ impl<'a> LayoutBuilder<'a> {
         }) = self.pending_layered_emote.take()
         {
             let modifier_animates =
-                (emote.modifier_flags & echo_emote_core::emote_modifiers::ANIMATED) != 0
-                    && crate::backend::settings::get_animate_emotes();
+                (emote.modifier_flags & echo_emote_core::emote_modifiers::ANIMATED) != 0;
             if emote.base.is_animated || modifier_animates {
                 self.animated_emote_count = self.animated_emote_count.saturating_add(1);
             }

@@ -533,7 +533,8 @@ impl Render for CanvasMessageList {
 
         let visible_count = emote_renderer::owner_visible_count(animation_census_owner);
         emote_renderer::end_split_frame();
-        let has_visible_emote_animations = visible_count > 0;
+        let has_visible_emote_animations =
+            visible_count > 0 || merged_animation_frame.modifiers_animate;
         self.wake_state.has_visible_animations_last_frame = has_visible_emote_animations;
         self.wake_state.last_visible_animation_frame_signature =
             if self.wake_state.has_visible_animations_last_frame {
