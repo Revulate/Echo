@@ -209,6 +209,8 @@ pub struct ChatView {
     /// The split's own filters, if it has any. Without them it shows the
     /// channel's row list itself.
     split_filter: Option<SplitFilterRows>,
+    /// Whether the channel has rows and the split's own filters hide them all.
+    nothing_matches: bool,
     /// Holds the newest live rows back and releases them at a steady pace.
     reveal_pacer: RevealPacer,
     /// Last paced prefix, reused while neither the source list nor the
@@ -365,6 +367,7 @@ impl ChatView {
                 reasons
             },
             split_filter: None,
+            nothing_matches: false,
             reveal_pacer: RevealPacer::new(),
             reveal_prefix: None,
             reveal_wake_at: None,
@@ -866,6 +869,7 @@ impl ChatView {
         is_active_split: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        let channel_has_rows = !messages.is_empty();
         let channel_rows = (self.overlay && self.is_filtered()).then(|| Arc::clone(&messages));
         let messages = self.filtered_messages(messages);
         let messages = self.paced_messages(messages, cx);
@@ -912,6 +916,13 @@ impl ChatView {
             }
             changed
         });
+        // Rows that are all hidden leave the canvas as it was, but the notice
+        // in place of them has to be drawn.
+        let nothing_matches = channel_has_rows
+            && self.is_filtered()
+            && self.canvas_list.read(cx).messages().is_empty();
+        let changed = changed || nothing_matches != self.nothing_matches;
+        self.nothing_matches = nothing_matches;
         if changed {
             self.mark_dirty_for(ChatViewDirtyReason::CanvasStateSync);
         }
@@ -954,10 +965,6 @@ impl ChatView {
             cx,
         );
         let scroll_map = (!self.overlay).then(|| self.render_scroll_map(viewport_height, cx));
-        let nothing_matches = self.is_filtered()
-            && self.canvas_list.read(cx).messages().is_empty()
-            && !self.chat_state.read(cx).messages.is_empty();
-
         div()
             .id("chat-content-row")
             .relative()
@@ -970,7 +977,7 @@ impl ChatView {
             .overflow_hidden()
             .child(message_list)
             .children(scroll_map)
-            .when(nothing_matches, |row| {
+            .when(self.nothing_matches, |row| {
                 row.child(
                     div()
                         .absolute()
