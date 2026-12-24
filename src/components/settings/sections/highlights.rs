@@ -249,14 +249,6 @@ const MENTION_IN_TITLE: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
-const HIGHLIGHT_FLASH: SettingDescriptor = SettingDescriptor {
-    id: "appearance.highlight-flash",
-    label: "Highlight flash",
-    aliases: &["animation", "mention flash"],
-    control_id: "highlight-flash",
-    disclosures: &[HIGHLIGHTS_BEHAVIOR_DISCLOSURE],
-};
-
 /// Highlights › Behavior.
 pub const HIGHLIGHTS_BEHAVIOR_SETTINGS: &[SettingDescriptor] = &[
     FLASH_ON_MENTION,
@@ -266,7 +258,6 @@ pub const HIGHLIGHTS_BEHAVIOR_SETTINGS: &[SettingDescriptor] = &[
     ELEVATED_HIGHLIGHT,
     THREAD_HIGHLIGHT_MENTIONS,
     THREAD_HIGHLIGHT_SOUND,
-    HIGHLIGHT_FLASH,
 ];
 
 const CUSTOM_HIGHLIGHT_RULES: SettingDescriptor = SettingDescriptor {
@@ -689,7 +680,6 @@ fn render_highlights_attention<T: 'static>(
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let defaults = &*HIGHLIGHT_SETTINGS_DEFAULTS;
-    let app_defaults = settings_defaults();
     let disclosure = ui.disclosure(HIGHLIGHTS_BEHAVIOR_DISCLOSURE, cx);
     let behavior_modified = usize::from(
         settings.enable_self_message_highlight != defaults.enable_self_message_highlight,
@@ -699,9 +689,6 @@ fn render_highlights_attention<T: 'static>(
         settings.thread_highlight_show_in_mentions != defaults.thread_highlight_show_in_mentions,
     ) + usize::from(
         settings.thread_highlight_sound_enabled != defaults.thread_highlight_sound_enabled,
-    ) + usize::from(
-        crate::backend::settings::get_highlight_flash_enabled()
-            != app_defaults.highlight_flash_enabled,
     );
 
     settings_group(
@@ -747,7 +734,7 @@ fn render_highlights_attention<T: 'static>(
                 .child(settings_disclosure_with_layout(
                     HIGHLIGHTS_BEHAVIOR_DISCLOSURE,
                     "Highlight behavior",
-                    Some("Your messages, Hype Chat, reply threads, and flash"),
+                    Some("Your messages, Hype Chat, and reply threads"),
                     behavior_modified,
                     &disclosure,
                     ui.stacked,
@@ -808,19 +795,6 @@ fn render_highlights_attention<T: 'static>(
                                         cx,
                                         backend::set_thread_highlight_sound_enabled,
                                     )),
-                            ))
-                            .child(settings_subtopic(
-                                "highlights-behavior-effects",
-                                "Effects",
-                                crate::components::settings::widgets::setting_toggle_row(
-                                    HIGHLIGHT_FLASH,
-                                    crate::backend::settings::get_highlight_flash_enabled(),
-                                    app_defaults.highlight_flash_enabled,
-                                    "Flash on mentions and highlighted messages.",
-                                    ui.stacked,
-                                    cx,
-                                    crate::backend::settings::set_highlight_flash_enabled,
-                                ),
                             ))
                     },
                 )),

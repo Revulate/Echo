@@ -2132,7 +2132,6 @@ pub struct AppSettings {
     /// Render non-content interface motion statically. This intentionally does
     /// not change the user's animated-emote or picker playback policy.
     pub reduce_decorative_motion: bool,
-    pub highlight_flash_enabled: bool,
     pub smooth_scroll_enabled: bool,
     /// Spread bursts of live messages over the gap until the next burst.
     pub paced_chat_reveal: bool,
@@ -2899,7 +2898,6 @@ impl Default for AppSettings {
             emote_display_rules: Vec::new(),
             reduce_decorative_motion: false,
             animate_emotes: true,
-            highlight_flash_enabled: true,
             smooth_scroll_enabled: true,
             paced_chat_reveal: true,
             scroll_animation_duration_ms: 150,
@@ -6466,11 +6464,6 @@ pub fn set_alternate_message_backgrounds(enabled: bool) {
     save_settings();
 }
 
-/// Check if highlight flash animation is enabled
-pub fn get_highlight_flash_enabled() -> bool {
-    SETTINGS.lock_or_recover().highlight_flash_enabled
-}
-
 /// Whether non-content interface animations should render statically.
 ///
 /// This is an explicit Echo preference. GPUI currently exposes no platform
@@ -6513,12 +6506,6 @@ pub fn set_reduce_decorative_motion(enabled: bool) {
     }
     save_settings();
     broadcast_settings_event(SettingsEvent::AnimationPerformanceChanged);
-}
-
-/// Set highlight flash animation enabled
-pub fn set_highlight_flash_enabled(enabled: bool) {
-    SETTINGS.lock_or_recover().highlight_flash_enabled = enabled;
-    save_settings();
 }
 
 /// Check if smooth scroll animation is enabled
@@ -8978,6 +8965,16 @@ mod salvage_tests {
             Some(start),
             start + SETTINGS_BACKUP_ROTATION_INTERVAL
         ));
+    }
+
+    #[test]
+    fn a_removed_setting_in_the_file_does_not_stop_it_loading() {
+        let mut document = serde_json::to_value(AppSettings::default()).unwrap();
+        let fields = document.as_object_mut().unwrap();
+        fields.insert("highlight_flash_enabled".into(), serde_json::json!(false));
+        fields.insert("log_by_stream_id".into(), serde_json::json!(true));
+        let loaded: AppSettings = serde_json::from_value(document).unwrap();
+        assert!(loaded.log_by_stream_id);
     }
 
     #[test]
