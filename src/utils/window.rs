@@ -360,13 +360,13 @@ pub fn echo_window_is_foreground() -> Option<bool> {
 /// activation reports for Echo's windows.
 #[cfg(not(target_os = "windows"))]
 pub fn echo_window_is_foreground() -> Option<bool> {
-    Some(!ACTIVE_WINDOWS.lock_or_recover().is_empty())
+    Some(any_echo_window_is_active())
 }
 
-/// Whether the user is working in Echo: one of its windows is active, or a
-/// native dialog of its process is in front.
-pub(crate) fn echo_is_focused() -> bool {
-    !ACTIVE_WINDOWS.lock_or_recover().is_empty() || echo_window_is_foreground() == Some(true)
+/// Whether an Echo window is active, going by the reports above. Unlike
+/// `echo_window_is_foreground` on Windows, a native dialog does not count.
+pub(crate) fn any_echo_window_is_active() -> bool {
+    !ACTIVE_WINDOWS.lock_or_recover().is_empty()
 }
 
 /// Flash the main window's taskbar button until Echo is focused again.

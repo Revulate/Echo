@@ -14,17 +14,17 @@ use crate::cache::frame_layer;
 /// the second, so a loss of focus counts only once it has lasted this long.
 const FOCUS_LOSS_SETTLE: Duration = Duration::from_millis(150);
 
-/// The streamer overlay is watched without ever being focused, so an open one
-/// keeps playback running.
-fn holds_playback(only_when_focused: bool, echo_is_focused: bool, overlay_is_open: bool) -> bool {
-    only_when_focused && !echo_is_focused && !overlay_is_open
+fn holds_playback(only_when_focused: bool, echo_window_is_active: bool) -> bool {
+    only_when_focused && !echo_window_is_active
 }
 
+/// Reads only state whose every change calls `sync`. A native dialog of Echo's
+/// process counts as unfocused: leaving it for another app is not reported, so
+/// a wait for that would never end.
 fn wants_hold() -> bool {
     holds_playback(
         crate::backend::settings::get_animate_only_when_focused(),
-        crate::utils::echo_is_focused(),
-        crate::components::streamer_overlay::is_overlay_open(),
+        crate::utils::any_echo_window_is_active(),
     )
 }
 
@@ -57,10 +57,10 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn playback_is_held_only_out_of_focus_without_an_overlay() {
-        assert!(holds_playback(true, false, false));
-        assert!(!holds_playback(false, false, false));
-        assert!(!holds_playback(true, true, false));
-        assert!(!holds_playback(true, false, true));
+    fn playback_is_held_only_while_no_echo_window_is_active() {
+        assert!(holds_playback(true, false));
+        assert!(!holds_playback(true, true));
+        assert!(!holds_playback(false, false));
+        assert!(!holds_playback(false, true));
     }
 }
