@@ -115,11 +115,12 @@ struct HelixPinnedChatMessage {
     #[serde(default)]
     message_id: String,
     #[serde(default)]
-    sender_login: String,
+    sender_user_login: String,
     #[serde(default)]
-    sender_name: String,
+    sender_user_name: String,
+    /// Null when Twitch no longer has the message's content.
     #[serde(default)]
-    message: HelixPinnedChatBody,
+    message: Option<HelixPinnedChatBody>,
     #[serde(default)]
     ends_at: Option<String>,
     #[serde(default)]
@@ -343,26 +344,28 @@ async fn fetch_pinned_chat(
     }
 
     let payload: HelixPinnedChatResponse = read_bounded_json(response).await?;
-    Ok(payload.data.into_iter().next().and_then(|message| {
-        let message_id = message.message_id.trim().to_string();
-        if message_id.is_empty() {
-            return None;
-        }
-        let sender_login = message.sender_login.trim().to_string();
-        let sender_name = message.sender_name.trim().to_string();
-        Some(PinnedChatMessage {
-            message_id,
-            sender_name: if sender_name.is_empty() {
-                sender_login.clone()
-            } else {
-                sender_name
-            },
-            sender_login,
-            text: message.message.text.trim().to_string(),
-            ends_at: message.ends_at.filter(|value| !value.trim().is_empty()),
-            updated_at: message.updated_at.filter(|value| !value.trim().is_empty()),
-        })
-    }))
+    Ok(payload.data.into_iter().next().and_then(pinned_message))
+}
+
+fn pinned_message(message: HelixPinnedChatMessage) -> Option<PinnedChatMessage> {
+    let message_id = message.message_id.trim().to_string();
+    if message_id.is_empty() {
+        return None;
+    }
+    let sender_login = message.sender_user_login.trim().to_string();
+    let sender_name = message.sender_user_name.trim().to_string();
+    Some(PinnedChatMessage {
+        message_id,
+        sender_name: if sender_name.is_empty() {
+            sender_login.clone()
+        } else {
+            sender_name
+        },
+        sender_login,
+        text: message.message.unwrap_or_default().text.trim().to_string(),
+        ends_at: message.ends_at.filter(|value| !value.trim().is_empty()),
+        updated_at: message.updated_at.filter(|value| !value.trim().is_empty()),
+    })
 }
 
 async fn read_bounded_json<T: serde::de::DeserializeOwned>(
@@ -400,4 +403,43 @@ async fn read_bounded_json<T: serde::de::DeserializeOwned>(
     }
     serde_json::from_slice(&body)
         .map_err(|error| PinnedChatFetchError::Transient(format!("invalid response: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn pinned(message: serde_json::Value) -> PinnedChatMessage {
+        let payload = serde_json::json!({ "data": [{
+            "message_id": "m1",
+            "broadcaster_id": "1",
+            "sender_user_id": "2",
+            "sender_user_login": "alice",
+            "sender_user_name": "Alice",
+            "pinned_by_user_id": "3",
+            "message": message,
+            "starts_at": "2026-12-01T00:00:00Z",
+            "ends_at": null,
+            "updated_at": "2026-12-01T00:00:00Z",
+        }]});
+        let response: HelixPinnedChatResponse =
+            serde_json::from_value(payload).expect("valid payload");
+        response
+            .data
+            .into_iter()
+            .next()
+            .and_then(pinned_message)
+            .expect("a pin")
+    }
+
+    #[test]
+    fn a_pin_keeps_its_sender_and_survives_missing_content() {
+        let pin = pinned(serde_json::json!({ "text": "read the rules", "fragments": [] }));
+        assert_eq!(pin.sender_login, "alice");
+        assert_eq!(pin.sender_name, "Alice");
+        assert_eq!(pin.text, "read the rules");
+        assert_eq!(pin.ends_at, None);
+        assert_eq!(pinned(serde_json::Value::Null).text, "");
+    }
 }
