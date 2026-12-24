@@ -11,8 +11,13 @@ use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::{format_date_time, parse_user_color_opt};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use std::time::Duration;
 
 const RESULTS_PER_PAGE: usize = 50;
+/// Pause in typing before the query runs.
+const SEARCH_DELAY: Duration = Duration::from_millis(60);
+/// Newest rows of each channel a search covers.
+const SEARCHED_ROWS_PER_CHANNEL: usize = 2000;
 pub const DOCKED_SEARCH_HEIGHT: f32 = 44.0;
 
 /// Search modal state
@@ -71,6 +76,74 @@ impl SearchResultRow {
     }
 }
 
+/// Everything one search needs, so it can run away from the UI thread.
+struct SearchRequest {
+    query: String,
+    use_regex: bool,
+    case_sensitive: bool,
+    channels: Vec<String>,
+}
+
+struct SearchMatches {
+    /// Newest first.
+    messages: Vec<ChatMessage>,
+    markers: backend::search::SearchMarkerIds,
+}
+
+struct SearchOutcome {
+    query: String,
+    /// The matches, or why the query does not compile.
+    result: Result<SearchMatches, String>,
+}
+
+impl SearchRequest {
+    fn run(self) -> SearchOutcome {
+        let result = backend::search::compile_search_query_with_case(
+            &self.query,
+            self.use_regex,
+            self.case_sensitive,
+        )
+        .map(|compiled| {
+            let mut messages: Vec<ChatMessage> = Vec::new();
+            let mut seen_ids: std::collections::HashSet<std::sync::Arc<str>> =
+                std::collections::HashSet::new();
+            for channel in &self.channels {
+                for msg in
+                    backend::irc::visible_channel_messages_tail(channel, SEARCHED_ROWS_PER_CHANNEL)
+                {
+                    if !msg.id.is_empty() && !seen_ids.insert(msg.id.clone()) {
+                        continue;
+                    }
+                    if compiled.matches(&backend::search::ResolvedSearchMessage::new(&msg)) {
+                        messages.push(msg);
+                    }
+                }
+            }
+            messages.sort_by_key(|msg| std::cmp::Reverse(msg.timestamp));
+            let markers = backend::search::search_marker_ids(&messages);
+            SearchMatches { messages, markers }
+        })
+        .map_err(|error| error.to_string());
+        SearchOutcome {
+            query: self.query,
+            result,
+        }
+    }
+}
+
+/// Which result an Enter, next or previous press selects.
+///
+/// `visited` is whether the selected result was already jumped to or picked:
+/// fresh results preselect the newest match without moving the chat, so the
+/// first step forward lands on it instead of skipping it.
+fn stepped_selection(selected: usize, len: usize, visited: bool, forward: bool) -> usize {
+    match (forward, visited) {
+        (true, false) => selected,
+        (true, true) => (selected + 1) % len,
+        (false, _) => selected.checked_sub(1).unwrap_or(len - 1),
+    }
+}
+
 /// Search modal component
 pub struct SearchModal {
     pub state: SearchState,
@@ -87,6 +160,13 @@ pub struct SearchModal {
     /// `(results revision, page)` the cached rows were built from.
     page_rows_key: Option<(u64, usize)>,
     results_revision: u64,
+    /// The search waiting for its delay or running. Replacing or dropping it
+    /// cancels it, so an outdated search never publishes.
+    search_task: Option<Task<()>>,
+    /// The regex, case or channel choice changed since the results landed.
+    results_outdated: bool,
+    /// The selected result was jumped to or picked since the results landed.
+    selection_visited: bool,
     /// Whether the quick filter chip panel is expanded in the modal.
     filters_panel_open: bool,
 }
@@ -106,6 +186,9 @@ impl SearchModal {
             page_rows: Vec::new(),
             page_rows_key: None,
             results_revision: 0,
+            search_task: None,
+            results_outdated: false,
+            selection_visited: false,
             filters_panel_open: false,
         }
     }
@@ -118,17 +201,19 @@ impl SearchModal {
         self.state.is_open && !self.expanded
     }
 
-    pub fn open_docked(&mut self, channel: String) {
-        self.set_docked_channel(channel);
+    pub fn open_docked(&mut self, channel: String, cx: &mut Context<Self>) {
+        self.set_docked_channel(channel, cx);
         self.expanded = false;
         self.state.open();
         self.focus_query_on_open = true;
+        self.schedule_search(cx);
     }
 
     pub fn open_expanded_with_scope(
         &mut self,
         channels: Vec<String>,
         default_filter: Option<String>,
+        cx: &mut Context<Self>,
     ) {
         let normalized_channels = normalized_channel_scope(&channels);
         self.set_channels(channels);
@@ -136,16 +221,17 @@ impl SearchModal {
             .filter(|channel| normalized_channels.contains(&channel.to_ascii_lowercase()));
         if self.state.channel_filter != next_filter {
             self.state.channel_filter = next_filter;
-            self.clear_results_for_query_edit();
+            self.clear_results();
         }
         self.docked_channel = None;
         self.docked_owner = None;
         self.expanded = true;
         self.state.open();
         self.focus_query_on_open = true;
+        self.schedule_search(cx);
     }
 
-    fn set_docked_channel(&mut self, channel: String) {
+    fn set_docked_channel(&mut self, channel: String, cx: &mut Context<Self>) {
         let unchanged = self
             .docked_channel
             .as_ref()
@@ -158,9 +244,10 @@ impl SearchModal {
         let next_filter = Some(channel.clone());
         if self.state.channel_filter != next_filter {
             self.state.channel_filter = next_filter;
-            self.clear_results_for_query_edit();
+            self.clear_results();
         }
         self.docked_channel = Some(channel);
+        self.schedule_search(cx);
     }
 
     fn expand(&mut self) {
@@ -187,20 +274,30 @@ impl SearchModal {
         if self.query_input.is_none() {
             let input =
                 cx.new(|cx| InputState::new(window, cx).with_placeholder("Type to search…"));
-            let subscription =
-                cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                |this, _input, event, window, cx| match event {
                     InputEvent::Change => {
-                        this.clear_results_for_query_edit();
+                        this.schedule_search(cx);
                         this.notify_docked_owner(cx);
                         cx.notify();
                     }
                     InputEvent::PressEnter => {
-                        this.submit_query(cx);
+                        // The dialog lists its results as they arrive, so Enter
+                        // opens one only after the arrow keys picked it.
+                        if this.is_expanded() && this.selection_visited && this.results_current(cx)
+                        {
+                            this.open_selected_result(window, cx);
+                        } else {
+                            this.submit_query(cx);
+                        }
                         this.notify_docked_owner(cx);
                         cx.notify();
                     }
                     InputEvent::Focus | InputEvent::Blur => {}
-                });
+                },
+            );
             // Cursor, selection and IME changes only notify the input, which is
             // not a mounted view: pass them on to whatever draws this modal.
             let repaint = cx.observe(&input, |_, _, cx| cx.notify());
@@ -223,7 +320,8 @@ impl SearchModal {
 
     pub(crate) fn close_and_restore_focus(&mut self, window: &mut Window, cx: &mut App) {
         self.state.close();
-        self.state.results = Vec::new();
+        // The scroll-map markers stay, so the matches remain findable in chat.
+        self.reset_results();
         self.page_rows = Vec::new();
         self.expanded = false;
         self.docked_channel = None;
@@ -270,98 +368,95 @@ impl SearchModal {
         self.channels = channels;
         if filter_stale {
             self.state.channel_filter = None;
-            self.clear_results_for_query_edit();
+            self.clear_results();
         } else if scope_changed && self.state.channel_filter.is_none() {
-            self.clear_results_for_query_edit();
+            self.clear_results();
         }
     }
 
-    /// Execute search across all messages
-    pub fn execute_search(&mut self, cx: &App) {
-        let query_input = self.query_value_owned(cx);
-        let query = query_input.trim();
-        if query.is_empty() {
-            self.mark_results_changed();
-            self.state.results.clear();
-            self.state.query.clear();
-            self.state.total_results = 0;
-            self.state.current_page = 0;
-            self.state.selected_index = 0;
+    /// The search for the current query and filters, unless the query is empty.
+    fn search_request(&self, cx: &App) -> Option<SearchRequest> {
+        let query = self.query_value_owned(cx).trim().to_string();
+        (!query.is_empty()).then(|| SearchRequest {
+            query,
+            use_regex: self.state.use_regex,
+            case_sensitive: self.state.case_sensitive,
+            channels: match &self.state.channel_filter {
+                Some(channel) => vec![channel.clone()],
+                None => self.channels.clone(),
+            },
+        })
+    }
+
+    /// Search once typing pauses. The previous results stay up until then.
+    fn schedule_search(&mut self, cx: &mut Context<Self>) {
+        if self.results_current(cx) {
+            self.search_task = None;
             self.state.error = None;
-            backend::search::clear_active_search_markers();
-            return;
-        }
-
-        self.state.query = query.to_string();
-        self.state.current_page = 0;
-        self.state.selected_index = 0;
-        self.state.error = None;
-
-        let compiled_query = match if self.state.case_sensitive {
-            backend::search::compile_search_query_with_case(
-                &self.state.query,
-                self.state.use_regex,
-                true,
-            )
         } else {
-            backend::search::compile_search_query(&self.state.query, self.state.use_regex)
-        } {
-            Ok(query) => query,
+            self.start_search(SEARCH_DELAY, cx);
+        }
+    }
+
+    /// Search again although the query itself did not change.
+    fn refresh_for_changed_filter(&mut self, cx: &mut Context<Self>) {
+        self.results_outdated = true;
+        self.schedule_search(cx);
+    }
+
+    fn start_search(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let Some(request) = self.search_request(cx) else {
+            self.clear_results();
+            return;
+        };
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let outcome = cx.background_spawn(async move { request.run() }).await;
+            this.update(cx, |this, cx| {
+                this.publish_search(outcome);
+                this.notify_docked_owner(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn publish_search(&mut self, outcome: SearchOutcome) {
+        let matches = match outcome.result {
+            Ok(matches) => matches,
             Err(error) => {
-                self.mark_results_changed();
-                self.state.results.clear();
-                self.state.total_results = 0;
-                self.state.error = Some(error.to_string());
-                backend::search::clear_active_search_markers();
+                self.state.error = Some(error);
                 return;
             }
         };
-
-        let mut all_results: Vec<ChatMessage> = Vec::new();
-        let mut seen_ids: std::collections::HashSet<std::sync::Arc<str>> =
-            std::collections::HashSet::new();
-
-        let channels_to_search: Vec<String> = match &self.state.channel_filter {
-            Some(ch) => vec![ch.clone()],
-            None => self.channels.clone(),
-        };
-
-        for channel in channels_to_search {
-            let messages = backend::get_messages(&channel, 2000);
-
-            for msg in messages {
-                if !msg.id.is_empty() && !seen_ids.insert(msg.id.clone()) {
-                    continue;
-                }
-                let searchable = backend::search::ResolvedSearchMessage::new(&msg);
-                if compiled_query.matches(&searchable) {
-                    all_results.push(msg);
-                }
-            }
-        }
-
-        all_results.sort_by_key(|b| std::cmp::Reverse(b.timestamp));
-
-        self.state.total_results = all_results.len();
-        backend::search::set_active_search_markers(&all_results);
-        self.mark_results_changed();
-        self.state.results = all_results;
+        self.reset_results();
+        backend::search::set_active_search_markers(matches.markers);
+        self.state.query = outcome.query;
+        self.state.total_results = matches.messages.len();
+        self.state.results = matches.messages;
     }
 
-    pub fn submit_query(&mut self, cx: &App) {
-        if self.is_docked_open()
-            && self.search_results_match_query(cx)
-            && !self.state.results.is_empty()
-        {
-            self.state.selected_index = (self.state.selected_index + 1) % self.state.results.len();
-            self.sync_page_to_selection();
-            self.jump_to_selected_result();
+    /// Run the query now, or in the docked bar step to the next match when its
+    /// results are already here.
+    pub fn submit_query(&mut self, cx: &mut Context<Self>) {
+        if !self.is_docked_open() {
+            self.start_search(Duration::ZERO, cx);
             return;
         }
 
-        self.execute_search(cx);
-        if self.is_docked_open() {
-            self.jump_to_selected_result();
+        if !self.results_current(cx) || self.state.results.is_empty() {
+            // Enter goes to a match of what the box says, not of an earlier
+            // query, so the one docked channel is searched before stepping.
+            self.search_task = None;
+            match self.search_request(cx) {
+                Some(request) => self.publish_search(request.run()),
+                None => self.clear_results(),
+            }
+        }
+        if self.results_current(cx) {
+            self.select_next_result_and_jump();
         }
     }
 
@@ -400,9 +495,6 @@ impl SearchModal {
         });
         let focus = input.read(cx).focus_handle().clone();
         window.focus(&focus, cx);
-        if !is_prefix_only {
-            self.execute_search(cx);
-        }
         cx.notify();
     }
 
@@ -418,15 +510,15 @@ impl SearchModal {
             || !self.state.results.is_empty()
             || self.state.error.is_some()
         {
-            self.clear_results_for_query_edit();
+            self.clear_results();
         }
     }
 
-    pub fn submit_or_open_selected(&mut self, window: &mut Window, cx: &mut App) {
-        if self.search_results_match_query(cx) && !self.state.results.is_empty() {
+    pub fn submit_or_open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.results_current(cx) && !self.state.results.is_empty() {
             self.open_selected_result(window, cx);
         } else {
-            self.execute_search(cx);
+            self.start_search(Duration::ZERO, cx);
         }
     }
 
@@ -439,23 +531,27 @@ impl SearchModal {
     }
 
     pub fn select_next_result_and_jump(&mut self) {
-        if !self.state.results.is_empty() {
-            self.state.selected_index = (self.state.selected_index + 1) % self.state.results.len();
-            self.sync_page_to_selection();
-        }
+        self.step_selection(true);
         self.jump_to_selected_result();
     }
 
     pub fn select_previous_result_and_jump(&mut self) {
-        if !self.state.results.is_empty() {
-            self.state.selected_index = if self.state.selected_index == 0 {
-                self.state.results.len() - 1
-            } else {
-                self.state.selected_index - 1
-            };
-            self.sync_page_to_selection();
-        }
+        self.step_selection(false);
         self.jump_to_selected_result();
+    }
+
+    fn step_selection(&mut self, forward: bool) {
+        if self.state.results.is_empty() {
+            return;
+        }
+        self.state.selected_index = stepped_selection(
+            self.state.selected_index,
+            self.state.results.len(),
+            self.selection_visited,
+            forward,
+        );
+        self.selection_visited = true;
+        self.sync_page_to_selection();
     }
 
     pub fn select_next_page(&mut self) {
@@ -470,54 +566,68 @@ impl SearchModal {
         if !self.state.results.is_empty() {
             self.state.selected_index = 0;
             self.state.current_page = 0;
+            self.selection_visited = true;
         }
     }
 
     pub fn select_last_result(&mut self) {
         if !self.state.results.is_empty() {
             self.state.selected_index = self.state.results.len() - 1;
+            self.selection_visited = true;
             self.sync_page_to_selection();
         }
     }
 
-    fn set_use_regex(&mut self, use_regex: bool) {
+    fn set_use_regex(&mut self, use_regex: bool, cx: &mut Context<Self>) {
         if self.state.use_regex != use_regex {
             self.state.use_regex = use_regex;
-            self.clear_results_for_query_edit();
+            self.refresh_for_changed_filter(cx);
         }
     }
 
-    fn set_case_sensitive(&mut self, case_sensitive: bool) {
+    fn set_case_sensitive(&mut self, case_sensitive: bool, cx: &mut Context<Self>) {
         if self.state.case_sensitive != case_sensitive {
             self.state.case_sensitive = case_sensitive;
-            self.clear_results_for_query_edit();
+            self.refresh_for_changed_filter(cx);
         }
     }
 
-    fn set_channel_filter(&mut self, channel_filter: Option<String>) {
+    fn set_channel_filter(&mut self, channel_filter: Option<String>, cx: &mut Context<Self>) {
         if self.state.channel_filter != channel_filter {
             self.state.channel_filter = channel_filter;
-            self.clear_results_for_query_edit();
+            self.refresh_for_changed_filter(cx);
         }
     }
 
-    fn clear_results_for_query_edit(&mut self) {
+    /// Drop the results and any search on its way, and take the matches off the
+    /// scroll maps.
+    fn clear_results(&mut self) {
+        self.reset_results();
+        backend::search::clear_active_search_markers();
+    }
+
+    fn reset_results(&mut self) {
         self.mark_results_changed();
+        self.search_task = None;
+        self.results_outdated = false;
+        self.selection_visited = false;
         self.state.query.clear();
-        self.state.results.clear();
+        self.state.results = Vec::new();
         self.state.current_page = 0;
         self.state.total_results = 0;
         self.state.selected_index = 0;
         self.state.error = None;
-        backend::search::clear_active_search_markers();
     }
 
-    fn search_results_match_query(&self, cx: &App) -> bool {
-        !self.state.query.is_empty()
-            && self
-                .query_input
-                .as_ref()
-                .is_some_and(|input| self.state.query == input.read(cx).value().trim())
+    /// Whether the results answer what the box and the filters say now.
+    fn results_current(&self, cx: &App) -> bool {
+        self.query_input
+            .as_ref()
+            .is_some_and(|input| self.results_answer(input.read(cx).value()))
+    }
+
+    fn results_answer(&self, query: &str) -> bool {
+        !self.results_outdated && !self.state.query.is_empty() && self.state.query == query.trim()
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -528,6 +638,7 @@ impl SearchModal {
         let max = self.state.results.len() as isize - 1;
         let next = (self.state.selected_index as isize + delta).clamp(0, max) as usize;
         self.state.selected_index = next;
+        self.selection_visited = true;
         self.sync_page_to_selection();
     }
 
@@ -595,7 +706,7 @@ impl SearchModal {
             return div().into_any_element();
         }
 
-        self.set_docked_channel(channel.to_string());
+        self.set_docked_channel(channel.to_string(), cx);
         self.docked_owner = Some(owner);
         self.ensure_query_input(window, cx);
 
@@ -1110,7 +1221,7 @@ impl SearchModal {
                             .aria_label("Use regular expression")
                             .toggled(use_regex)
                             .on_accessible_activate(cx.listener(|this, _, _window, cx| {
-                                this.set_use_regex(!this.state.use_regex);
+                                this.set_use_regex(!this.state.use_regex, cx);
                                 cx.notify();
                             })),
                     )
@@ -1118,7 +1229,7 @@ impl SearchModal {
                         Button::new("case-sensitive-toggle", "Match case")
                             .toggled(case_sensitive)
                             .on_accessible_activate(cx.listener(|this, _, _window, cx| {
-                                this.set_case_sensitive(!this.state.case_sensitive);
+                                this.set_case_sensitive(!this.state.case_sensitive, cx);
                                 cx.notify();
                             })),
                     )
@@ -1235,7 +1346,7 @@ impl SearchModal {
                     current.is_none(),
                 )
                 .on_activate(cx.listener(|this, _, _window, cx| {
-                    this.set_channel_filter(None);
+                    this.set_channel_filter(None, cx);
                     cx.notify();
                 }))
                 .child("All"),
@@ -1248,7 +1359,7 @@ impl SearchModal {
                     current == Some(ch.as_str()),
                 )
                 .on_activate(cx.listener(move |this, _, _window, cx| {
-                    this.set_channel_filter(Some(ch_clone.clone()));
+                    this.set_channel_filter(Some(ch_clone.clone()), cx);
                     cx.notify();
                 }))
                 .child(ch.to_string())
@@ -1313,7 +1424,7 @@ impl SearchModal {
                                 if query_empty {
                                     "Enter a search query".to_string()
                                 } else if !search_has_run {
-                                    "Press Enter to search".to_string()
+                                    "Searching…".to_string()
                                 } else {
                                     "No results found".to_string()
                                 }
@@ -1429,12 +1540,16 @@ impl SearchModal {
                 div()
                     .text_size(px(FontSize::MD))
                     .text_color(colors::text_muted())
-                    .child(format!(
-                        "{} results, page {} of {}",
-                        self.state.total_results,
-                        current_page + 1,
-                        total_pages
-                    )),
+                    .child(if self.state.error.is_some() {
+                        "Invalid query".to_string()
+                    } else {
+                        format!(
+                            "{} results, page {} of {}",
+                            self.state.total_results,
+                            current_page + 1,
+                            total_pages
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1500,5 +1615,78 @@ impl SearchModal {
                             .child("Next →"),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn modal_with_results(query: &str, count: usize) -> SearchModal {
+        let mut modal = SearchModal::new(vec!["chan".to_string()]);
+        modal.state.query = query.to_string();
+        modal.state.results = vec![ChatMessage::default(); count];
+        modal.state.total_results = count;
+        modal
+    }
+
+    #[test]
+    fn first_step_lands_on_the_newest_match_and_later_ones_advance() {
+        let mut modal = modal_with_results("kappa", 3);
+        let mut visited = Vec::new();
+        for _ in 0..4 {
+            modal.step_selection(true);
+            visited.push(modal.state.selected_index);
+        }
+        assert_eq!(visited, [0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn stepping_back_from_fresh_results_wraps_to_the_oldest() {
+        let mut modal = modal_with_results("kappa", 3);
+        modal.step_selection(false);
+        assert_eq!(modal.state.selected_index, 2);
+        modal.step_selection(false);
+        assert_eq!(modal.state.selected_index, 1);
+        modal.step_selection(true);
+        assert_eq!(modal.state.selected_index, 2);
+    }
+
+    #[test]
+    fn a_result_picked_in_the_dialog_is_not_visited_twice() {
+        let mut modal = modal_with_results("kappa", 3);
+        modal.select_next_result();
+        assert_eq!(modal.state.selected_index, 1);
+        modal.step_selection(true);
+        assert_eq!(modal.state.selected_index, 2);
+    }
+
+    #[test]
+    fn results_answer_only_the_query_and_filters_they_were_found_with() {
+        let mut modal = modal_with_results("kappa", 1);
+        assert!(modal.results_answer(" kappa "));
+        assert!(!modal.results_answer("kapp"));
+        modal.results_outdated = true;
+        assert!(!modal.results_answer("kappa"));
+        modal.reset_results();
+        assert!(!modal.results_answer(""));
+    }
+
+    #[test]
+    fn an_invalid_query_keeps_the_results_it_could_not_replace() {
+        let mut modal = modal_with_results("kappa", 2);
+        let outcome = SearchRequest {
+            query: "(".to_string(),
+            use_regex: true,
+            case_sensitive: false,
+            channels: Vec::new(),
+        }
+        .run();
+        modal.publish_search(outcome);
+        assert!(modal.state.error.is_some());
+        assert_eq!(modal.state.results.len(), 2);
+        assert!(!modal.results_answer("("));
+        assert!(modal.results_answer("kappa"));
     }
 }

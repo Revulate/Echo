@@ -9,42 +9,52 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::sync::{LazyLock, RwLock};
 
+/// Matching message IDs by channel, for the scroll-map markers.
+pub type SearchMarkerIds = FxHashMap<String, FxHashSet<String>>;
+
 #[derive(Default)]
 struct ActiveSearchMarkers {
     version: u64,
-    by_channel: FxHashMap<String, FxHashSet<String>>,
+    by_channel: SearchMarkerIds,
+}
+
+impl ActiveSearchMarkers {
+    /// A new version makes every visible scroll map classify its rows again,
+    /// so an unchanged set keeps the current one.
+    fn replace(&mut self, next: SearchMarkerIds) {
+        if self.by_channel != next {
+            self.by_channel = next;
+            self.version = self.version.wrapping_add(1);
+        }
+    }
 }
 
 static ACTIVE_SEARCH_MARKERS: LazyLock<RwLock<ActiveSearchMarkers>> =
     LazyLock::new(|| RwLock::new(ActiveSearchMarkers::default()));
 
-/// Replace the active search-result marker set shown in chat scroll maps.
-///
-/// Search results are retained after the modal closes so the user can still see
-/// where the last search matched while navigating the landed channel.
-pub fn set_active_search_markers(results: &[ChatMessage]) {
-    let mut next_by_channel: FxHashMap<String, FxHashSet<String>> = FxHashMap::default();
-
+/// The scroll-map markers for a set of search results.
+pub fn search_marker_ids(results: &[ChatMessage]) -> SearchMarkerIds {
+    let mut by_channel = SearchMarkerIds::default();
     for msg in results {
-        next_by_channel
+        by_channel
             .entry(msg.channel.to_string())
             .or_default()
             .insert(msg.id.to_string());
     }
+    by_channel
+}
 
-    let mut state = ACTIVE_SEARCH_MARKERS.write_or_recover();
-    state.by_channel = next_by_channel;
-    state.version = state.version.wrapping_add(1);
+/// Replace the active search-result marker set shown in chat scroll maps.
+///
+/// Search results are retained after the modal closes so the user can still see
+/// where the last search matched while navigating the landed channel.
+pub fn set_active_search_markers(markers: SearchMarkerIds) {
+    ACTIVE_SEARCH_MARKERS.write_or_recover().replace(markers);
 }
 
 /// Clear active search-result markers from chat scroll maps.
 pub fn clear_active_search_markers() {
-    let mut state = ACTIVE_SEARCH_MARKERS.write_or_recover();
-    if state.by_channel.is_empty() {
-        return;
-    }
-    state.by_channel.clear();
-    state.version = state.version.wrapping_add(1);
+    set_active_search_markers(SearchMarkerIds::default());
 }
 
 /// Monotonic version for active search-result scroll-map markers.
@@ -160,5 +170,35 @@ impl SearchMessage for ResolvedSearchMessage<'_> {
 
     fn client_origin(&self) -> Option<&str> {
         self.message.client_origin()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn markers(ids: &[&str]) -> SearchMarkerIds {
+        SearchMarkerIds::from_iter([(
+            "chan".to_string(),
+            ids.iter().map(|id| id.to_string()).collect(),
+        )])
+    }
+
+    #[test]
+    fn marker_version_moves_only_when_the_matches_change() {
+        let mut active = ActiveSearchMarkers::default();
+        active.replace(SearchMarkerIds::default());
+        assert_eq!(active.version, 0);
+
+        active.replace(markers(&["a", "b"]));
+        assert_eq!(active.version, 1);
+        active.replace(markers(&["b", "a"]));
+        assert_eq!(active.version, 1);
+
+        active.replace(markers(&["a"]));
+        assert_eq!(active.version, 2);
+        active.replace(SearchMarkerIds::default());
+        assert_eq!(active.version, 3);
     }
 }

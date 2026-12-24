@@ -40,7 +40,7 @@ fn open_search_for_active_tab(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
         .search_modal
         .clone()
         .update(cx, |modal, cx| {
-            modal.open_docked(current_channel);
+            modal.open_docked(current_channel, cx);
             cx.notify();
         });
     cx.notify();
@@ -59,8 +59,8 @@ fn open_search_for_all_tabs(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
         .read(cx)
         .search_modal
         .clone()
-        .update(cx, |modal, _| {
-            modal.open_expanded_with_scope(channels, None);
+        .update(cx, |modal, cx| {
+            modal.open_expanded_with_scope(channels, None, cx);
         });
     cx.notify();
 }

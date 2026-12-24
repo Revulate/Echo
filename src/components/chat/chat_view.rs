@@ -27,11 +27,12 @@ pub enum ChatViewDirtyReason {
     CanvasStateSync,
     ManualScroll,
     SearchJump,
+    SearchMarkers,
     ScrollMapJump,
 }
 
 impl ChatViewDirtyReason {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Initial,
         Self::ChatStateEvent,
         Self::DecorationEvent,
@@ -39,6 +40,7 @@ impl ChatViewDirtyReason {
         Self::CanvasStateSync,
         Self::ManualScroll,
         Self::SearchJump,
+        Self::SearchMarkers,
         Self::ScrollMapJump,
     ];
 
@@ -55,6 +57,7 @@ impl ChatViewDirtyReason {
             Self::CanvasStateSync => "canvas_state_sync",
             Self::ManualScroll => "manual_scroll",
             Self::SearchJump => "search_jump",
+            Self::SearchMarkers => "search_markers",
             Self::ScrollMapJump => "scroll_map_jump",
         }
     }
@@ -613,6 +616,19 @@ impl ChatView {
             self.mark_dirty_for(ChatViewDirtyReason::CanvasStateSync);
         }
         changed
+    }
+
+    /// Repaint when the scroll map was drawn for an older set of search
+    /// matches. Drawing is the only reader of the marker version, so an idle
+    /// chat would keep the old marks until its next message.
+    pub fn sync_search_markers(&mut self, cx: &mut Context<Self>) {
+        if self.last_scroll_map_search_version
+            != crate::backend::search::active_search_markers_version()
+            && self.canvas_list.read(cx).is_tab_visible()
+        {
+            self.mark_dirty_for(ChatViewDirtyReason::SearchMarkers);
+            cx.notify();
+        }
     }
 
     /// Render just the message list (for use in render_chat_pane)

@@ -492,6 +492,12 @@ impl EchoApp {
                 app.close_tabs_by_id(&request.tab_id, TabCloseScope::Single, cx);
             },
         ));
+        let search_modal = overlay_manager.read(cx).search_modal.clone();
+        subscriptions.push(cx.observe(&search_modal, |app, _, cx| {
+            for chat_view in app.chat_views.values() {
+                chat_view.update(cx, |view, cx| view.sync_search_markers(cx));
+            }
+        }));
         let emote_picker = overlay_manager.read(cx).emote_picker.clone();
         subscriptions.push(cx.subscribe(
             &emote_picker,
