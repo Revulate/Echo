@@ -278,6 +278,7 @@ pub const HOTKEYS_OTHER_SETTINGS: &[SettingDescriptor] = hotkey_settings!(
     (ToggleCheatSheet, "toggleCheatSheet", "Toggle cheat sheet"),
     (ToggleMetrics, "toggleMetrics", "Toggle metrics"),
     (ToggleStreamerOverlay, "toggleStreamerOverlay", "Toggle streamer overlay"),
+    (ToggleOverlayClickThrough, "toggleOverlayClickThrough", "Toggle overlay click-through"),
     (ReopenClosedSplit, "reopenClosedSplit", "Reopen closed split"),
     (ReopenClosedTab, "reopenClosedTab", "Reopen closed tab"),
     (ToggleLocalR9K, "toggleLocalR9K", "Toggle local R9K"),

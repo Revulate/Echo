@@ -1199,6 +1199,17 @@ pub fn dispatch_hotkey_action(
             })
             .detach();
         }
+        HotkeyAction::ToggleOverlayClickThrough => {
+            let enabled = crate::components::streamer_overlay::toggle_overlay_click_through();
+            app.overlay_manager.update(cx, |mgr, cx| {
+                mgr.toast_manager.update(cx, |m, cx| {
+                    let status = if enabled { "enabled" } else { "disabled" };
+                    m.info(format!("Overlay click-through {status}"));
+                    cx.notify();
+                });
+            });
+            cx.notify();
+        }
         HotkeyAction::ReopenClosedSplit => {
             if !app.reopen_last_closed_split(cx) {
                 warn_no_closed_split(app, cx);

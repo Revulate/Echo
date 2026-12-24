@@ -603,6 +603,7 @@ fn backfilled_default_actions() -> &'static [HotkeyAction] {
         HotkeyAction::ReloadEmotes,
         HotkeyAction::OpenDebugPopup,
         HotkeyAction::ToggleStreamerOverlay,
+        HotkeyAction::ToggleOverlayClickThrough,
         HotkeyAction::ReopenClosedSplit,
         HotkeyAction::ReopenClosedTab,
         HotkeyAction::ToggleLocalR9K,

@@ -5,6 +5,7 @@
 //! look as they do in a split. Closing it drops the view and its channel hold,
 //! so a closed overlay has no task, timer or subscription left.
 
+use crate::backend::hotkeys::{self, HotkeyAction, HotkeyMatchContext, MatchedHotkey};
 use crate::backend::settings::{self, SettingsEvent};
 use crate::components::chat::ChatView;
 use crate::components::ui::{Button, ButtonSize, ButtonVariant, Retarget, SingletonWindow};
@@ -54,6 +55,14 @@ pub fn toggle_overlay_window(channel: String, app_state: Entity<AppState>, cx: &
     } else if !OVERLAY.close(cx) {
         release_overlay(&app_state, cx);
     }
+}
+
+/// Turn click-through on or off, for an open overlay and the next one.
+/// Returns whether it is on now.
+pub fn toggle_overlay_click_through() -> bool {
+    let enabled = !settings::get_overlay_click_through();
+    settings::set_overlay_click_through(enabled);
+    enabled
 }
 
 /// The user's overlay settings, read again when they change.
@@ -134,7 +143,7 @@ fn open_overlay_window(channel: String, app_state: Entity<AppState>, cx: &mut Ap
             OVERLAY.set_handle(handle);
             OVERLAY.set_pending(channel.clone());
             OVERLAY.mark_open();
-            cx.new(|cx| StreamerOverlay::new(channel, view_app_state, closed, cx))
+            cx.new(|cx| StreamerOverlay::new(channel, view_app_state, closed, window, cx))
         },
     );
     if let Err(error) = opened {
@@ -159,6 +168,9 @@ pub struct StreamerOverlay {
     /// Restarts the idle fade when the channel gets a message.
     _chat_activity: Subscription,
     channel: SharedString,
+    /// Holds the keyboard while the overlay is the active window, so its own
+    /// hotkeys work there too.
+    focus_handle: FocusHandle,
     config: OverlayConfig,
     /// Whether the native window title still lags the active channel
     title_dirty: bool,
@@ -194,8 +206,11 @@ impl StreamerOverlay {
         channel: String,
         app_state: Entity<AppState>,
         window_closed: Subscription,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
         let last_persisted_size = settings::get_overlay_window_size();
         let (chat_view, chat_activity) =
             Self::open_chat(&channel, &app_state, last_persisted_size.0, cx);
@@ -204,9 +219,10 @@ impl StreamerOverlay {
             chat_view,
             _chat_activity: chat_activity,
             channel: channel.into(),
+            focus_handle,
             config: OverlayConfig::from_settings(),
             title_dirty: true,
-            _settings_task: Self::listen_for_settings(cx),
+            _settings_task: Self::listen_for_settings(window, cx),
             _window_closed: window_closed,
             hovered: false,
             hovered_edge: None,
@@ -252,9 +268,9 @@ impl StreamerOverlay {
 
     /// A settings edit reaches this window at once: nothing else redraws it
     /// while the channel is quiet.
-    fn listen_for_settings(cx: &mut Context<Self>) -> Option<Task<()>> {
+    fn listen_for_settings(window: &Window, cx: &mut Context<Self>) -> Option<Task<()>> {
         let mut events = settings::subscribe_settings()?;
-        Some(cx.spawn(async move |this, cx| {
+        Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 let overlay_changed = match events.recv().await {
                     Ok(event) => matches!(
@@ -266,8 +282,8 @@ impl StreamerOverlay {
                     Err(RecvError::Closed) => break,
                 };
                 if this
-                    .update(cx, |overlay, cx| {
-                        overlay.apply_settings(overlay_changed, cx)
+                    .update_in(cx, |overlay, window, cx| {
+                        overlay.apply_settings(overlay_changed, window, cx)
                     })
                     .is_err()
                 {
@@ -277,13 +293,16 @@ impl StreamerOverlay {
         }))
     }
 
-    fn apply_settings(&mut self, overlay_changed: bool, cx: &mut Context<Self>) {
+    fn apply_settings(&mut self, overlay_changed: bool, window: &Window, cx: &mut Context<Self>) {
         if overlay_changed {
             self.config = OverlayConfig::from_settings();
             if self.config.click_through {
                 self.hovered = false;
                 self.hovered_edge = None;
             }
+            // Not left to the next frame: the window must catch the mouse again
+            // even while something covers it.
+            self.sync_click_through(window);
             self.sync_reduced_motion(cx);
             self.schedule_idle_fade_waker(cx);
         }
@@ -458,6 +477,27 @@ impl StreamerOverlay {
         }
     }
 
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.is_held {
+            return;
+        }
+        let context = HotkeyMatchContext {
+            allow_global: true,
+            has_active_split: true,
+            ..Default::default()
+        };
+        match hotkeys::match_key_event(event, context, false) {
+            Some(MatchedHotkey::Builtin(HotkeyAction::ToggleOverlayClickThrough)) => {
+                toggle_overlay_click_through();
+            }
+            Some(MatchedHotkey::Builtin(HotkeyAction::ToggleStreamerOverlay)) => {
+                window.remove_window();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     fn render_close_button(&self, padding: f32) -> impl IntoElement + use<> {
         div().absolute().top(px(padding)).right(px(padding)).child(
             Button::icon_only("streamer-overlay-close", "icons/x.svg", "Close overlay")
@@ -545,6 +585,8 @@ impl Render for StreamerOverlay {
         // The opacity applies to everything inside, emote images included.
         div()
             .id("streamer-overlay")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
             .relative()
             .size_full()
             .opacity(self.opacity)

@@ -2573,6 +2573,16 @@ fn render_overlay_settings<T: 'static>(
     let fade_value = idle_fade_secs.to_string();
     let min_opacity_value = ((min_opacity * 100.0).round() as u8).to_string();
 
+    let click_through_help = match crate::backend::hotkeys::get_binding(
+        crate::backend::hotkeys::HotkeyAction::ToggleOverlayClickThrough,
+    ) {
+        Some(binding) => format!(
+            "Ignore mouse input while the overlay stays visible. {} turns this on and off.",
+            binding.to_display()
+        ),
+        None => "Ignore mouse input while the overlay stays visible.".to_string(),
+    };
+
     let defaults = settings_defaults();
     div()
         .flex()
@@ -2582,7 +2592,7 @@ fn render_overlay_settings<T: 'static>(
             crate::components::settings::widgets::setting_compact_row(
                 "overlay-click-through-row",
                 OVERLAY_CLICK_THROUGH.label,
-                Some("Ignore mouse input while the overlay stays visible."),
+                Some(&click_through_help),
                 labelled_toggle(
                     OVERLAY_CLICK_THROUGH.control_id,
                     OVERLAY_CLICK_THROUGH.label,
