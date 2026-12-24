@@ -57,6 +57,9 @@ const SCROLL_TAB_MIN_WIDTH_PX: f32 = 50.0;
 /// Width floor for browser-style tabs measured outside a single-row solver:
 /// multiline row packing and holding a tab's width while it is renamed.
 const NATURAL_TAB_MIN_WIDTH_PX: f32 = 55.0;
+/// Narrowest tab while it is renamed: a tab as wide as a short title leaves no
+/// room to read the new one.
+const RENAME_TAB_MIN_WIDTH_PX: f32 = 150.0;
 const BROWSER_ADD_TAB_CONTROL_WIDTH_PX: f32 = 36.0;
 /// Compact all-tabs affordance shared by visibility math and rendering. Keeping
 /// this narrower than one compact tab prevents the first overflow transition

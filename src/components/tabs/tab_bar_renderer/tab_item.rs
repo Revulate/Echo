@@ -4,8 +4,8 @@
 use super::column::TabColumnSide;
 use super::{
     MINIMAL_TAB_HEIGHT_PX, MINIMAL_TAB_MAX_WIDTH_PX, MINIMAL_TAB_MIN_WIDTH_PX,
-    NATURAL_TAB_MIN_WIDTH_PX, TAB_LOCK_GLYPH_WIDTH_PX, TAB_TITLE_FONT_SIZE_PX,
-    TabBarActiveSplitChanged, TabBarRenderer, TabRenderModel,
+    NATURAL_TAB_MIN_WIDTH_PX, RENAME_TAB_MIN_WIDTH_PX, TAB_LOCK_GLYPH_WIDTH_PX,
+    TAB_TITLE_FONT_SIZE_PX, TabBarActiveSplitChanged, TabBarRenderer, TabRenderModel,
 };
 use crate::app::TabCloseRequest;
 use crate::backend;
@@ -433,9 +433,11 @@ impl TabBarRenderer {
         } = item;
         let is_renaming = visuals.is_renaming;
         let rename_min_width = is_renaming.then(|| {
-            assigned_width_px.unwrap_or_else(|| {
-                self.measured_tab_width(tab, tab_theme, NATURAL_TAB_MIN_WIDTH_PX)
-            })
+            assigned_width_px
+                .unwrap_or_else(|| {
+                    self.measured_tab_width(tab, tab_theme, NATURAL_TAB_MIN_WIDTH_PX)
+                })
+                .max(RENAME_TAB_MIN_WIDTH_PX)
         });
         let constrain_title = assigned_width_px
             .is_some_and(|width| width + 0.5 < self.natural_tab_width(tab, tab_theme));
@@ -449,7 +451,8 @@ impl TabBarRenderer {
                     .overflow_hidden()
             })
             // The rename field has no intrinsic width, so an intrinsically sized
-            // tab collapses around it; hold the tab at its pre-rename width.
+            // tab collapses around it; hold the tab at its pre-rename width or
+            // wider.
             .when_some(rename_min_width, |tab, width| tab.min_w(px(width)))
             .map(|tab| style.apply_shape(tab, is_active));
         if minimal_style {
