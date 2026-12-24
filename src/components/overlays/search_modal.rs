@@ -201,8 +201,11 @@ impl SearchModal {
                     }
                     InputEvent::Focus | InputEvent::Blur => {}
                 });
+            // Cursor, selection and IME changes only notify the input, which is
+            // not a mounted view: pass them on to whatever draws this modal.
+            let repaint = cx.observe(&input, |_, _, cx| cx.notify());
             self.query_input = Some(input);
-            self.subscriptions.push(subscription);
+            self.subscriptions.extend([subscription, repaint]);
         }
 
         if self.focus_query_on_open {

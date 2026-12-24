@@ -39,8 +39,9 @@ fn open_search_for_active_tab(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
         .read(cx)
         .search_modal
         .clone()
-        .update(cx, |modal, _| {
+        .update(cx, |modal, cx| {
             modal.open_docked(current_channel);
+            cx.notify();
         });
     cx.notify();
 }

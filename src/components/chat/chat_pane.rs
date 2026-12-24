@@ -195,6 +195,7 @@ pub struct SplitLeafView {
     gate: SplitLeafParamsGate,
     empty_chat: Option<EmptyChatWatch>,
     _composer_observer: Subscription,
+    _search_observer: Subscription,
 }
 
 /// What an empty chat pane says while its buffer has no rows yet.
@@ -308,12 +309,24 @@ impl SplitLeafView {
                 cx.notify();
             }
         });
+        // The docked search bar is drawn inside this leaf too, and the modal is
+        // not a mounted view while docked. `search_height` still holds the
+        // previous state when the bar opens or closes, so ask the modal as well.
+        let search_modal = handles.overlay_manager.read(cx).search_modal.clone();
+        let search_observer = cx.observe(&search_modal, |view, search, cx| {
+            if view.params.search_height > 0.0
+                || (view.params.is_active_split && search.read(cx).is_docked_open())
+            {
+                cx.notify();
+            }
+        });
         let mut view = Self {
             handles,
             params,
             gate,
             empty_chat: None,
             _composer_observer: composer_observer,
+            _search_observer: search_observer,
         };
         view.sync_empty_chat_watch(cx);
         view
@@ -426,16 +439,31 @@ impl SplitLeafView {
         cx: &mut Context<Self>,
     ) {
         let gate_changed = self.gate != gate;
+        let resized =
+            self.gate.pane_width != gate.pane_width || self.gate.pane_height != gate.pane_height;
         self.gate = gate;
         if self.params.visible_eq(&params) {
             if gate_changed {
-                cx.notify();
+                Self::notify_from_parent_draw(resized, cx);
             }
             return;
         }
         self.params = params;
         self.sync_empty_chat_watch(cx);
+        Self::notify_from_parent_draw(resized, cx);
+    }
+
+    /// The parent calls [`Self::update_params`] while the window draws. A
+    /// notify made then marks the leaf dirty for the next frame but schedules
+    /// none, so the change would wait for an unrelated redraw; the deferred one
+    /// asks for that frame. A resized leaf misses its view cache and already
+    /// repaints in the current draw.
+    fn notify_from_parent_draw(resized: bool, cx: &mut Context<Self>) {
         cx.notify();
+        if !resized {
+            let leaf = cx.entity_id();
+            cx.defer(move |cx| cx.notify(leaf));
+        }
     }
 }
 
