@@ -766,7 +766,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         }
         Some(PrivmsgHighlightSound::RuleFile(sound_path)) => {
             // Standing in for the mention sound, it is muted along with it.
-            if !(highlight_decision.highlighted
+            if !(highlight_decision.sound_is_mention()
                 && crate::backend::streamer_mode::should_mute_mentions())
             {
                 SOUND_STORE.play_custom_sound_for_channel(

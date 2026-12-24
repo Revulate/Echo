@@ -119,10 +119,10 @@ pub struct PrivmsgHighlightDecision {
     pub rule_effects: Option<HighlightRuleEffects>,
     /// The event sound for the row when no rule's sound file plays.
     pub highlight_sound: Option<SoundEventType>,
-    /// The row is a mention and a matching rule's sound file plays instead of
-    /// the mention sound. False while the Phrase sound, which gates rule files,
-    /// is off, or the mention would go silent.
-    pub rule_file_replaces_mention: bool,
+    /// A matching rule's sound file plays instead of `highlight_sound`. The
+    /// Phrase sound gates rule files, so while it is off a row whose highlight
+    /// has a sound of its own keeps that sound.
+    pub rule_file_plays: bool,
 }
 
 /// The sound live chat plays for a message.
@@ -153,7 +153,7 @@ impl PrivmsgHighlightDecision {
             .unwrap_or(false)
     }
 
-    /// The sound file of the first matching rule that plays a sound.
+    /// The sound file of the first matching rule that plays one.
     pub fn rule_sound_path(&self) -> Option<&str> {
         self.rule_effects
             .as_ref()
@@ -163,12 +163,16 @@ impl PrivmsgHighlightDecision {
 
     pub fn sound(&self) -> Option<PrivmsgHighlightSound<'_>> {
         match self.rule_sound_path() {
-            Some(path) if !self.highlighted || self.rule_file_replaces_mention => {
-                Some(PrivmsgHighlightSound::RuleFile(path))
-            }
-            _ if self.highlighted => Some(PrivmsgHighlightSound::Event(SoundEventType::Mention)),
+            Some(path) if self.rule_file_plays => Some(PrivmsgHighlightSound::RuleFile(path)),
             _ => self.highlight_sound.map(PrivmsgHighlightSound::Event),
         }
+    }
+
+    /// The row's sound is the mention sound or a rule's file in its place, so
+    /// streamer mode mutes it with the mentions. A reply in a thread the user
+    /// posted in uses the mention sound without being a mention.
+    pub fn sound_is_mention(&self) -> bool {
+        self.highlight_sound == Some(SoundEventType::Mention)
     }
 
     pub fn alert(&self) -> PrivmsgHighlightAlert {
@@ -351,20 +355,20 @@ pub fn decide_privmsg_highlight(
         .as_ref()
         .map(|effects| effects.play_sound)
         .unwrap_or(false);
-    let highlight_sound = if signals.blacklisted_sender
-        || is_similar_dim
-        || (rule_chose_highlight && !rule_plays_sound)
-    {
+    // What the row would play had no rule matched. A mention keeps its sound
+    // whichever highlight the row shows.
+    let own_sound = if highlighted {
+        Some(SoundEventType::Mention)
+    } else if signals.blacklisted_sender || is_similar_dim || rule_chose_highlight {
         None
     } else {
         sound_for_highlight_type(highlight_type.as_ref())
-            .or_else(|| rule_plays_sound.then_some(SoundEventType::Phrase))
     };
-    let rule_file_replaces_mention = highlighted
-        && rule_effects
-            .as_ref()
-            .is_some_and(|effects| effects.play_sound && effects.sound_path.is_some())
-        && SOUND_STORE.is_event_enabled(SoundEventType::Phrase);
+    let highlight_sound = own_sound.or_else(|| rule_plays_sound.then_some(SoundEventType::Phrase));
+    let rule_file_plays = rule_effects
+        .as_ref()
+        .is_some_and(|effects| effects.play_sound && effects.sound_path.is_some())
+        && (own_sound.is_none() || SOUND_STORE.is_event_enabled(SoundEventType::Phrase));
     PrivmsgHighlightDecision {
         highlighted,
         highlight_type,
@@ -372,7 +376,7 @@ pub fn decide_privmsg_highlight(
         rule_chose_highlight,
         rule_effects,
         highlight_sound,
-        rule_file_replaces_mention,
+        rule_file_plays,
     }
 }
 
@@ -675,8 +679,7 @@ fn describe_sound(
             return (None, "No sound".to_string(), Some(reason.to_string()));
         }
     };
-    let is_mention = decision.highlighted || event == SoundEventType::Mention;
-    if let Some(blocked) = sound_blocked_reason(event, is_mention, channel) {
+    if let Some(blocked) = sound_blocked_reason(event, decision.sound_is_mention(), channel) {
         notes.push(blocked);
     }
     let note = (!notes.is_empty()).then(|| notes.join(" "));
@@ -809,7 +812,7 @@ mod tests {
             rule_chose_highlight: rule_effects.is_some(),
             rule_effects,
             highlight_sound,
-            rule_file_replaces_mention: highlighted,
+            rule_file_plays: true,
         }
     }
 
@@ -871,13 +874,14 @@ mod tests {
             alert: true,
             sound_path: Some("ding.wav".to_string()),
         };
-        let mut mention = decision(true, Some(effects.clone()), None);
+        let mut mention = decision(true, Some(effects.clone()), Some(SoundEventType::Mention));
         assert_eq!(
             mention.sound(),
             Some(PrivmsgHighlightSound::RuleFile("ding.wav"))
         );
+        assert!(mention.sound_is_mention());
         assert_eq!(mention.alert(), PrivmsgHighlightAlert::Mention);
-        mention.rule_file_replaces_mention = false;
+        mention.rule_file_plays = false;
         assert_eq!(
             mention.sound(),
             Some(PrivmsgHighlightSound::Event(SoundEventType::Mention))
@@ -888,6 +892,7 @@ mod tests {
             rule.sound(),
             Some(PrivmsgHighlightSound::RuleFile("ding.wav"))
         );
+        assert!(!rule.sound_is_mention());
         assert_eq!(rule.alert(), PrivmsgHighlightAlert::Rule);
     }
 
@@ -1068,6 +1073,58 @@ mod tests {
         assert_eq!(decision.sound(), None);
         assert!(!in_mentions(&decision));
         set_builtin_highlight_enabled("custom_rule", true);
+    }
+
+    #[test]
+    fn a_rule_file_never_silences_another_highlights_sound() {
+        let _switches = SWITCHES.lock().unwrap_or_else(|error| error.into_inner());
+
+        let mut badge = highlight_rule(HighlightRuleTarget::Badge, "vip");
+        badge.play_sound = true;
+        badge.sound_path = Some("vip.wav".to_string());
+        let rules = [badge];
+        let file = Some(PrivmsgHighlightSound::RuleFile("vip.wav"));
+        let thread_reply = || PrivmsgHighlightSignals {
+            participated_thread_username: Some("me"),
+            ..signals(false)
+        };
+        let filtered = || PrivmsgHighlightSignals {
+            filter_highlighted: true,
+            ..signals(false)
+        };
+
+        // With the Phrase sound off the file cannot play, so a highlight that
+        // beat the rule keeps its own sound.
+        SOUND_STORE.set_event_enabled(SoundEventType::Phrase, false);
+        let reply = decide(&rules, thread_reply());
+        assert!(matches!(
+            reply.highlight_type,
+            Some(HighlightType::ParticipatedReply { .. })
+        ));
+        assert!(!reply.highlighted);
+        assert_eq!(
+            reply.sound(),
+            Some(PrivmsgHighlightSound::Event(SoundEventType::Mention))
+        );
+        assert_eq!(
+            decide(&rules, filtered()).sound(),
+            Some(PrivmsgHighlightSound::Event(
+                SoundEventType::HighlightedMessage
+            ))
+        );
+        assert_eq!(decide(&rules, signals(false)).sound(), file);
+
+        // With it on the file plays, and counts as a mention sound only where
+        // it stands in for one.
+        SOUND_STORE.set_event_enabled(SoundEventType::Phrase, true);
+        let reply = decide(&rules, thread_reply());
+        assert_eq!(reply.sound(), file);
+        assert!(reply.sound_is_mention());
+        let filtered = decide(&rules, filtered());
+        assert_eq!(filtered.sound(), file);
+        assert!(!filtered.sound_is_mention());
+        assert!(!decide(&rules, signals(false)).sound_is_mention());
+        SOUND_STORE.set_event_enabled(SoundEventType::Phrase, false);
     }
 
     /// The tester runs the draft rules it is given against one sample.
