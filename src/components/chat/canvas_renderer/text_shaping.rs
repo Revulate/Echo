@@ -1899,6 +1899,94 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_still_image_rule_holds_the_modifier_of_the_emote_too() {
+        use crate::backend::emotes::{Emote, EmoteProvider};
+        use echo_core::emote_display_rules::{
+            CompiledEmoteDisplayRules, EmoteDisplayRule, EmoteRuleScope,
+        };
+        use echo_core::emote_preferences::EmoteRef;
+        use echo_emote_core::emote_modifiers::{SPIN, animates};
+
+        let emote = |id: &str| {
+            Arc::new(Emote {
+                id: Arc::from(id),
+                name: Arc::from(id),
+                url: Arc::from(format!("https://example.invalid/{id}.png")),
+                provider: EmoteProvider::FFZ,
+                channel: None,
+                original_name: None,
+                creator_name: None,
+                twitch_owner_login: None,
+                twitch_owner_id: None,
+                twitch_emote_type: None,
+                url_1x: None,
+                url_2x: None,
+                url_4x: None,
+                zero_width: false,
+                is_animated: false,
+                width: Some(28),
+                height: Some(28),
+                modifier_flags: 0,
+                modifier_placement: Default::default(),
+                modifier_source: Default::default(),
+            })
+        };
+        let layout_with_still = |id: &str, modifier_flags| {
+            let unit = EmoteRenderUnit {
+                base: emote("base"),
+                overlays: std::iter::once(emote("overlay")).collect(),
+                modifier_flags,
+                modifiers: Default::default(),
+            };
+            let rules = CompiledEmoteDisplayRules::from_rules(&[EmoteDisplayRule {
+                emote: EmoteRef::new(id, "FFZ", id),
+                scope: EmoteRuleScope::Everywhere,
+                show_as_text: false,
+                still_image: true,
+            }]);
+            let mut builder = spacing_test_builder();
+            add_emote_render_unit_with_rules(
+                &mut builder,
+                &unit,
+                EmoteSlotSource {
+                    slots: &[],
+                    cursor: &mut 0,
+                },
+                &rules,
+                "test-channel",
+                colors::text_primary(),
+                false,
+                1.0,
+            );
+            let mut layout = CanvasMessageLayout::new("still".to_string(), "test-channel");
+            builder.finalize(&mut layout);
+            layout.rebuild_paint_commands();
+            assert_eq!(layout.image_paint_commands.len(), 2);
+            layout
+        };
+        let moving = |layout: &CanvasMessageLayout| {
+            layout
+                .image_paint_commands
+                .iter()
+                .filter(|command| animates(command.modifier_flags))
+                .count()
+        };
+
+        let still = layout_with_still("base", SPIN);
+        assert_eq!((still.animated_emote_count, moving(&still)), (0, 0));
+        // The modifier is held still, not dropped: some of them have a tint.
+        assert_ne!(still.image_paint_commands[0].modifier_flags & SPIN, 0);
+        // An unmodified still emote stays on the unmodified paint path.
+        let plain = layout_with_still("base", 0);
+        assert_eq!(plain.image_paint_commands[0].modifier_flags, 0);
+        // The rule of an overlay, or of another emote, leaves the stack moving.
+        for id in ["overlay", "other"] {
+            let layout = layout_with_still(id, SPIN);
+            assert_eq!((layout.animated_emote_count, moving(&layout)), (2, 2));
+        }
+    }
+
     fn layout_for_wrapped_run(run: &str, right_boundary: f32) -> CanvasMessageLayout {
         let mut layout = CanvasMessageLayout::new("wrap-test".to_string(), "test-channel");
         let mut builder = LayoutBuilder::new_with_y_offset(right_boundary, false, 0.0, None, false);

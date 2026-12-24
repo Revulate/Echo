@@ -79,6 +79,16 @@ pub mod emote_modifiers {
         | PARTY
         | BTTV_SHAKE;
 
+    /// Holds the `ANIMATED` modifiers of an emote at their still image. Set by
+    /// the layout for an emote whose display rule asks for one; no provider
+    /// sends it.
+    pub const STILL: u32 = 1 << 31;
+
+    /// Whether `flags` move an emote while emotes are animated.
+    pub const fn animates(flags: u32) -> bool {
+        (flags & ANIMATED) != 0 && (flags & STILL) == 0
+    }
+
     /// Toggleable modifier groups exposed in Settings (bitmask, stable key, display label).
     pub const MODIFIER_TOGGLES: &[(u32, &str, &str)] = &[
         (FLIP_X, "flip_x", "Flip X (ffzX / h!)"),

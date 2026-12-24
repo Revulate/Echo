@@ -121,7 +121,7 @@ pub(super) fn needs_pixel_transform(flags: u32) -> bool {
 
 #[inline]
 pub(super) fn modifier_is_animated(flags: u32) -> bool {
-    (flags & emote_modifiers::ANIMATED) != 0 && crate::emote_renderer::animation_enabled()
+    emote_modifiers::animates(flags) && crate::emote_renderer::animation_enabled()
 }
 
 /// Length of one pass through the phases of `flags`.

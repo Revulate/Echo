@@ -154,7 +154,8 @@ pub(super) fn build_emote_tooltip_meta(
 /// Lay out one base emote with its zero-width overlays.
 ///
 /// `still[i]` forces the static first frame for the base (`i == 0`) or overlay
-/// `i - 1`; missing entries animate as usual.
+/// `i - 1`; missing entries animate as usual. The modifiers move the whole
+/// stack, so they hold still with the base.
 pub(super) fn add_emote_render_unit(
     builder: &mut LayoutBuilder<'_>,
     base: &crate::backend::emotes::Emote,
@@ -238,7 +239,11 @@ pub(super) fn add_emote_render_unit(
         is_animated,
         Some(std::sync::Arc::clone(&base_tooltip_meta)),
     );
-    layered_emote.set_modifier_flags(modifier_flags);
+    layered_emote.set_modifier_flags(if base_still && emote_modifiers::animates(modifier_flags) {
+        modifier_flags | emote_modifiers::STILL
+    } else {
+        modifier_flags
+    });
 
     for (overlay_index, overlay) in overlays.iter().enumerate() {
         let overlay_url = chat_display_url_shared_for_scale(
