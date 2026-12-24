@@ -14,7 +14,7 @@
 use super::user_card::{UserCard, UserCardState};
 use super::{ensure_global_tooltip_animation_waker, render_global_tooltip_overlay};
 use crate::backend::hotkeys::{HotkeyAction, HotkeyMatchContext, MatchedHotkey};
-use crate::components::ui::{Retarget, SingletonWindow};
+use crate::components::ui::{Retarget, SingletonWindow, handle_popout_tab};
 use crate::theme::colors;
 use crate::utils::persist_window_bounds;
 use gpui::prelude::FluentBuilder;
@@ -191,6 +191,9 @@ impl UserCardPopout {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if handle_popout_tab(event, window, cx) {
+            return;
+        }
         if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
             self.card.update(cx, |card, cx| {
                 card.update_state(UserCardState::default());

@@ -6,7 +6,7 @@
 
 use gpui::{
     AnyView, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, Styled, Window, actions, div,
+    KeyDownEvent, ParentElement as _, Render, Styled, Window, actions, div,
 };
 
 actions!(echo_root, [Tab, TabPrev]);
@@ -19,6 +19,27 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("tab", Tab, Some(CONTEXT)),
         KeyBinding::new("shift-tab", TabPrev, Some(CONTEXT)),
     ]);
+}
+
+/// Tab and Shift+Tab for a popout, whose window has no `EchoRoot` binding. Call
+/// it from the window's root `on_key_down`; returns whether it took the key.
+pub fn handle_popout_tab(event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+    let modifiers = &event.keystroke.modifiers;
+    if event.keystroke.key != "tab"
+        || modifiers.control
+        || modifiers.alt
+        || modifiers.platform
+        || modifiers.function
+    {
+        return false;
+    }
+    if modifiers.shift {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    cx.stop_propagation();
+    true
 }
 
 /// Move keyboard focus to the next or previous tab stop inside `scope`,

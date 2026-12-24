@@ -179,6 +179,7 @@ impl Render for UserCard {
                 &username,
                 hide_user_details,
                 hide_mod_actions,
+                window,
                 cx,
             ))
             .when(

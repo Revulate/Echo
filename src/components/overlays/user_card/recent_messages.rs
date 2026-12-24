@@ -7,6 +7,8 @@ use crate::backend;
 use crate::backend::irc::get_user_color;
 use crate::backend::slots::{ResolvedSlot, SlotResolver};
 use crate::cache::loader as image_cache;
+use crate::components::common::moderation_policy::recheck_moderation_target;
+use crate::components::ui::{Button, ButtonSize, ButtonVariant};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use crate::utils::{format_message_timestamp, parse_user_color_opt};
@@ -137,13 +139,16 @@ impl UserCard {
         username: &str,
         hide_user_details: bool,
         hide_mod_actions: bool,
-        cx: &mut Context<Self>,
+        window: &Window,
+        cx: &App,
     ) -> impl IntoElement + use<> {
         let messages_count = self.user_context.recent_messages.len();
         let show_row_mod_actions =
             !hide_user_details && !hide_mod_actions && self.can_moderate_current_target();
-        let channel_owned = channel.to_string();
-        let username_owned = username.to_string();
+        // The row buttons are faint until their row is hovered. While focus
+        // moves through the card with the keyboard they all show in full.
+        let show_all_actions = window.last_input_was_keyboard()
+            && window.focused(cx).is_some_and(|focused| focused.tab_stop);
 
         div()
             .flex_1()
@@ -216,9 +221,9 @@ impl UserCard {
                                     idx,
                                     row,
                                     show_row_mod_actions,
-                                    &channel_owned,
-                                    &username_owned,
-                                    cx,
+                                    show_all_actions,
+                                    channel,
+                                    username,
                                 )
                             },
                         )))
@@ -229,6 +234,8 @@ impl UserCard {
 
 /// Height of inline emote/emoji images in user-card message rows.
 const MESSAGE_ROW_EMOTE_HEIGHT: f32 = 20.0;
+/// No taller than a line of row text, so the actions do not stretch the row.
+const MESSAGE_ROW_ACTION_HEIGHT: f32 = 19.0;
 
 /// Resolved render inputs for one recent-message row, built once per context
 /// change by `UserCard::ensure_recent_rows`.
@@ -268,9 +275,9 @@ fn render_rich_message_row(
     idx: usize,
     row: &RecentMessageRow,
     show_mod_actions: bool,
+    show_all_actions: bool,
     channel: &str,
     username: &str,
-    cx: &mut Context<UserCard>,
 ) -> AnyElement {
     let is_system = row.is_system;
     let is_deleted = row.is_deleted;
@@ -331,13 +338,6 @@ fn render_rich_message_row(
 
     let can_act_on_row =
         show_mod_actions && !is_system && !is_deleted && !row.message_id.is_empty();
-    let msg_id_for_delete = row.message_id.to_string();
-    let channel_for_delete = channel.to_string();
-    let channel_for_timeout = channel.to_string();
-    let username_for_timeout = username.to_string();
-    let channel_for_ban = channel.to_string();
-    let username_for_ban = username.to_string();
-
     let row_group = SharedString::from(format!("uc-msg-row-{idx}"));
 
     div()
@@ -369,76 +369,90 @@ fn render_rich_message_row(
                     .flex()
                     .items_center()
                     .gap_1()
-                    .opacity(0.22)
+                    .opacity(if show_all_actions { 1.0 } else { 0.22 })
                     .group_hover(row_group, |s| s.opacity(1.0))
-                    .child(
-                        div()
-                            .id(("user-card-row-del", idx))
-                            .cursor_pointer()
-                            .px_1()
-                            .rounded(Radii::xs())
-                            .bg(colors::bg_elevated())
-                            .hover(|s| s.bg(colors::warning().opacity(0.22)))
-                            .text_size(px(FontSize::SM))
-                            .text_color(colors::text_secondary())
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |_this, _ev, _window, cx| {
-                                    backend::send_message_or_command_async(
-                                        channel_for_delete.clone(),
-                                        format!("/delete {}", msg_id_for_delete),
-                                    );
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child("Del"),
-                    )
-                    .child(
-                        div()
-                            .id(("user-card-row-to", idx))
-                            .cursor_pointer()
-                            .px_1()
-                            .rounded(Radii::xs())
-                            .bg(colors::bg_elevated())
-                            .hover(|s| s.bg(colors::warning().opacity(0.22)))
-                            .text_size(px(FontSize::SM))
-                            .text_color(colors::warning())
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |_this, _ev, _window, cx| {
-                                    backend::timeout_user(
-                                        &channel_for_timeout,
-                                        &username_for_timeout,
-                                        600,
-                                        None,
-                                    );
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child("10m"),
-                    )
-                    .child(
-                        div()
-                            .id(("user-card-row-ban", idx))
-                            .cursor_pointer()
-                            .px_1()
-                            .rounded(Radii::xs())
-                            .bg(colors::bg_elevated())
-                            .hover(|s| s.bg(colors::error().opacity(0.22)))
-                            .text_size(px(FontSize::SM))
-                            .text_color(colors::error())
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |_this, _ev, _window, cx| {
-                                    backend::ban_user(&channel_for_ban, &username_for_ban, None);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child("Ban"),
-                    ),
+                    .child(row_action_button(
+                        RowAction::Delete,
+                        &row.message_id,
+                        channel,
+                        username,
+                    ))
+                    .child(row_action_button(
+                        RowAction::Timeout,
+                        &row.message_id,
+                        channel,
+                        username,
+                    ))
+                    .child(row_action_button(
+                        RowAction::Ban,
+                        &row.message_id,
+                        channel,
+                        username,
+                    )),
             )
         })
         .into_any_element()
+}
+
+/// The moderation shortcuts at the end of a message row.
+#[derive(Clone, Copy)]
+enum RowAction {
+    Delete,
+    Timeout,
+    Ban,
+}
+
+/// Keyed by message: rows shift as new ones arrive, and a press must act on the
+/// row it started on. The timeout and ban run at once, like the inline buttons
+/// in chat.
+fn row_action_button(
+    action: RowAction,
+    message_id: &SharedString,
+    channel: &str,
+    username: &str,
+) -> Button {
+    let (key, label, name, color) = match action {
+        RowAction::Delete => (
+            "del",
+            "Del",
+            "Delete message".to_string(),
+            colors::text_secondary(),
+        ),
+        RowAction::Timeout => (
+            "to",
+            "10m",
+            format!("Time out {username} for 10 minutes"),
+            colors::warning(),
+        ),
+        RowAction::Ban => ("ban", "Ban", format!("Ban {username}"), colors::error()),
+    };
+    let message_id = message_id.clone();
+    let channel = channel.to_string();
+    let username = username.to_string();
+    Button::new(
+        SharedString::from(format!("user-card-row-{key}-{message_id}")),
+        label,
+    )
+    .variant(ButtonVariant::Ghost)
+    .size(ButtonSize::Xs)
+    .aria_label(name)
+    .h(px(MESSAGE_ROW_ACTION_HEIGHT))
+    .px(px(Spacing::XS))
+    .bg(colors::bg_elevated())
+    .text_color(color)
+    .on_accessible_activate(move |_, _window, _cx| {
+        if !recheck_moderation_target(&channel, &username) {
+            return;
+        }
+        match action {
+            RowAction::Delete => backend::send_message_or_command_async(
+                channel.clone(),
+                format!("/delete {message_id}"),
+            ),
+            RowAction::Timeout => backend::timeout_user(&channel, &username, 600, None),
+            RowAction::Ban => backend::ban_user(&channel, &username, None),
+        };
+    })
 }
 
 /// Render an emote inline, preferring already-decoded frames from the shared
