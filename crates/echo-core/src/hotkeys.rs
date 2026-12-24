@@ -65,6 +65,7 @@ pub enum HotkeyAction {
     CopyMessage,
     CreateClip,
     OpenChannelInBrowser,
+    OpenPlayerInBrowser,
     OpenChannelInStreamlink,
     OpenChannelInCustomPlayer,
     OpenModViewInBrowser,
@@ -122,6 +123,7 @@ pub enum HotkeyAction {
     QuickSwitcher,
     ToggleTransparency,
     ToggleAlwaysOnTop,
+    ToggleStreamerMode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -276,6 +278,7 @@ pub const ALL_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::CopyMessage,
     HotkeyAction::CreateClip,
     HotkeyAction::OpenChannelInBrowser,
+    HotkeyAction::OpenPlayerInBrowser,
     HotkeyAction::OpenChannelInStreamlink,
     HotkeyAction::OpenChannelInCustomPlayer,
     HotkeyAction::OpenModViewInBrowser,
@@ -330,6 +333,7 @@ pub const ALL_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::QuickSwitcher,
     HotkeyAction::ToggleTransparency,
     HotkeyAction::ToggleAlwaysOnTop,
+    HotkeyAction::ToggleStreamerMode,
 ];
 
 pub const NAVIGATION_ACTIONS: &[HotkeyAction] = &[
@@ -379,6 +383,7 @@ pub const CHAT_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::CopyMessage,
     HotkeyAction::CreateClip,
     HotkeyAction::OpenChannelInBrowser,
+    HotkeyAction::OpenPlayerInBrowser,
     HotkeyAction::OpenChannelInStreamlink,
     HotkeyAction::OpenChannelInCustomPlayer,
     HotkeyAction::OpenModViewInBrowser,
@@ -442,6 +447,7 @@ pub const OTHER_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::QuickSwitcher,
     HotkeyAction::ToggleTransparency,
     HotkeyAction::ToggleAlwaysOnTop,
+    HotkeyAction::ToggleStreamerMode,
 ];
 
 impl HotkeyAction {
@@ -492,6 +498,7 @@ impl HotkeyAction {
             CopyMessage => "Copy message",
             CreateClip => "Create clip",
             OpenChannelInBrowser => "Open channel in browser",
+            OpenPlayerInBrowser => "Open video player in browser",
             OpenChannelInStreamlink => "Open channel in Streamlink",
             OpenChannelInCustomPlayer => "Open channel in custom player",
             OpenModViewInBrowser => "Open moderator view in browser",
@@ -546,6 +553,7 @@ impl HotkeyAction {
             QuickSwitcher => "Quick channel switcher",
             ToggleTransparency => "Toggle window transparency",
             ToggleAlwaysOnTop => "Toggle always on top",
+            ToggleStreamerMode => "Toggle streamer mode",
         }
     }
 
@@ -562,6 +570,7 @@ impl HotkeyAction {
             | CopyMessage
             | CreateClip
             | OpenChannelInBrowser
+            | OpenPlayerInBrowser
             | OpenChannelInStreamlink
             | OpenChannelInCustomPlayer
             | OpenModViewInBrowser
@@ -660,6 +669,9 @@ impl HotkeyAction {
             OpenChannelInBrowser => {
                 "Open the active channel's Twitch page in the configured browser."
             }
+            OpenPlayerInBrowser => {
+                "Open only the active channel's video player in the configured browser."
+            }
             OpenChannelInStreamlink => "Open the active channel with configured Streamlink.",
             OpenChannelInCustomPlayer => "Open the active channel with the configured player.",
             OpenModViewInBrowser => {
@@ -726,6 +738,7 @@ impl HotkeyAction {
             QuickSwitcher => "Open quick channel and tab switching.",
             ToggleTransparency => "Toggle transparent window mode.",
             ToggleAlwaysOnTop => "Toggle always-on-top window mode.",
+            ToggleStreamerMode => "Turn streamer mode always on, or disable it.",
         }
     }
 
@@ -777,6 +790,7 @@ impl HotkeyAction {
             CopyMessage => "copyMessage",
             CreateClip => "createClip",
             OpenChannelInBrowser => "openChannelInBrowser",
+            OpenPlayerInBrowser => "openPlayerInBrowser",
             OpenChannelInStreamlink => "openChannelInStreamlink",
             OpenChannelInCustomPlayer => "openChannelInCustomPlayer",
             OpenModViewInBrowser => "openModViewInBrowser",
@@ -831,6 +845,7 @@ impl HotkeyAction {
             QuickSwitcher => "quickSwitcher",
             ToggleTransparency => "toggleTransparency",
             ToggleAlwaysOnTop => "toggleAlwaysOnTop",
+            ToggleStreamerMode => "toggleStreamerMode",
         }
     }
 }
@@ -1006,6 +1021,7 @@ pub fn default_hotkeys() -> HashMap<String, HotkeyBinding> {
         (CopyMessage, "c", CTRL),
         (CreateClip, "x", ALT),
         (OpenChannelInBrowser, UNBOUND, NONE),
+        (OpenPlayerInBrowser, UNBOUND, NONE),
         (OpenChannelInStreamlink, UNBOUND, NONE),
         (OpenChannelInCustomPlayer, UNBOUND, NONE),
         (OpenModViewInBrowser, UNBOUND, NONE),
@@ -1060,6 +1076,7 @@ pub fn default_hotkeys() -> HashMap<String, HotkeyBinding> {
         (QuickSwitcher, "k", CTRL),
         (ToggleTransparency, UNBOUND, NONE),
         (ToggleAlwaysOnTop, "a", CTRL_SHIFT),
+        (ToggleStreamerMode, UNBOUND, NONE),
     ];
 
     DEFAULTS
@@ -1121,7 +1138,7 @@ mod tests {
     #[test]
     fn test_default_hotkeys_count() {
         let defaults = default_hotkeys();
-        assert_eq!(defaults.len(), 93);
+        assert_eq!(defaults.len(), 95);
     }
 
     #[test]

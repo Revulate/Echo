@@ -192,6 +192,7 @@ pub const HOTKEYS_CHAT_SETTINGS: &[SettingDescriptor] = hotkey_settings!(
     (CopyMessage, "copyMessage", "Copy message"),
     (CreateClip, "createClip", "Create clip"),
     (OpenChannelInBrowser, "openChannelInBrowser", "Open channel in browser"),
+    (OpenPlayerInBrowser, "openPlayerInBrowser", "Open video player in browser"),
     (OpenChannelInStreamlink, "openChannelInStreamlink", "Open channel in Streamlink"),
     (OpenChannelInCustomPlayer, "openChannelInCustomPlayer", "Open channel in custom player"),
     (OpenModViewInBrowser, "openModViewInBrowser", "Open mod view in browser"),
@@ -285,6 +286,7 @@ pub const HOTKEYS_OTHER_SETTINGS: &[SettingDescriptor] = hotkey_settings!(
     (QuickSwitcher, "quickSwitcher", "Quick switcher"),
     (ToggleTransparency, "toggleTransparency", "Toggle transparency"),
     (ToggleAlwaysOnTop, "toggleAlwaysOnTop", "Toggle always on top"),
+    (ToggleStreamerMode, "toggleStreamerMode", "Toggle streamer mode"),
 );
 
 const HOTKEYS_CUSTOM: SettingDescriptor = SettingDescriptor {

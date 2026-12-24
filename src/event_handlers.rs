@@ -857,7 +857,15 @@ pub fn dispatch_hotkey_action(
             create_clip_for_active_channel(app, cx);
         }
         HotkeyAction::OpenChannelInBrowser => {
-            open_channel_in_browser_for_active_channel(app, cx);
+            open_page_for_active_channel(app, ChannelPage::Channel, "Open channel in browser", cx);
+        }
+        HotkeyAction::OpenPlayerInBrowser => {
+            open_page_for_active_channel(
+                app,
+                ChannelPage::Player,
+                "Open video player in browser",
+                cx,
+            );
         }
         HotkeyAction::OpenChannelInStreamlink => {
             open_streamlink_for_active_channel(app, cx);
@@ -866,7 +874,12 @@ pub fn dispatch_hotkey_action(
             open_custom_player_for_active_channel(app, cx);
         }
         HotkeyAction::OpenModViewInBrowser => {
-            open_mod_view_in_browser_for_active_channel(app, cx);
+            open_page_for_active_channel(
+                app,
+                ChannelPage::ModView,
+                "Open moderator view in browser",
+                cx,
+            );
         }
         HotkeyAction::OpenViewerList => {
             open_viewer_list_for_active_channel(app, cx);
@@ -896,7 +909,7 @@ pub fn dispatch_hotkey_action(
             toggle_highlight_sounds_for_active_channel(app, cx);
         }
         HotkeyAction::OpenSubscriptionPage => {
-            open_subscription_page_for_active_channel(app, cx);
+            open_page_for_active_channel(app, ChannelPage::Subscribe, "Open subscription page", cx);
         }
         HotkeyAction::FocusSplitLeft => {
             app.focus_adjacent_split(AddSplitDirection::Left, cx);
@@ -1290,6 +1303,26 @@ pub fn dispatch_hotkey_action(
             });
             cx.notify();
         }
+        HotkeyAction::ToggleStreamerMode => {
+            use backend::streamer_mode::{
+                StreamerModeStatus, is_streamer_mode_active_cached, set_streamer_mode_status,
+            };
+
+            // Flips what is on screen now, so an Auto choice is replaced.
+            let (status, label) = if is_streamer_mode_active_cached() {
+                (StreamerModeStatus::Disabled, "Disabled")
+            } else {
+                (StreamerModeStatus::AlwaysOn, "Always on")
+            };
+            set_streamer_mode_status(status);
+            app.overlay_manager.update(cx, |mgr, cx| {
+                mgr.toast_manager.update(cx, |toasts, cx| {
+                    toasts.info(format!("Streamer mode: {label}"));
+                    cx.notify();
+                });
+            });
+            cx.notify();
+        }
         HotkeyAction::QuickSwitcher => {
             let switcher = app.overlay_manager.read(cx).quick_switcher.clone();
             let (is_open, live_only) = {
@@ -1473,16 +1506,49 @@ fn toggle_highlight_sounds_for_active_channel(app: &mut EchoApp, cx: &mut Contex
     cx.notify();
 }
 
-fn open_subscription_page_for_active_channel(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
+/// A Twitch web page that belongs to one channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChannelPage {
+    Channel,
+    Player,
+    Subscribe,
+    ModView,
+}
+
+impl ChannelPage {
+    fn url(self, login: &str) -> String {
+        match self {
+            Self::Channel => format!("https://www.twitch.tv/{login}"),
+            Self::Player => {
+                format!("https://player.twitch.tv/?channel={login}&parent=twitch.tv")
+            }
+            Self::Subscribe => format!("https://www.twitch.tv/subs/{login}"),
+            Self::ModView => format!("https://www.twitch.tv/moderator/{login}"),
+        }
+    }
+}
+
+/// Open one of `channel`'s Twitch pages in the configured browser.
+pub(crate) fn open_channel_page(channel: &str, page: ChannelPage) {
+    if let Some(login) = normalize_twitch_channel(channel) {
+        backend::push_ui_action(backend::UiAction::ConfirmOpenLink {
+            url: page.url(&login),
+            mode: backend::ui_actions::LinkOpenMode::Configured,
+        });
+    }
+}
+
+fn open_page_for_active_channel(
+    app: &mut EchoApp,
+    page: ChannelPage,
+    action: &'static str,
+    cx: &mut Context<EchoApp>,
+) {
     let Some(channel) = get_normalized_active_channel(app, cx) else {
-        warn_no_active_channel(app, cx, "Open subscription page");
+        warn_no_active_channel(app, cx, action);
         return;
     };
-
-    backend::push_ui_action(backend::UiAction::ConfirmOpenLink {
-        url: format!("https://www.twitch.tv/subs/{channel}"),
-        mode: backend::ui_actions::LinkOpenMode::Configured,
-    });
+    open_channel_page(&channel, page);
     cx.notify();
 }
 
@@ -1556,32 +1622,6 @@ fn create_clip_for_active_channel(app: &mut EchoApp, cx: &mut Context<EchoApp>) 
     backend::send_message_or_command_async(channel, "/clip".to_string());
 }
 
-fn open_channel_in_browser_for_active_channel(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
-    let Some(channel) = get_normalized_active_channel(app, cx) else {
-        warn_no_active_channel(app, cx, "Open channel in browser");
-        return;
-    };
-
-    backend::push_ui_action(backend::UiAction::ConfirmOpenLink {
-        url: format!("https://www.twitch.tv/{channel}"),
-        mode: backend::ui_actions::LinkOpenMode::Configured,
-    });
-    cx.notify();
-}
-
-fn open_mod_view_in_browser_for_active_channel(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
-    let Some(channel) = get_normalized_active_channel(app, cx) else {
-        warn_no_active_channel(app, cx, "Open moderator view in browser");
-        return;
-    };
-
-    backend::push_ui_action(backend::UiAction::ConfirmOpenLink {
-        url: format!("https://www.twitch.tv/moderator/{channel}"),
-        mode: backend::ui_actions::LinkOpenMode::Configured,
-    });
-    cx.notify();
-}
-
 fn open_viewer_list_for_active_channel(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
     let Some(channel) = get_normalized_active_channel(app, cx) else {
         warn_no_active_channel(app, cx, "Open viewer list");
@@ -1590,4 +1630,30 @@ fn open_viewer_list_for_active_channel(app: &mut EchoApp, cx: &mut Context<EchoA
 
     backend::open_chatter_list_async(channel);
     cx.notify();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn channel_pages_point_at_the_channel() {
+        assert_eq!(
+            ChannelPage::Channel.url("echo"),
+            "https://www.twitch.tv/echo"
+        );
+        assert_eq!(
+            ChannelPage::Player.url("echo"),
+            "https://player.twitch.tv/?channel=echo&parent=twitch.tv"
+        );
+        assert_eq!(
+            ChannelPage::Subscribe.url("echo"),
+            "https://www.twitch.tv/subs/echo"
+        );
+        assert_eq!(
+            ChannelPage::ModView.url("echo"),
+            "https://www.twitch.tv/moderator/echo"
+        );
+    }
 }
