@@ -1139,6 +1139,56 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
+    fn a_saved_redemption_mention_has_its_text_after_a_restore() {
+        let owner = "990000002";
+        let text = "#luna \u{2014} alice redeemed Hydrate";
+        let redemption = ChatMessage {
+            id: "redeem-mention-1".into(),
+            channel: "luna".into(),
+            sender: "alice".into(),
+            content: text.into(),
+            timestamp: 1,
+            flags: MessageFlags {
+                is_system: true,
+                system_type: Some(SystemMessageType::Info),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let snapshot = RawSnapshot {
+            owner_user_id: owner.to_string(),
+            dismissed: DismissedMentions::default(),
+            mentions: vec![("luna".to_string(), redemption, true)],
+            whisper_threads: Vec::new(),
+            last_received_sender: None,
+        };
+        write_snapshot(&snapshot).expect("snapshot should save");
+        let read = read_snapshot(owner)
+            .expect("snapshot should load")
+            .expect("a saved snapshot");
+        fs::remove_file(activity_path(owner).expect("a storage root"))
+            .expect("fixture should be removable");
+
+        let restored = snapshot_from_disk(&read).expect("snapshot should restore");
+        let (channel, message, unread) = &restored.mentions[0];
+        assert_eq!((channel.as_str(), *unread), ("luna", true));
+        assert!(message.flags.is_system);
+        let shown: String = message
+            .slots
+            .iter()
+            .map(|slot| match slot {
+                crate::backend::slots::MessageSlot::Text(text) => text.as_ref(),
+                other => panic!("plain text expected, not {other:?}"),
+            })
+            .collect();
+        assert_eq!(shown, text);
+        assert_eq!(
+            message.structure_hash,
+            compute_structure_hash(&message.slots)
+        );
+    }
+
+    #[test]
     fn a_saved_snapshot_keeps_what_was_dismissed() {
         let owner = "990000001";
         let dismissed = DismissedMentions {
