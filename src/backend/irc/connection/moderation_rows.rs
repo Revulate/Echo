@@ -179,6 +179,8 @@ struct ActionRow {
     moderator_login: String,
     reason: String,
     duration_secs: Option<u64>,
+    /// The length EventSub gave with its latest report.
+    eventsub_secs: Option<u64>,
     deleted_text: String,
     deed: String,
     announcement: String,
@@ -200,6 +202,7 @@ impl ActionRow {
             moderator_login: String::new(),
             reason: String::new(),
             duration_secs: None,
+            eventsub_secs: None,
             deleted_text: String::new(),
             deed: String::new(),
             announcement: String::new(),
@@ -216,6 +219,34 @@ impl ActionRow {
     /// Whether another source has reported an action that `source` has not.
     fn awaits(&self, source: ModActionSource) -> bool {
         self.reports[source as usize] < self.count()
+    }
+
+    /// Whether `report` can be about this row's channel. Only EventSub says
+    /// which Shared Chat channel an action happened in.
+    fn is_same_place(&self, report: &ModerationReport, source: ModActionSource) -> bool {
+        source != ModActionSource::EventSub
+            || !self.reported(ModActionSource::EventSub)
+            || self.source_channel == report.source_channel
+    }
+
+    /// Give up one report from each source that is ahead of EventSub: they were
+    /// stacked here before EventSub placed their action in another channel.
+    fn release_reports(&mut self) -> [u32; 3] {
+        let named = self.reports[ModActionSource::EventSub as usize];
+        let released = self.reports.map(|count| u32::from(count > named));
+        for (count, released) in self.reports.iter_mut().zip(released) {
+            *count -= released;
+        }
+        // The length may have come from a released report.
+        self.duration_secs = self.eventsub_secs.or(self.duration_secs);
+        released
+    }
+
+    fn adopt_reports(&mut self, released: [u32; 3]) {
+        for (count, released) in self.reports.iter_mut().zip(released) {
+            *count += released;
+        }
+        self.duration_secs = None;
     }
 
     fn absorb(&mut self, report: &ModerationReport, source: ModActionSource) {
@@ -236,6 +267,7 @@ impl ActionRow {
         }
         if source == ModActionSource::EventSub {
             self.deed = report.deed.clone();
+            self.eventsub_secs = report.duration_secs;
             self.reason = report.reason.trim().to_string();
             self.source_channel = report.source_channel.clone();
             self.moderator_login = report.moderator_login.clone();
@@ -363,14 +395,30 @@ pub(super) fn report_moderation_action(report: &ModerationReport, source: ModAct
         .entry((channel.clone(), report.kind, report.subject()))
         .or_default();
 
-    let known = rows.iter().position(|row| row.awaits(source));
+    let known = rows
+        .iter()
+        .position(|row| row.awaits(source) && row.is_same_place(report, source));
+    // A row still waiting for this source stacked an action from another
+    // channel: this one.
+    let released = known
+        .is_none()
+        .then(|| rows.iter_mut().find(|row| row.awaits(source)))
+        .flatten()
+        .map(|row| {
+            let released = row.release_reports();
+            show_action_row(&channel, row);
+            released
+        });
     let index = known.or_else(|| {
-        let row = rows.last()?;
+        let index = rows
+            .iter()
+            .rposition(|row| row.is_same_place(report, source))?;
+        let row = &rows[index];
         (report.kind == ModerationKind::Timeout
             && is_recent(row, TIMEOUT_STACK_WINDOW_MS)
             && crate::backend::settings::get_stack_timeout_notices()
             && is_among_recent_rows(&channel, &row.id))
-        .then(|| rows.len() - 1)
+        .then_some(index)
     });
     let row = match index {
         Some(index) => &mut rows[index],
@@ -381,6 +429,9 @@ pub(super) fn report_moderation_action(report: &ModerationReport, source: ModAct
     };
     if known.is_none() {
         row.at_ms = now_ms;
+    }
+    if let Some(released) = released {
+        row.adopt_reports(released);
     }
     row.absorb(report, source);
     show_action_row(&channel, row);
@@ -680,6 +731,90 @@ mod tests {
     }
 
     #[test]
+    fn timeouts_in_two_shared_chat_channels_stay_two_rows() {
+        show_names();
+        const HOST: &str = "alice timed out for 10m by HostMod";
+        const PARTNER: &str = "alice timed out for 1m by PartnerMod in #partner";
+        let host = |channel: &str| timeout(channel, 600, "HostMod");
+        let partner = |channel: &str| ModerationReport {
+            source_channel: Some("partner".to_string()),
+            ..timeout(channel, 60, "PartnerMod")
+        };
+        // Whether each report is about the partner's channel, in arrival order.
+        for (index, (order, expected)) in [
+            (vec![(EventSub, false), (EventSub, true)], [HOST, PARTNER]),
+            (vec![(EventSub, true), (EventSub, false)], [PARTNER, HOST]),
+            (
+                vec![
+                    (Irc, false),
+                    (EventSub, false),
+                    (Irc, true),
+                    (EventSub, true),
+                ],
+                [HOST, PARTNER],
+            ),
+            (
+                vec![
+                    (Irc, false),
+                    (Irc, true),
+                    (EventSub, true),
+                    (EventSub, false),
+                ],
+                [PARTNER, HOST],
+            ),
+            (
+                vec![
+                    (EventSub, false),
+                    (EventSub, true),
+                    (Irc, false),
+                    (Irc, true),
+                ],
+                [HOST, PARTNER],
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let channel = format!("mod_rows_place_{index}");
+            for (source, in_partner) in order {
+                let mut report = if in_partner {
+                    partner(&channel)
+                } else {
+                    host(&channel)
+                };
+                if source == Irc {
+                    report.moderator_name.clear();
+                    report.source_channel = None;
+                }
+                report_moderation_action(&report, source);
+            }
+            assert_eq!(rows(&channel), expected, "{index}");
+            CHAT_MESSAGES.remove(&channel);
+        }
+    }
+
+    #[test]
+    fn a_third_timeout_joins_the_row_of_its_own_channel() {
+        show_names();
+        let channel = "mod_rows_place_third";
+        let partner = ModerationReport {
+            source_channel: Some("partner".to_string()),
+            ..timeout(channel, 60, "PartnerMod")
+        };
+        report_moderation_action(&timeout(channel, 60, "Bob"), EventSub);
+        report_moderation_action(&partner, EventSub);
+        report_moderation_action(&timeout(channel, 60, "Carol"), EventSub);
+        assert_eq!(
+            rows(channel),
+            [
+                "alice timed out for 1m by Bob and Carol (2 times)",
+                "alice timed out for 1m by PartnerMod in #partner"
+            ]
+        );
+        CHAT_MESSAGES.remove(channel);
+    }
+
+    #[test]
     fn rows_without_a_moderator_keep_their_wording() {
         show_names();
         let channel = "mod_rows_irc_only";
@@ -710,6 +845,7 @@ mod tests {
         assert_eq!(row.text(false), "alice timed out for 1m by Bob in #partner");
         assert_eq!(row.text(true), "A user was timed out");
     }
+
     #[test]
     fn a_chat_mode_change_is_one_row_for_every_source() {
         show_names();
