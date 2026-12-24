@@ -1289,10 +1289,7 @@ impl HeaderActionPlan {
             inputs.filtered && !inputs.is_placeholder,
             header_action_size(inputs.compact).height() + Spacing::XS,
         );
-        let mod_chip = keep(
-            inputs.mod_mode && !inputs.is_placeholder,
-            MOD_MODE_CHIP_WIDTH_PX,
-        );
+        let mod_chip = keep(inputs.mod_mode && channel_chat, MOD_MODE_CHIP_WIDTH_PX);
         let shared_width = inputs.shared_width.unwrap_or(0.0);
         let shared = keep(inputs.shared_width.is_some(), shared_width);
         let edit_width = header_text_button_width("Edit") + Spacing::XS;
@@ -1479,6 +1476,19 @@ mod tests {
                 }));
             }
         }
+    }
+
+    #[test]
+    fn a_feed_shows_no_moderation_chip() {
+        let shows = |is_feed| {
+            HeaderActionPlan::new(HeaderActionInputs {
+                is_feed,
+                ..crowded(1200.0, false)
+            })
+            .mod_chip
+        };
+        assert!(shows(false));
+        assert!(!shows(true), "its rows have no moderation buttons");
     }
 
     #[test]

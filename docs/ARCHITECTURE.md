@@ -350,7 +350,7 @@ flowchart TD
   (`components/chat/chat_header_renderer.rs`) decides the header's actions
   from the split's width: chatters, add split and close move into the
   ellipsis menu by `HeaderWidthBand`; the mark of a filtered split,
-  the MOD chip, `Shared N` and `Edit` stay while the row has room and give way
+  the MOD chip (never on a feed), `Shared N` and `Edit` stay while the row has room and give way
   first; the pin toggle stays in
   every band whenever the channel has a pin and is never in a menu. Its unit
   tests check that the row fits with the pin at every width down to the
