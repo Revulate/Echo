@@ -8,7 +8,7 @@ use super::format::{
 use super::user_colors::cache_user_color;
 use crate::backend::badges::TWITCH_BADGE_CACHE;
 use crate::backend::components::mod_log::{
-    ModAction, ModActionSource, ModActionType, add_mod_action,
+    ModAction, ModActionSource, ModActionType, add_mod_action, hides_mod_action_details,
 };
 use crate::backend::deduplicator::MessageDeduplicator;
 use crate::backend::emotes::EMOTE_CACHE;

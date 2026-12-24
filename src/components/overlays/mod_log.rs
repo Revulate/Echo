@@ -490,7 +490,7 @@ fn render_mod_action(index: usize, action: &ModAction) -> impl IntoElement + use
         ModActionType::Raid => ("RD", colors::accent(), "changed a raid"),
     };
 
-    let hide_details = backend::streamer_mode::should_hide_mod_actions();
+    let hide_details = backend::components::mod_log::hides_mod_action_details(action.action_type);
     let username = masked_mod_action_username(action, hide_details);
     let details = masked_mod_action_details(action, hide_details);
     let channel = masked_mod_action_channel(action, hide_details);

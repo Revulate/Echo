@@ -243,8 +243,17 @@ fn is_same_action(entry: &ModAction, action: &ModAction, source: ModActionSource
     entry.timestamp.abs_diff(action.timestamp) <= window
 }
 
+/// Whether streamer mode hides who and what an action of this type was about.
+/// AutoMod terms have a switch of their own.
+pub fn hides_mod_action_details(action_type: ModActionType) -> bool {
+    use crate::backend::streamer_mode;
+    streamer_mode::should_hide_mod_actions()
+        || (action_type == ModActionType::AutomodTerms
+            && streamer_mode::should_hide_automod_terms())
+}
+
 fn sanitize_mod_action(mut action: ModAction) -> ModAction {
-    if !crate::backend::streamer_mode::should_hide_mod_actions() {
+    if !hides_mod_action_details(action.action_type) {
         return action;
     }
     action.masked = true;
