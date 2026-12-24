@@ -17,9 +17,9 @@ standalone GPUI (`gpui_platform_windows`, `gpui_platform_linux`,
   from there. Standalone `zed-industries/gpui` does not ship `reqwest_client`,
   so Echo provides its own `EchoGpuiHttpClient`.
 - Patch series and expected source tree: `scripts/gpui-fork-patches.txt` lists
-  the patch files in `patches/` (27 files, 28 commits) in application order and
+  the patch files in `patches/` (28 files, 29 commits) in application order and
   records the `fork-tree` the series must produce
-  (`a6c8eb0be3cdd5c6e0e42f75ac0b3bccb143006e`). The patch files are the source
+  (`9f4fabf2631d2dd9dcfc7f3ba39adea4b81ab97a`). The patch files are the source
   of record, so the fork is reconstructible from this repository plus the pinned
   upstream revision. The sections below describe each patch.
 - Wiring: the `[patch."https://github.com/zed-industries/gpui"]` section at the
@@ -479,7 +479,7 @@ the forwarded token to `xdg_activation_v1.activate` on Wayland, so the composito
 raises the window for the user's launch. X11, Windows, macOS, and compositors
 without `xdg_activation_v1` fall back to `activate`.
 
-### Frames on demand on Windows (`gpui-windows-frame-demand.patch`, `gpui-windows-frame-demand-tests.patch`, `gpui-windows-single-invalidation.patch`, `gpui-windows-cloaked-vsync-park.patch`)
+### Frames on demand on Windows (`gpui-windows-frame-demand.patch`, `gpui-windows-frame-demand-tests.patch`, `gpui-windows-single-invalidation.patch`, `gpui-windows-cloaked-vsync-park.patch`, `gpui-windows-failed-draw-retry.patch`)
 
 Upstream's Windows backend invalidated every window on every vsync, so each
 window got a `WM_PAINT` and ran GPUI's frame callback at the display rate even
@@ -507,16 +507,21 @@ Design:
 - The backend adds demand where it needs a frame itself: a draw deferred by
   re-entrancy (and GPUI's own re-entrant deferral, which now wakes the frame
   source), `WM_SIZE` (resize, restore, DPI), `WM_SHOWWINDOW`, activation, a
-  renderer resize failure, device-loss recovery, and a draw or present that
-  fails. The frame after a failed draw only recovers a lost device: GPUI
-  already counts the scene as presented, so any other failure stays on screen
-  until the window next changes. A successful draw requests nothing: upstream follows every draw with
-  one more frame to sustain presents after high-rate input, which the fork does
-  on Apple platforms only, so here it paired every present with an empty paint.
+  renderer resize failure and device-loss recovery. A successful draw requests
+  nothing: upstream follows every draw with one more frame to sustain presents
+  after high-rate input, which the fork does on Apple platforms only, so here it
+  paired every present with an empty paint.
   Direct Manipulation (touchpad) only advances a gesture when it is updated
   from a draw, so `draw_window` requests the next frame while a gesture or its
   inertia runs. It does so after GPUI's frame callback, so a frame deferred by
   throttling cannot hold the gesture back.
+- A draw or present that fails is reported to GPUI as `DrawOutcome::Deferred`, so
+  the built scene and its damage stay pending and are presented again at the next
+  refresh without a re-render. After three failed retries in a row the scene is
+  given up until the window next changes, with one more frame requested, because
+  a scene that can never be encoded (over the instance buffer limit) would
+  otherwise be retried and logged at every refresh. Upstream drops the scene on
+  the first failure.
 - `draw_window` validates the window's update region before it draws, so an
   invalidation the vsync thread issues during the draw (for demand the frame
   itself re-armed) produces another `WM_PAINT` instead of being erased.
@@ -614,7 +619,8 @@ frames and which requests override them, immediate-paint pacing, ungated
 windows, restores and requests racing with the thread parking, how long the
 thread parks for a deferred frame and for a cloaked window, which windows a safety frame reaches, a failed
 invalidation, and a present-only frame requesting no further one. They also cover
-requests that share an outstanding paint, and a draw deferred while serving one.
+requests that share an outstanding paint, a draw deferred while serving one, and
+the limit on retries of a failed draw. No failed Direct3D call has been injected.
 
 Not verified on hardware: a precision touchpad (Direct Manipulation status
 timing, tap cost, the transform reset), IME composition, OLE drag and drop,

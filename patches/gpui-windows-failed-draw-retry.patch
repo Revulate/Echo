@@ -1,0 +1,126 @@
+From 171dfd28e5226a1e64baf9bd9d9ab1bde7a11603 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Wed, 23 Dec 2026 19:19:12 -0700
+Subject: [PATCH] fix(gpui_platform_windows): retry a scene that failed to draw
+ or present
+
+A draw or present that failed was logged and still reported as presented, so
+GPUI dropped the pending scene and its damage. Unless the device was lost, which
+forces a new render, the stale picture stayed until the window next changed.
+
+The window now reports such a scene as deferred. GPUI then keeps it pending,
+restores its damage and presents it again at the next refresh without rebuilding
+it. After three retries in a row the scene is given up as before, because one
+that can never be encoded, such as one over the instance buffer limit, would be
+retried and logged at every refresh.
+---
+ crates/gpui_platform_windows/src/window.rs | 63 +++++++++++++++++++---
+ 1 file changed, 57 insertions(+), 6 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index c79ec167..2a0da762 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -126,6 +126,33 @@ impl DrawCoordinator {
+     }
+ }
+ 
++/// How often in a row GPUI retries a scene that failed to draw or present. A
++/// scene that can never draw, such as one too large for the instance buffer,
++/// would otherwise be retried and logged at every refresh.
++const MAX_DRAW_RETRIES: u8 = 3;
++
++/// The consecutive draws of one window that failed.
++#[derive(Default)]
++struct FailedDraws(Cell<u8>);
++
++impl FailedDraws {
++    /// Records one draw and returns what to report to GPUI. A deferred scene
++    /// stays pending and is presented again without being rebuilt.
++    fn record(&self, drawn: bool) -> gpui::DrawOutcome {
++        if drawn {
++            self.0.set(0);
++            return gpui::DrawOutcome::Presented;
++        }
++        let failed = self.0.get().saturating_add(1);
++        self.0.set(failed);
++        if failed <= MAX_DRAW_RETRIES {
++            gpui::DrawOutcome::Deferred
++        } else {
++            gpui::DrawOutcome::Presented
++        }
++    }
++}
++
+ struct DrawWindowGuard<'a> {
+     coordinator: &'a DrawCoordinator,
+ }
+@@ -175,6 +202,7 @@ struct WindowsWindowState {
+     direct_manipulation: DirectManipulationHandler,
+ 
+     renderer: RefCell<GraphicsRenderer>,
++    failed_draws: FailedDraws,
+     /// Set when the next `draw_window` call must be treated as a forced
+     /// render. Used after a GPU device-lost recovery, where the next frame
+     /// must both re-enable drawing (via `mark_drawable`) and bypass the GPUI
+@@ -274,6 +302,7 @@ impl WindowsWindowState {
+             mouse_tracking: Cell::new(false),
+             last_visibility: Cell::new(None),
+             renderer: RefCell::new(renderer),
++            failed_draws: FailedDraws::default(),
+             force_render_pending: Cell::new(false),
+             click_state,
+             resizing_cursor: Cell::new(false),
+@@ -1530,14 +1559,17 @@ impl PlatformWindow for WindowsWindow {
+             .draw(scene, self.state.background_appearance.get())
+             .log_err()
+             .is_some();
+-        // Local Echo change (`echo-paint-fork`): only a failed draw asks for
+-        // another frame. Upstream asks after every draw to sustain presentation
+-        // after high-rate input, which the fork does on Apple platforms only;
+-        // here it would pair every present with an empty paint.
+-        if !drawn {
++        let outcome = self.state.failed_draws.record(drawn);
++        // Local Echo change (`echo-paint-fork`): a drawn scene asks for no other
++        // frame. Upstream asks after every draw to sustain presentation after
++        // high-rate input, which the fork does on Apple platforms only; here it
++        // would pair every present with an empty paint. GPUI requests the retry
++        // of a deferred scene itself. Once the retries are used up, one more
++        // frame still lets a lost device recover.
++        if !drawn && outcome == gpui::DrawOutcome::Presented {
+             self.request_vsync_frame();
+         }
+-        gpui::DrawOutcome::Presented
++        outcome
+     }
+ 
+     fn schedule_frame(&self) {
+@@ -2688,6 +2720,25 @@ mod tests {
+         )?
+     }
+ 
++    #[test]
++    fn a_failed_draw_is_retried_a_bounded_number_of_times() {
++        use gpui::DrawOutcome::{Deferred, Presented};
++
++        let draws = super::FailedDraws::default();
++        assert_eq!(draws.record(true), Presented);
++        assert_eq!(draws.record(false), Deferred);
++        // A successful draw starts the count again.
++        assert_eq!(draws.record(true), Presented);
++        for _ in 0..super::MAX_DRAW_RETRIES {
++            assert_eq!(draws.record(false), Deferred);
++        }
++        // Later scenes of a window that keeps failing are not retried either.
++        assert_eq!(draws.record(false), Presented);
++        assert_eq!(draws.record(false), Presented);
++        assert_eq!(draws.record(true), Presented);
++        assert_eq!(draws.record(false), Deferred);
++    }
++
+     #[test]
+     fn a_hidden_window_does_not_require_vsync() -> anyhow::Result<()> {
+         use crate::vsync_worker::VsyncWorker;
+-- 
+2.56.1.windows.1
+
