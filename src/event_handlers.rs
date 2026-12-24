@@ -7,6 +7,7 @@ use crate::EchoApp;
 use crate::app::apply_main_window_always_on_top;
 use crate::backend;
 use crate::backend::hotkeys::{HotkeyAction, HotkeyMatchContext, MatchedHotkey};
+use crate::components::chat::ComposerHost;
 use crate::components::overlays::ConfirmationModal;
 use crate::managers::frame_rate_controller;
 use crate::state::{ActivitySection, AddSplitDirection};

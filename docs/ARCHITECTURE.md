@@ -129,6 +129,9 @@ flowchart TD
   settings-dependent part.
 - `src/components/`: the rest of the UI, by feature area.
   - `chat/`: chat panes, headers, the composer and the channel popout.
+    `chat_input_renderer.rs` draws composers and holds their drafts;
+    `composer_host.rs` is what a composer does through its window (sending,
+    pasted batches, uploads, completions, reply targets).
   - `overlays/`: in-window overlays and the popouts that host them. The emote
     picker is `overlays/emote_picker/`: one grid core (`core.rs`, `grid.rs`,
     `rows.rs`, `signals.rs`, prefetch and stability tracking) shared by the

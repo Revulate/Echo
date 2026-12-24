@@ -1097,7 +1097,7 @@ impl EchoApp {
             renderer.reset_inline_tab_completion(split_id);
             cx.notify();
         });
-        self.update_autocomplete(&channel, &path, Some(text), cx);
+        self.update_autocomplete(&path, Some(text), cx);
         let focus_handle = if backend::settings::get_unified_input_mode() {
             self.input_focus.clone()
         } else {

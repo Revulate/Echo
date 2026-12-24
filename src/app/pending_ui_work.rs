@@ -8,31 +8,12 @@ use super::{
 };
 use crate::backend;
 use crate::backend::lock_utils::MutexExt;
-use crate::components::chat::ChatInputRenderer;
 use crate::components::chat::channel_popup::{ComposerRequest, popup_draft, send_to_popup_input};
+use crate::components::chat::{ChatInputRenderer, ComposerHost};
 use crate::state::SplitId;
 use gpui::*;
 
 impl EchoApp {
-    /// Apply `edit` to a split's draft. When it reports a change, reset the
-    /// composer's completion affinity and history navigation and return the
-    /// new draft text.
-    fn edit_composer(
-        &mut self,
-        split_id: SplitId,
-        cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut ChatInputRenderer, &mut Context<ChatInputRenderer>) -> bool,
-    ) -> Option<String> {
-        self.chat_input_renderer.update(cx, |renderer, cx| {
-            if !edit(renderer, cx) {
-                return None;
-            }
-            renderer.reset_composer_affinity(split_id);
-            renderer.input_manager.end_history_navigation(split_id);
-            renderer.input_manager.draft(split_id).cloned()
-        })
-    }
-
     /// Drain every pending UI queue that needs EchoApp-owned entities, in a
     /// fixed order. Returns whether any of them did work.
     pub(super) fn process_pending_ui_work(&mut self, cx: &mut Context<Self>) -> bool {
@@ -93,72 +74,7 @@ impl EchoApp {
                     _ => continue,
                 }
             }
-            let target = {
-                let app_state = self.app_state.read(cx);
-                find_open_split_channel_target(app_state, edit.split_id, "")
-            };
-            let Some((tab_index, path, channel)) = target else {
-                continue;
-            };
-            processed = true;
-            let is_paste = matches!(
-                &edit.action,
-                backend::ui_actions::ComposerEditAction::Paste(_)
-            );
-            if let backend::ui_actions::ComposerEditAction::Paste(text) = &edit.action {
-                let offered = self.chat_input_renderer.update(cx, |renderer, cx| {
-                    renderer.offer_multiline_paste(edit.split_id, &channel, text, cx)
-                });
-                if offered {
-                    self.notify_split_leaf(edit.split_id, cx);
-                    continue;
-                }
-            }
-
-            let mut copied_text = None;
-            let current_text = self.edit_composer(edit.split_id, cx, |renderer, cx| {
-                use backend::ui_actions::ComposerEditAction;
-                match edit.action {
-                    ComposerEditAction::Undo => renderer.input_manager.undo(edit.split_id),
-                    ComposerEditAction::Redo => renderer.input_manager.redo(edit.split_id),
-                    ComposerEditAction::Paste(text) => {
-                        renderer.insert_composer_paste(edit.split_id, &channel, &text, cx)
-                    }
-                    // Resolved into `Paste` when the edit was drained.
-                    ComposerEditAction::PasteClipboard => false,
-                    ComposerEditAction::DeleteSelection {
-                        range,
-                        expected_text,
-                        copy,
-                    } => {
-                        let removed = renderer.input_manager.delete_exact_selection(
-                            edit.split_id,
-                            range,
-                            &expected_text,
-                        );
-                        if copy {
-                            copied_text = removed.clone();
-                        }
-                        removed.is_some()
-                    }
-                    ComposerEditAction::SelectAll => {
-                        renderer.input_manager.select_all(edit.split_id)
-                    }
-                }
-            });
-            if let Some(copied_text) = copied_text {
-                crate::utils::copy_text(&copied_text);
-            }
-            if let Some(current_text) = current_text {
-                self.notify_split_leaf(edit.split_id, cx);
-                let is_active = tab_index == self.app_state.read(cx).active_tab_idx
-                    && self.split_layout.read(cx).get_active_split_path() == path;
-                if is_active {
-                    self.update_autocomplete(&channel, &path, Some(&current_text), cx);
-                }
-            } else if is_paste {
-                self.notify_split_leaf(edit.split_id, cx);
-            }
+            processed |= self.apply_composer_edit(edit, cx);
         }
 
         processed
@@ -204,7 +120,7 @@ impl EchoApp {
 
             if let Some(current_text) = current_text {
                 self.focus_split_input(split_id, cx);
-                self.update_autocomplete(&channel, &path, Some(&current_text), cx);
+                self.update_autocomplete(&path, Some(&current_text), cx);
                 crate::log_ui!(
                     debug,
                     split_id = %split_id,
@@ -247,21 +163,10 @@ impl EchoApp {
 
     /// Start uploads the user confirmed, unless their composer target changed.
     fn drain_confirmed_file_uploads(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut processed = false;
-        for upload in backend::ui_actions::drain_confirmed_file_uploads() {
-            processed = true;
-            if upload.account == backend::ui_actions::composer_account()
-                && self.composer_target_is_current(upload.split_id, &upload.channel, cx)
-            {
-                backend::upload_image_files_async(
-                    upload.channel,
-                    upload.split_id,
-                    upload.paths,
-                    upload.source,
-                );
-            } else {
-                self.cancelled_upload_target(cx);
-            }
+        let uploads = backend::ui_actions::drain_confirmed_file_uploads();
+        let processed = !uploads.is_empty();
+        for upload in uploads {
+            self.start_confirmed_upload(upload, cx);
         }
 
         processed
@@ -269,23 +174,10 @@ impl EchoApp {
 
     /// Finish composer sends the backend delivered.
     fn drain_completed_sends(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut processed = false;
-        for completed in backend::ui_actions::drain_pending_completed_sends() {
-            processed = true;
-            let split_id = completed.origin.split_id;
-            let still_open = self.composer_target_is_current(split_id, &completed.channel, cx);
-            let matched = self.chat_input_renderer.update(cx, |renderer, cx| {
-                renderer.finish_send(&completed.origin, &completed.channel, None, cx)
-            });
-            if matched && still_open {
-                self.notify_split_leaf(split_id, cx);
-            }
-            self.advance_pasted_send(
-                &completed.origin,
-                matched && still_open,
-                "Target changed",
-                cx,
-            );
+        let completed = backend::ui_actions::drain_pending_completed_sends();
+        let processed = !completed.is_empty();
+        for completed in completed {
+            self.finish_completed_send(completed, cx);
         }
 
         processed
@@ -309,103 +201,10 @@ impl EchoApp {
 
     /// Report failed sends and restore the text into an empty draft.
     fn drain_failed_sends(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut processed = false;
-        for failed in backend::ui_actions::drain_pending_failed_sends() {
-            processed = true;
-            let split_id = failed.origin.split_id;
-            let notice = if failed.delivery_unknown {
-                "Not confirmed — check chat".to_string()
-            } else {
-                backend::ui_actions::composer_send::rejection_reason("", &failed.error)
-            };
-            let matched = self.chat_input_renderer.update(cx, |renderer, cx| {
-                renderer.finish_send(&failed.origin, &failed.channel, Some(notice), cx)
-            });
-            let still_open = self.composer_target_is_current(split_id, &failed.channel, cx);
-            if !matched || !still_open {
-                if failed.origin.account != backend::ui_actions::composer_account() {
-                    let title = if failed.delivery_unknown {
-                        "Previous-account send not confirmed"
-                    } else {
-                        "Previous-account message was not sent"
-                    };
-                    self.overlay_manager.update(cx, |manager, cx| {
-                        manager.push_toast(
-                            crate::components::overlays::Toast::warning(title).with_detail(
-                                format!(
-                                    "To #{}: {}. The text remains in that channel’s input history.",
-                                    failed.channel,
-                                    backend::ui_actions::composer_send::rejection_reason(
-                                        "",
-                                        &failed.error
-                                    )
-                                ),
-                            ),
-                            cx,
-                        )
-                    });
-                    if still_open {
-                        backend::bridge::publish_failed_send_row(
-                            &failed.channel,
-                            "Previous-account submission",
-                            &failed.error,
-                            true,
-                            failed.delivery_unknown,
-                        );
-                    }
-                }
-                self.advance_pasted_send(&failed.origin, false, "Target changed", cx);
-                continue;
-            }
-            let origin = failed.origin.clone();
-            self.notify_split_leaf(split_id, cx);
-            let restored = still_open
-                && !failed.delivery_unknown
-                && self.chat_input_renderer.update(cx, |renderer, _| {
-                    let draft_empty = renderer
-                        .input_manager
-                        .draft(split_id)
-                        .is_none_or(|text| text.is_empty());
-                    if !draft_empty {
-                        return false;
-                    }
-                    let restored = renderer
-                        .input_manager
-                        .insert_text_at_cursor(split_id, &failed.origin.text);
-                    if restored {
-                        renderer.reset_composer_affinity(split_id);
-                    }
-                    restored
-                });
-            if restored {
-                if let Some(reply) = failed.origin.reply
-                    && let Some(pane) = self.split_panes.get(&split_id).cloned()
-                {
-                    pane.update(cx, |pane, _| {
-                        if pane.reply_to.is_none() {
-                            pane.reply_to = Some(reply);
-                        }
-                    });
-                }
-                self.notify_split_leaf(split_id, cx);
-            }
-            backend::bridge::publish_failed_send_row(
-                &failed.channel,
-                failed.action,
-                &failed.error,
-                !restored,
-                failed.delivery_unknown,
-            );
-            self.advance_pasted_send(
-                &origin,
-                false,
-                if failed.delivery_unknown {
-                    "Not confirmed — check chat"
-                } else {
-                    &failed.error
-                },
-                cx,
-            );
+        let failed = backend::ui_actions::drain_pending_failed_sends();
+        let processed = !failed.is_empty();
+        for failed in failed {
+            self.finish_failed_send(failed, cx);
         }
 
         processed
@@ -413,48 +212,10 @@ impl EchoApp {
 
     /// Insert finished image-upload links into the originating split draft.
     fn drain_uploaded_links(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut processed = false;
-        for upload in backend::drain_pending_uploaded_links() {
-            processed = true;
-            let target = {
-                let app_state = self.app_state.read(cx);
-                find_open_split_channel_target(app_state, upload.split_id, &upload.channel)
-            };
-            let Some((tab_index, path, channel)) = target else {
-                crate::log_ui!(
-                    info,
-                    split_id = %upload.split_id,
-                    channel = %upload.channel,
-                    "Skipped uploaded-link insertion because the originating split no longer matches"
-                );
-                continue;
-            };
-
-            if !ChatInputRenderer::composer_accepts_input(&channel) {
-                continue;
-            }
-            let inserted_text = format!("{} ", upload.url);
-            let current_text = self.edit_composer(upload.split_id, cx, |renderer, _| {
-                renderer
-                    .input_manager
-                    .insert_text_at_cursor(upload.split_id, &inserted_text)
-            });
-
-            if current_text.is_some() {
-                let is_active_origin = tab_index == self.app_state.read(cx).active_tab_idx
-                    && self.split_layout.read(cx).get_active_split_path() == path;
-                if is_active_origin {
-                    self.focus_split_input(upload.split_id, cx);
-                    self.notify_split_leaf(upload.split_id, cx);
-                    self.update_autocomplete(&channel, &path, current_text.as_deref(), cx);
-                }
-                crate::log_ui!(
-                    debug,
-                    split_id = %upload.split_id,
-                    channel = %channel,
-                    "Inserted uploaded image link into originating split draft"
-                );
-            }
+        let uploads = backend::drain_pending_uploaded_links();
+        let processed = !uploads.is_empty();
+        for upload in uploads {
+            self.insert_uploaded_link(upload, cx);
         }
 
         processed
@@ -550,12 +311,7 @@ impl EchoApp {
                         .input_manager
                         .draft(split_id)
                         .cloned();
-                    self.update_autocomplete(
-                        &target_channel,
-                        &target_path,
-                        current_text.as_deref(),
-                        cx,
-                    );
+                    self.update_autocomplete(&target_path, current_text.as_deref(), cx);
                     self.notify_split_leaf(split_id, cx);
                 }
                 crate::log_ui!(

@@ -5,17 +5,19 @@
 mod activity_rail;
 mod benchmark_drivers;
 mod chatterino_import;
+mod composer;
 mod pending_ui_work;
 mod split_menu;
 
 use crate::backend;
-use crate::backend::lock_utils::MutexExt;
 use crate::components::chat::chat_header_renderer::main_split_header_height;
 use crate::components::chat::chat_pane::{
     SplitLeafParamsGate, SplitLeafRenderParams, SplitLeafView, SplitLeafViewHandles,
     reply_state_gate_hash, split_filters_label,
 };
-use crate::components::chat::{ChatHeaderRenderer, ChatInputRenderer, ChatViewDirtyReason};
+use crate::components::chat::{
+    ChatHeaderRenderer, ChatInputRenderer, ChatViewDirtyReason, ComposerHost,
+};
 use crate::components::settings::SettingsSectionId;
 use crate::components::tabs::TabBarRenderer;
 use crate::components::ui::menu::{MenuAction, MenuHost, MenuKeyboard, menu_item, menu_panel};
@@ -435,15 +437,6 @@ struct SplitChromeQuery<'a> {
     pane_width: f32,
 }
 
-/// An image read from the clipboard, waiting to be uploaded.
-pub struct PastedImage {
-    pub width: usize,
-    pub height: usize,
-    pub rgba: Vec<u8>,
-    /// Size of the raw clipboard data, which decides whether to ask first.
-    pub source_bytes: u64,
-}
-
 #[derive(Clone)]
 struct SplitRenderContext {
     highlights_enabled: bool,
@@ -497,7 +490,6 @@ struct ClosedSplitRestoreAnchor {
 #[derive(Clone)]
 struct UnifiedInputTarget {
     channel: String,
-    path: Vec<usize>,
     split_id: SplitId,
     reply_state: Option<crate::state::ReplyState>,
     room_state: Option<crate::backend::irc::room_state::RoomState>,
@@ -1154,499 +1146,17 @@ impl EchoApp {
         channel: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = self.activate_composer_split(split_id, channel, cx) else {
-            return;
-        };
-        let Some((channel, resolved_split_id)) = self.split_target_for_path(&path, cx) else {
-            return;
-        };
-        if resolved_split_id != split_id {
-            return;
-        }
         if self
-            .chat_input_renderer
-            .read(cx)
-            .multiline_pastes
-            .contains_key(&split_id)
+            .activate_composer_split(split_id, channel, cx)
+            .is_some()
         {
-            self.resolve_multiline_paste(
-                split_id,
-                None,
-                crate::components::chat::chat_input_renderer::MultilinePasteAction::OneLine,
-                cx,
-            );
-            return;
+            self.send_composer_draft(split_id, cx);
         }
-        let input_text = self
-            .chat_input_renderer
-            .read(cx)
-            .input_manager
-            .text_for_split(split_id)
-            .to_string();
-        let reply = self
-            .split_panes
-            .get(&split_id)
-            .and_then(|pane| pane.read(cx).reply_to.clone());
-        self.submit_composer_message(channel, split_id, input_text, reply, true, cx);
-    }
-
-    fn composer_target_is_current(&self, split_id: SplitId, channel: &str, cx: &App) -> bool {
-        find_open_split_target(self.app_state.read(cx), split_id)
-            .and_then(|(_, _, stored)| backend::browser_watching::resolve_layout_channel(&stored))
-            .is_some_and(|current| {
-                current
-                    .trim_start_matches('#')
-                    .eq_ignore_ascii_case(channel.trim_start_matches('#'))
-            })
-    }
-
-    fn submit_composer_message(
-        &mut self,
-        channel: String,
-        split_id: SplitId,
-        input_text: String,
-        reply: Option<crate::state::ReplyState>,
-        clear_draft: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<u64> {
-        if !self.composer_target_is_current(split_id, &channel, cx) {
-            return None;
-        }
-        if input_text.trim().is_empty() {
-            return None;
-        }
-
-        let action_message = input_text
-            .get(..4)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/me "));
-        let sends_chat_payload = !input_text.starts_with('/')
-            || action_message
-            || !backend::settings::get_slash_commands_enabled();
-        if sends_chat_payload && backend::whispers::is_whispers_channel(&channel) {
-            let toast = crate::components::overlays::Toast::warning(
-                "Choose a whisper recipient",
-            )
-            .with_detail("Use /w <user> <message>, /r <message>, or a Reply action. Your draft was kept.");
-            self.overlay_manager.update(cx, |manager, cx| {
-                manager.push_toast(toast, cx);
-            });
-            cx.notify();
-            return None;
-        }
-        if sends_chat_payload {
-            let input_char_count = input_text.chars().count();
-            if input_char_count > config::TWITCH_MESSAGE_CHAR_LIMIT {
-                self.chat_input_renderer.update(cx, |renderer, cx| {
-                    renderer.set_send_notice(
-                        split_id,
-                        &channel,
-                        format!(
-                            "Message too long — {input_char_count}/{} characters",
-                            config::TWITCH_MESSAGE_CHAR_LIMIT
-                        ),
-                        cx,
-                    )
-                });
-                self.notify_split_leaf(split_id, cx);
-                let toast = crate::components::overlays::Toast::warning("Message too long")
-                    .with_detail(format!(
-                        "{} / {} characters",
-                        input_char_count,
-                        config::TWITCH_MESSAGE_CHAR_LIMIT
-                    ));
-                self.overlay_manager.update(cx, |manager, cx| {
-                    manager.push_toast(toast, cx);
-                });
-                cx.notify();
-                return None;
-            }
-
-            if let Err(error) = backend::irc::ensure_authenticated_send_ready()
-                .map_err(String::from)
-                .and_then(|_| backend::irc::ensure_channel_send_ready(&channel).map(|_| ()))
-            {
-                self.chat_input_renderer.update(cx, |renderer, cx| {
-                    renderer.set_send_notice(split_id, &channel, error.clone(), cx)
-                });
-                self.notify_split_leaf(split_id, cx);
-                let toast = crate::components::overlays::Toast::warning("Message not sent")
-                    .with_detail(error.trim().to_string());
-                self.overlay_manager.update(cx, |manager, cx| {
-                    manager.push_toast(toast, cx);
-                });
-                cx.notify();
-                return None;
-            }
-        }
-
-        let submission_id = self.chat_input_renderer.update(cx, |renderer, cx| {
-            renderer.begin_send(split_id, &channel, cx)
-        });
-        self.notify_split_leaf(split_id, cx);
-        let submission_id = submission_id?;
-        self.chat_input_renderer.update(cx, |renderer, _cx| {
-            let channel_history = renderer
-                .input_manager
-                .input_history
-                .entry(channel.clone())
-                .or_default();
-            if channel_history.is_empty() || channel_history.last() != Some(&input_text) {
-                if channel_history.len() >= config::MAX_MESSAGE_HISTORY {
-                    channel_history.remove(0);
-                }
-                channel_history.push(input_text.clone());
-            }
-            if clear_draft {
-                renderer.input_manager.clear_draft_for_split(split_id);
-                renderer.reset_composer_affinity(split_id);
-            }
-        });
-
-        let origin = backend::ui_actions::SendDraftOrigin {
-            submission_id,
-            account: backend::ui_actions::composer_account(),
-            split_id,
-            text: input_text.clone(),
-            reply: reply.clone(),
-        };
-        if input_text.starts_with('/') && !action_message {
-            backend::bridge::send_message_or_command_from_draft_async(
-                channel.clone(),
-                input_text.clone(),
-                Some(origin),
-            );
-            if let Some(pane) = self.split_panes.get(&split_id)
-                && clear_draft
-            {
-                pane.update(cx, |p, _| p.clear_reply());
-            }
-        } else if let Some(reply) = reply {
-            backend::bridge::send_reply_from_draft_async(
-                channel.clone(),
-                input_text.clone(),
-                reply.message_id.clone(),
-                reply.username.clone(),
-                Some(origin),
-            );
-            if let Some(pane) = self.split_panes.get(&split_id)
-                && clear_draft
-            {
-                pane.update(cx, |p, _| p.clear_reply());
-            }
-        } else {
-            backend::bridge::send_message_from_draft_async(
-                channel.clone(),
-                input_text.clone(),
-                Some(origin),
-            );
-        }
-
-        cx.notify();
-        Some(submission_id)
-    }
-
-    pub(crate) fn resolve_multiline_paste(
-        &mut self,
-        split_id: SplitId,
-        expected_id: Option<u64>,
-        action: crate::components::chat::chat_input_renderer::MultilinePasteAction,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::components::chat::chat_input_renderer::{MultilinePasteAction, MultilineSend};
-        let choice = self.chat_input_renderer.update(cx, |renderer, cx| {
-            if expected_id.is_some_and(|id| {
-                renderer
-                    .multiline_pastes
-                    .get(&split_id)
-                    .is_none_or(|choice| choice.id != id)
-            }) {
-                return None;
-            }
-            let choice = renderer.multiline_pastes.remove(&split_id);
-            cx.notify();
-            choice
-        });
-        self.notify_split_leaf(split_id, cx);
-        let Some(choice) = choice else {
-            return;
-        };
-        if matches!(action, MultilinePasteAction::Cancel) {
-            return;
-        }
-        if !self.composer_target_is_current(split_id, &choice.channel, cx)
-            || choice.account != backend::ui_actions::composer_account()
-        {
-            return;
-        }
-        match action {
-            MultilinePasteAction::OneLine => {
-                let applied = self.chat_input_renderer.update(cx, |renderer, cx| {
-                    if renderer.input_manager.text_for_split(split_id) != choice.draft
-                        || renderer.input_manager.cursor_for_split(split_id) != choice.cursor
-                        || renderer.input_manager.selection_for_split(split_id) != choice.selection
-                    {
-                        renderer.set_send_notice(
-                            split_id,
-                            &choice.channel,
-                            "Draft changed — paste again at the intended position".to_string(),
-                            cx,
-                        );
-                        return false;
-                    }
-                    renderer.insert_composer_paste(split_id, &choice.channel, &choice.raw, cx)
-                });
-                if applied && let Some((channel, path, _)) = self.active_split_target(cx) {
-                    self.update_autocomplete(&channel, &path, None, cx);
-                }
-            }
-            MultilinePasteAction::SendLines => {
-                if let Some((index, length)) = choice
-                    .lines
-                    .iter()
-                    .enumerate()
-                    .map(|(index, line)| (index, line.chars().count()))
-                    .find(|(_, length)| *length > config::TWITCH_MESSAGE_CHAR_LIMIT)
-                {
-                    self.chat_input_renderer.update(cx, |renderer, cx| {
-                        renderer.set_send_notice(
-                            split_id,
-                            &choice.channel,
-                            format!(
-                                "Nothing sent — message {} is {length}/{} characters",
-                                index + 1,
-                                config::TWITCH_MESSAGE_CHAR_LIMIT
-                            ),
-                            cx,
-                        );
-                        renderer.multiline_pastes.insert(split_id, choice);
-                    });
-                    return;
-                }
-                if self
-                    .chat_input_renderer
-                    .read(cx)
-                    .multiline_sends
-                    .contains_key(&split_id)
-                {
-                    self.chat_input_renderer.update(cx, |renderer, cx| {
-                        renderer.set_send_notice(
-                            split_id,
-                            &choice.channel,
-                            "A pasted send is already in progress".to_string(),
-                            cx,
-                        )
-                    });
-                    return;
-                }
-                let reply = self
-                    .split_panes
-                    .get(&split_id)
-                    .and_then(|pane| pane.read(cx).reply_to.clone());
-                let mut batch = MultilineSend {
-                    channel: choice.channel,
-                    account: choice.account,
-                    total: choice.lines.len(),
-                    remaining: choice.lines,
-                    submitted: 0,
-                    in_flight: 0,
-                    reply,
-                };
-                self.submit_next_pasted_line(split_id, &mut batch, cx);
-                if batch.in_flight != 0 {
-                    self.chat_input_renderer.update(cx, |renderer, _| {
-                        renderer.multiline_sends.insert(split_id, batch);
-                    });
-                }
-            }
-            MultilinePasteAction::Cancel => {}
-        }
-        self.notify_split_leaf(split_id, cx);
-        cx.notify();
-    }
-
-    fn submit_next_pasted_line(
-        &mut self,
-        split_id: SplitId,
-        batch: &mut crate::components::chat::chat_input_renderer::MultilineSend,
-        cx: &mut Context<Self>,
-    ) {
-        batch.in_flight = 0;
-        if batch.account != backend::ui_actions::composer_account()
-            || !self.composer_target_is_current(split_id, &batch.channel, cx)
-        {
-            return;
-        }
-        let Some(line) = batch.remaining.pop_front() else {
-            return;
-        };
-        if let Some(id) = self.submit_composer_message(
-            batch.channel.clone(),
-            split_id,
-            line,
-            batch.reply.clone(),
-            false,
-            cx,
-        ) {
-            batch.submitted += 1;
-            batch.in_flight = id;
-        }
-    }
-
-    fn advance_pasted_send(
-        &mut self,
-        origin: &backend::ui_actions::SendDraftOrigin,
-        accepted: bool,
-        reason: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let batch = self.chat_input_renderer.update(cx, |renderer, _| {
-            if renderer
-                .multiline_sends
-                .get(&origin.split_id)
-                .is_some_and(|batch| batch.in_flight == origin.submission_id)
-            {
-                renderer.multiline_sends.remove(&origin.split_id)
-            } else {
-                None
-            }
-        });
-        let Some(mut batch) = batch else {
-            return;
-        };
-        if accepted {
-            self.submit_next_pasted_line(origin.split_id, &mut batch, cx);
-            if batch.in_flight != 0 {
-                self.chat_input_renderer.update(cx, |renderer, _| {
-                    renderer.multiline_sends.insert(origin.split_id, batch);
-                });
-            }
-        } else if batch.account == backend::ui_actions::composer_account()
-            && self.composer_target_is_current(origin.split_id, &batch.channel, cx)
-        {
-            self.chat_input_renderer.update(cx, |renderer, cx| {
-                renderer.set_send_notice(
-                    origin.split_id,
-                    &batch.channel,
-                    format!("Stopped at {}/{} — {reason}", batch.submitted, batch.total),
-                    cx,
-                )
-            });
-        }
-        self.notify_split_leaf(origin.split_id, cx);
-        cx.notify();
     }
 
     pub fn send_message_keep_input(&mut self, cx: &mut Context<Self>) {
-        let Some((channel, active_path, split_id)) = self.active_split_target(cx) else {
-            return;
-        };
-
-        let preserved_text = self
-            .chat_input_renderer
-            .read(cx)
-            .input_manager
-            .draft(split_id)
-            .cloned()
-            .unwrap_or_default();
-        let preserved_cursor = self
-            .chat_input_renderer
-            .read(cx)
-            .input_manager
-            .cursor_for_split(split_id);
-        if preserved_text.trim().is_empty() {
-            return;
-        }
-
-        self.send_message(cx);
-
-        let should_restore = !self
-            .chat_input_renderer
-            .read(cx)
-            .input_manager
-            .has_draft(split_id);
-        if should_restore {
-            self.chat_input_renderer.update(cx, |renderer, _| {
-                renderer
-                    .input_manager
-                    .set_draft_text(split_id, preserved_text.clone());
-                renderer
-                    .input_manager
-                    .set_cursor_for_split(split_id, preserved_cursor);
-                renderer.reset_composer_affinity(split_id);
-                renderer.input_manager.drop_history_stash(split_id);
-            });
-            self.update_autocomplete(&channel, &active_path, Some(&preserved_text), cx);
-            cx.notify();
-        }
-    }
-
-    pub fn confirm_or_upload_pasted_image(
-        &mut self,
-        channel: String,
-        split_id: SplitId,
-        image: PastedImage,
-        cx: &mut Context<Self>,
-    ) {
-        let PastedImage {
-            width,
-            height,
-            rgba,
-            source_bytes,
-        } = image;
-        let config = backend::settings::get_image_uploader_config();
-        if !config.enabled || !config.paste_upload_enabled {
-            return;
-        }
-
-        if backend::image_uploader::should_confirm_paste_upload(&config, source_bytes) {
-            let payload = std::sync::Arc::new(std::sync::Mutex::new(Some((
-                channel.clone(),
-                split_id,
-                width,
-                height,
-                rgba,
-            ))));
-            let payload_for_confirm = payload.clone();
-            let size = backend::image_uploader::format_upload_size(source_bytes);
-            let (title, message) = if backend::image_uploader::should_confirm_upload_size(
-                &config,
-                source_bytes,
-            ) {
-                let threshold = backend::image_uploader::format_upload_size(
-                    backend::image_uploader::large_upload_confirmation_threshold(&config),
-                );
-                (
-                    "Upload large image?".to_string(),
-                    format!(
-                        "The pasted image is {}x{} and uses {} of raw clipboard data. Echo asks for confirmation at {} and above.",
-                        width, height, size, threshold
-                    ),
-                )
-            } else {
-                (
-                    "Upload image?".to_string(),
-                    format!(
-                        "The pasted {}x{} image will be uploaded to a third-party image host. You may not be able to remove it later.",
-                        width, height
-                    ),
-                )
-            };
-            self.open_upload_confirmation(
-                title,
-                message,
-                "Upload".to_string(),
-                std::sync::Arc::new(move || {
-                    let payload = payload_for_confirm.lock_or_recover().take();
-                    if let Some((channel, split_id, width, height, rgba)) = payload {
-                        crate::backend::upload_pasted_image_async(
-                            channel, split_id, width, height, rgba,
-                        );
-                    }
-                }),
-                cx,
-            );
-        } else {
-            backend::upload_pasted_image_async(channel, split_id, width, height, rgba);
+        if let Some((_, _, split_id)) = self.active_split_target(cx) {
+            self.send_composer_draft_keeping_it(split_id, cx);
         }
     }
 
@@ -1685,127 +1195,6 @@ impl EchoApp {
                     && ChatInputRenderer::composer_accepts_input(painted_channel))
                 .then(|| (painted_channel.clone(), *split_id))
             })
-    }
-
-    fn cancelled_upload_target(&mut self, cx: &mut Context<Self>) {
-        self.overlay_manager.update(cx, |manager, cx| {
-            manager.push_toast(
-                crate::components::overlays::Toast::warning("Upload cancelled")
-                    .with_detail("The destination split or account changed. Drop the files again."),
-                cx,
-            )
-        });
-        cx.notify();
-    }
-
-    pub fn confirm_or_upload_image_files(
-        &mut self,
-        channel: String,
-        split_id: SplitId,
-        paths: Vec<PathBuf>,
-        source: backend::image_uploader::ImageFileSource,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.composer_target_is_current(split_id, &channel, cx) {
-            self.cancelled_upload_target(cx);
-            return;
-        }
-        let config = backend::settings::get_image_uploader_config();
-        if !source.upload_enabled(&config) || paths.is_empty() {
-            return;
-        }
-
-        let threshold = backend::image_uploader::large_upload_confirmation_threshold(&config);
-        let mut large_count = 0usize;
-        let mut known_bytes = 0u64;
-        for path in &paths {
-            if backend::image_uploader::mime_type_for_image_path(path).is_none() {
-                continue;
-            }
-            if let Ok(metadata) = std::fs::metadata(path)
-                && metadata.is_file()
-            {
-                known_bytes = known_bytes.saturating_add(metadata.len());
-                if backend::image_uploader::should_confirm_upload_size(&config, metadata.len()) {
-                    large_count += 1;
-                }
-            }
-        }
-
-        let ask_every_paste = source == backend::image_uploader::ImageFileSource::Pasted
-            && backend::settings::get_ask_before_paste_upload();
-        if large_count == 0 && !ask_every_paste {
-            backend::upload_image_files_async(channel, split_id, paths, source);
-            return;
-        }
-
-        let (title, message) = if large_count > 0 {
-            let file_word = if large_count == 1 { "file" } else { "files" };
-            (
-                "Upload large images?".to_string(),
-                format!(
-                    "{} {} image {} meet or exceed the {} confirmation threshold. Known {} image size is {}.",
-                    large_count,
-                    source.verb(),
-                    file_word,
-                    backend::image_uploader::format_upload_size(threshold),
-                    source.verb(),
-                    backend::image_uploader::format_upload_size(known_bytes)
-                ),
-            )
-        } else if paths.len() == 1 {
-            (
-                "Upload image?".to_string(),
-                format!(
-                    "The {} image will be uploaded to a third-party image host. You may not be able to remove it later.",
-                    source.verb()
-                ),
-            )
-        } else {
-            (
-                "Upload images?".to_string(),
-                format!(
-                    "The {} {} images will be uploaded to a third-party image host. You may not be able to remove them later.",
-                    paths.len(),
-                    source.verb()
-                ),
-            )
-        };
-        let payload = std::sync::Arc::new(std::sync::Mutex::new(Some(
-            backend::ui_actions::PendingConfirmedFileUpload {
-                channel: channel.clone(),
-                split_id,
-                paths,
-                source,
-                account: backend::ui_actions::composer_account(),
-            },
-        )));
-        self.open_upload_confirmation(
-            title,
-            format!("After upload, insert the link into #{channel}.\n\n{message}"),
-            "Upload".to_string(),
-            std::sync::Arc::new(move || {
-                if let Some(upload) = payload.lock_or_recover().take() {
-                    backend::ui_actions::push_confirmed_file_upload(upload);
-                }
-            }),
-            cx,
-        );
-    }
-
-    fn open_upload_confirmation(
-        &mut self,
-        title: String,
-        message: String,
-        confirm_text: String,
-        on_confirm: std::sync::Arc<dyn Fn() + Send + Sync + 'static>,
-        cx: &mut Context<Self>,
-    ) {
-        let modal = self.overlay_manager.read(cx).confirmation_modal.clone();
-        modal.update(cx, |modal, cx| {
-            modal.open_simple(title, message, confirm_text, false, on_confirm, cx);
-        });
-        cx.notify();
     }
 
     /// Toggle emote picker (batched notify - single cx.notify() at end)
@@ -1992,156 +1381,16 @@ impl EchoApp {
         processed
     }
 
-    /// Update autocomplete state based on current input text for a specific split
-    ///
-    /// Note: `input_text` is passed as parameter to avoid re-entrancy issues when
-    /// this is called from within ChatInputRenderer's event handlers.
+    /// Refresh the completions of the active tab's split at `path`.
     pub fn update_autocomplete(
         &mut self,
-        _channel: &str,
         path: &[usize],
         input_text: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        use crate::components::overlays::{
-            AutocompleteHelper, AutocompleteState, AutocompleteType,
-        };
-
-        let Some((resolved_channel, split_id)) = self.split_target_for_path(path, cx) else {
-            return;
-        };
-
-        let input_text = input_text.map(|s| s.to_string()).unwrap_or_else(|| {
-            self.chat_input_renderer
-                .read(cx)
-                .input_manager
-                .draft(split_id)
-                .cloned()
-                .unwrap_or_default()
-        });
-        let input_len = {
-            let renderer = self.chat_input_renderer.read(cx);
-            let candidate = if renderer.input_manager.has_draft(split_id) {
-                renderer
-                    .input_manager
-                    .cursor_for_split(split_id)
-                    .min(input_text.len())
-            } else {
-                input_text.len()
-            };
-
-            if input_text.is_char_boundary(candidate) {
-                candidate
-            } else {
-                input_text
-                    .char_indices()
-                    .map(|(idx, _)| idx)
-                    .take_while(|idx| *idx < candidate)
-                    .last()
-                    .unwrap_or(0)
-            }
-        };
-
-        if let Some(context) = AutocompleteHelper::detect_trigger(&input_text, input_len) {
-            let min_len = match context.ac_type {
-                AutocompleteType::Emote | AutocompleteType::Mention => 0,
-                AutocompleteType::Command | AutocompleteType::Tab => 1,
-            };
-
-            if context.query.len() >= min_len {
-                let new_state =
-                    AutocompleteState::open(0.0, 0.0, resolved_channel, split_id, context);
-                let autocomplete = self.autocomplete(cx);
-                let changed = autocomplete.update(cx, |ac, cx| {
-                    let was_open = ac.state.is_open;
-                    let prev_revision = ac.suggestion_revision();
-                    ac.update_state(new_state);
-                    let changed = !was_open || ac.suggestion_revision() != prev_revision;
-                    if changed {
-                        cx.notify();
-                    }
-                    changed
-                });
-                if changed {
-                    self.chat_input_renderer.update(cx, |_, cx| cx.notify());
-                    cx.notify();
-                }
-                return;
-            }
+        if let Some((_, split_id)) = self.split_target_for_path(path, cx) {
+            self.refresh_completions(split_id, input_text, cx);
         }
-
-        let autocomplete = self.autocomplete(cx);
-        if autocomplete.read(cx).state.is_open {
-            autocomplete.update(cx, |ac, cx| {
-                ac.state.close();
-                cx.notify();
-            });
-            self.chat_input_renderer.update(cx, |_, cx| cx.notify());
-            cx.notify();
-        }
-    }
-
-    /// Build one uncapped, frozen candidate set for bare-token Tab completion
-    /// and apply its first row immediately. The compact `:`/`@` suggestion bar
-    /// remains independently available while typing.
-    pub(crate) fn begin_inline_tab_completion(
-        &mut self,
-        channel: &str,
-        split_id: SplitId,
-        context: crate::components::overlays::CompletionContext,
-        reverse: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use crate::components::overlays::AutocompleteType;
-
-        if context.ac_type != AutocompleteType::Tab {
-            return false;
-        }
-
-        let Some((stored_target_channel, split_focus_handle)) =
-            self.split_panes.get(&split_id).map(|pane| {
-                let pane = pane.read(cx);
-                (pane.channel.clone(), pane.focus_handle.clone())
-            })
-        else {
-            return false;
-        };
-        let Some(target_channel) =
-            crate::backend::browser_watching::resolve_layout_channel(&stored_target_channel)
-        else {
-            return false;
-        };
-        let focus_handle = if backend::settings::get_unified_input_mode() {
-            self.input_focus.clone()
-        } else {
-            split_focus_handle
-        };
-        if !target_channel.eq_ignore_ascii_case(channel) {
-            return false;
-        }
-
-        let candidates = self.autocomplete(cx).update(cx, |autocomplete, _cx| {
-            autocomplete.tab_candidates(&target_channel, &context)
-        });
-
-        let applied = self.chat_input_renderer.update(cx, |renderer, cx| {
-            let applied = renderer
-                .begin_inline_tab_completion(split_id, context, candidates, reverse)
-                .is_some();
-            if applied {
-                cx.notify();
-            }
-            applied
-        });
-        if applied {
-            self.notify_split_leaf(split_id, cx);
-            let entity_id = cx.entity_id();
-            let _ = cx.with_window(entity_id, |window, app| {
-                window.focus(&focus_handle, app);
-            });
-            cx.notify();
-        }
-        applied
     }
 
     /// Dirty the retained leaf that renders `split_id`.
@@ -2159,118 +1408,6 @@ impl EchoApp {
         }
     }
 
-    /// Commit the currently rendered autocomplete selection through one stale-safe path.
-    ///
-    /// Keyboard and mouse callers defer here so the chat-input renderer is never updated
-    /// re-entrantly from inside one of its own event listeners.
-    pub(crate) fn accept_autocomplete(
-        &mut self,
-        expected_revision: u64,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let autocomplete = self.autocomplete(cx);
-        let Some(selection) = autocomplete.read(cx).selection_at(expected_revision, index) else {
-            return false;
-        };
-
-        let Some(stored_target_channel) = self
-            .split_panes
-            .get(&selection.split_id)
-            .map(|pane| pane.read(cx).channel.clone())
-        else {
-            autocomplete.update(cx, |autocomplete, cx| {
-                autocomplete.state.close();
-                cx.notify();
-            });
-            cx.notify();
-            return false;
-        };
-        let Some(target_channel) =
-            crate::backend::browser_watching::resolve_layout_channel(&stored_target_channel)
-        else {
-            autocomplete.update(cx, |autocomplete, cx| {
-                autocomplete.state.close();
-                cx.notify();
-            });
-            cx.notify();
-            return false;
-        };
-
-        if !target_channel.eq_ignore_ascii_case(&selection.channel) {
-            autocomplete.update(cx, |autocomplete, cx| {
-                autocomplete.state.close();
-                cx.notify();
-            });
-            cx.notify();
-            return false;
-        }
-        let Some(focus_handle) = self.composer_focus_handle(selection.split_id, cx) else {
-            autocomplete.update(cx, |autocomplete, cx| {
-                autocomplete.state.close();
-                cx.notify();
-            });
-            cx.notify();
-            return false;
-        };
-
-        let popup_candidates = autocomplete.read(cx).popup_inline_candidates();
-        let applied = self.chat_input_renderer.update(cx, |renderer, cx| {
-            let applied = renderer.input_manager.replace_range_with_token(
-                selection.split_id,
-                selection.context.replacement_range.clone(),
-                &selection.context.expected_fragment,
-                &selection.text,
-            );
-            if applied {
-                renderer
-                    .input_manager
-                    .end_history_navigation(selection.split_id);
-                renderer.reset_composer_affinity(selection.split_id);
-                let cursor = renderer.input_manager.cursor_for_split(selection.split_id);
-                let selected_idx = popup_candidates
-                    .iter()
-                    .position(|candidate| candidate.text == selection.text)
-                    .unwrap_or(index);
-                let session =
-                    crate::components::overlays::InlineTabCompletionSession::from_popup_acceptance(
-                        selection.context.replacement_range.start,
-                        selection.text.clone(),
-                        popup_candidates,
-                        selected_idx,
-                        cursor,
-                    );
-                renderer.seed_inline_tab_completion(selection.split_id, session);
-                cx.notify();
-            }
-            applied
-        });
-
-        if applied
-            && selection.is_emote
-            && let Some(emote) = autocomplete.read(cx).accepted_emote(
-                &selection.channel,
-                &selection.text,
-                selection.emote_image_url.as_deref(),
-            )
-        {
-            crate::components::overlays::record_emote_usage(&emote);
-        }
-
-        autocomplete.update(cx, |autocomplete, cx| {
-            autocomplete.state.close();
-            cx.notify();
-        });
-
-        self.notify_split_leaf(selection.split_id, cx);
-        let entity_id = cx.entity_id();
-        let _ = cx.with_window(entity_id, |window, app| {
-            window.focus(&focus_handle, app);
-        });
-        cx.notify();
-        applied
-    }
-
     /// Close current tab (Ctrl+Shift+W).
     pub fn close_current_tab(&mut self, cx: &mut Context<Self>) {
         let tab_id = self.app_state.read(cx).active_tab().id.clone();
@@ -2280,97 +1417,16 @@ impl EchoApp {
     /// Cycle the active split's reply target to an older or newer replyable chat
     /// message (`Ctrl+Up` / `Ctrl+Down` by default).
     pub fn select_reply_target_in_active_split(&mut self, older: bool, cx: &mut Context<Self>) {
-        let Some((channel, _, split_id)) = self.active_split_target(cx) else {
-            return;
-        };
-        if channel.is_empty() || backend::whispers::is_whispers_channel(&channel) {
-            return;
+        if let Some((_, _, split_id)) = self.active_split_target(cx) {
+            self.step_reply_target(split_id, older, cx);
         }
-        let Some(pane) = self.split_panes.get(&split_id).cloned() else {
-            return;
-        };
-        // A split with filters of its own offers the rows it shows.
-        let filtered = self
-            .chat_views
-            .get(&split_id)
-            .map(|view| view.read(cx))
-            .filter(|view| view.channel.eq_ignore_ascii_case(&channel))
-            .and_then(|view| view.filtered_rows());
-        let mut replyable: Vec<std::sync::Arc<backend::ChatMessage>> = match filtered {
-            Some(rows) => rows.to_vec(),
-            None => backend::get_messages(&channel, 250)
-                .into_iter()
-                .map(std::sync::Arc::new)
-                .collect(),
-        };
-        replyable.retain(|msg| {
-            !msg.id.is_empty()
-                && !msg.flags.is_system
-                && !msg.flags.is_deleted
-                && !msg.sender.is_empty()
-        });
-        if replyable.is_empty() {
-            return;
-        }
-        let current_id = pane
-            .read(cx)
-            .reply_to
-            .as_ref()
-            .map(|reply| reply.message_id.clone());
-        let next_reply = match current_id {
-            None => {
-                if older {
-                    replyable.last().cloned()
-                } else {
-                    None
-                }
-            }
-            Some(ref id) => match replyable
-                .iter()
-                .position(|msg| msg.id.as_ref() == id.as_str())
-            {
-                Some(idx) => {
-                    if older {
-                        if idx > 0 {
-                            replyable.get(idx - 1).cloned()
-                        } else {
-                            replyable.first().cloned()
-                        }
-                    } else if idx + 1 < replyable.len() {
-                        replyable.get(idx + 1).cloned()
-                    } else {
-                        None
-                    }
-                }
-                None => older.then(|| replyable.last().cloned()).flatten(),
-            },
-        };
-        pane.update(cx, |pane, _| {
-            pane.reply_to = next_reply.map(|msg| crate::state::ReplyState {
-                message_id: msg.id.to_string(),
-                username: msg.sender.to_string(),
-                preview: msg.content.to_string(),
-            });
-        });
-        self.focus_split_input(split_id, cx);
-        self.notify_split_leaf(split_id, cx);
-        cx.notify();
     }
 
     /// Start or step incremental reverse search through the active split's input history.
     pub fn start_input_history_search(&mut self, cx: &mut Context<Self>) {
-        let Some((channel, _, split_id)) = self.active_split_target(cx) else {
-            return;
-        };
-        if channel.is_empty() {
-            return;
+        if let Some((_, _, split_id)) = self.active_split_target(cx) {
+            self.search_input_history(split_id, cx);
         }
-        self.chat_input_renderer.update(cx, |renderer, cx| {
-            renderer.start_or_step_isearch(split_id, &channel, cx);
-        });
-        self.focus_split_input(split_id, cx);
-        self.notify_split_leaf(split_id, cx);
-        cx.notify();
     }
 
     fn close_tabs_by_id(
@@ -3021,7 +2077,7 @@ impl EchoApp {
             .map(|view| view.read(cx).canvas_list.read(cx).focus_handle.clone())
     }
 
-    fn composer_focus_handle(&self, split_id: SplitId, cx: &Context<Self>) -> Option<FocusHandle> {
+    fn composer_focus_handle(&self, split_id: SplitId, cx: &App) -> Option<FocusHandle> {
         let app_state = self.app_state.read(cx);
         let tab = app_state.active_tab();
         let path = tab.split_path_for_id(split_id)?;
@@ -3266,7 +2322,7 @@ impl EchoApp {
             cx.notify();
             return true;
         }
-        let Some((channel, path, target_split_id)) = self.active_split_target(cx) else {
+        let Some((_, path, target_split_id)) = self.active_split_target(cx) else {
             return false;
         };
         if target_split_id != split_id {
@@ -3278,7 +2334,7 @@ impl EchoApp {
             text.and_then(|text| renderer.insert_typed_text(split_id, text, false, cx))
         });
         if text.is_some() {
-            self.update_autocomplete(&channel, &path, draft.as_deref(), cx);
+            self.update_autocomplete(&path, draft.as_deref(), cx);
         }
         self.notify_split_leaf(split_id, cx);
         cx.notify();
@@ -4571,7 +3627,6 @@ impl EchoApp {
 
         Some(UnifiedInputTarget {
             channel,
-            path,
             split_id,
             reply_state,
             room_state,
@@ -4594,7 +3649,6 @@ impl EchoApp {
         let input_elem = self.chat_input_renderer.update(cx, |renderer, cx| {
             renderer.render(
                 &target.channel,
-                &target.path,
                 &input_focus,
                 true,
                 target.split_id,

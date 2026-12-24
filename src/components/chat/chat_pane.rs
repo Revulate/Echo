@@ -629,7 +629,6 @@ fn render_split_leaf_contents<T: 'static>(
             let input_elem = handles.chat_input_renderer.update(cx, |renderer, cx| {
                 renderer.render(
                     &params.channel,
-                    &params.path,
                     &params.input_focus,
                     params.is_active_split,
                     params.split_id,
@@ -1577,13 +1576,11 @@ pub fn render_chat_pane(
         .when(show_split_input, |s| {
             let app_entity = cx.entity().clone();
             let overlay_manager = app.overlay_manager.clone();
-            let path_clone = path.clone();
             let pane_width = app.split_layout.read(cx).pane_width_for_path(&path);
 
             let input_elem = app.chat_input_renderer.update(cx, |renderer, cx| {
                 renderer.render(
                     channel,
-                    &path_clone,
                     &input_focus,
                     is_active,
                     split_id,
