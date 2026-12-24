@@ -34,10 +34,15 @@ fn identity_values(icon: &Path) -> [(&'static str, String); 2] {
     ]
 }
 
-/// Where the icon goes, or `None` when this run must leave the registry
-/// alone: a benchmark or test profile, or a development build.
+/// Only a release build on the user's own profile may write to the registry:
+/// not a development build, nor a benchmark or test profile.
+fn may_register(debug_build: bool, isolated: bool) -> bool {
+    !debug_build && !isolated
+}
+
+/// Where the icon goes, or `None` when this run must leave the registry alone.
 fn icon_path() -> Option<PathBuf> {
-    if cfg!(debug_assertions) || crate::storage_roots::is_isolated() {
+    if !may_register(cfg!(debug_assertions), crate::storage_roots::is_isolated()) {
         return None;
     }
     crate::storage_roots::data_root().map(|root| root.join(ICON_FILE))
@@ -114,7 +119,11 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn a_profile_of_its_own_leaves_the_registry_alone() {
+    fn only_a_release_build_on_the_users_profile_touches_the_registry() {
+        assert!(may_register(false, false));
+        assert!(!may_register(false, true));
+        assert!(!may_register(true, false));
+
         assert!(crate::storage_roots::is_isolated());
         assert_eq!(icon_path(), None);
         assert_eq!(app_id(), None);
