@@ -98,6 +98,9 @@ static CACHED_SHOW_LAST_READ_INDICATOR: AtomicBool = AtomicBool::new(false);
 /// not take the global settings mutex.
 static CACHED_ALTERNATE_MESSAGE_BACKGROUNDS: AtomicBool = AtomicBool::new(false);
 static CACHED_SHOW_PAUSE_INDICATOR: AtomicBool = AtomicBool::new(true);
+/// [`TwitchBadgeGroup::bit`]s of the badge groups hidden in chat, read for
+/// every badge of every layout.
+static CACHED_HIDDEN_TWITCH_BADGE_GROUPS: AtomicU8 = AtomicU8::new(0);
 /// `f32` bits of the wheel line-scroll multiplier read on every wheel event.
 static CACHED_MOUSE_SCROLL_MULTIPLIER: AtomicU32 = AtomicU32::new(0x3f80_0000);
 static CACHED_SHOW_LIVE_CHATTER_INDICATOR: AtomicBool = AtomicBool::new(true);
@@ -2145,6 +2148,13 @@ pub struct AppSettings {
     /// Default: 150ms
     pub scroll_animation_duration_ms: u32,
 
+    /// Chat-row visibility of Twitch's own badges, by [`TwitchBadgeGroup`].
+    pub show_twitch_authority_badges: bool,
+    pub show_twitch_prediction_badges: bool,
+    pub show_twitch_channel_badges: bool,
+    pub show_twitch_subscriber_badges: bool,
+    pub show_twitch_vanity_badges: bool,
+
     pub show_ffz_badges: bool,
     pub show_bttv_badges: bool,
 
@@ -2886,6 +2896,11 @@ impl Default for AppSettings {
             smooth_scroll_enabled: true,
             paced_chat_reveal: true,
             scroll_animation_duration_ms: 150,
+            show_twitch_authority_badges: true,
+            show_twitch_prediction_badges: true,
+            show_twitch_channel_badges: true,
+            show_twitch_subscriber_badges: true,
+            show_twitch_vanity_badges: true,
             show_ffz_badges: true,
             show_bttv_badges: true,
             show_bttv_pro_badges: true,
@@ -3564,6 +3579,8 @@ fn publish_cached_settings_snapshot(settings: &AppSettings) {
     CACHED_ALTERNATE_MESSAGE_BACKGROUNDS
         .store(settings.alternate_message_backgrounds, Ordering::Release);
     CACHED_SHOW_PAUSE_INDICATOR.store(settings.show_pause_indicator, Ordering::Release);
+    CACHED_HIDDEN_TWITCH_BADGE_GROUPS
+        .store(hidden_twitch_badge_groups(settings), Ordering::Release);
     CACHED_MOUSE_SCROLL_MULTIPLIER.store(
         clamp_mouse_scroll_multiplier(settings.mouse_scroll_multiplier).to_bits(),
         Ordering::Release,
@@ -6546,7 +6563,9 @@ pub fn get_scroll_animation_duration_ms() -> u32 {
     SETTINGS.lock_or_recover().scroll_animation_duration_ms
 }
 
-pub use super::badges_core::{ExternalBadgeProvider, external_badge_provider_for_key};
+pub use super::badges_core::{
+    ExternalBadgeProvider, TwitchBadgeGroup, external_badge_provider_for_key,
+};
 
 pub fn should_render_badge_key(badge_key: &str) -> bool {
     let Some(provider) = external_badge_provider_for_key(badge_key) else {
@@ -6567,6 +6586,68 @@ pub fn should_render_badge_key(badge_key: &str) -> bool {
         ExternalBadgeProvider::JilChat => settings.show_jilchat_badges,
         ExternalBadgeProvider::BadgeHq => settings.show_badgehq_badges,
     }
+}
+
+impl AppSettings {
+    pub fn shows_twitch_badge_group(&self, group: TwitchBadgeGroup) -> bool {
+        match group {
+            TwitchBadgeGroup::Authority => self.show_twitch_authority_badges,
+            TwitchBadgeGroup::Predictions => self.show_twitch_prediction_badges,
+            TwitchBadgeGroup::Channel => self.show_twitch_channel_badges,
+            TwitchBadgeGroup::Subscriber => self.show_twitch_subscriber_badges,
+            TwitchBadgeGroup::Vanity => self.show_twitch_vanity_badges,
+        }
+    }
+}
+
+fn hidden_twitch_badge_groups(settings: &AppSettings) -> u8 {
+    [
+        TwitchBadgeGroup::Authority,
+        TwitchBadgeGroup::Predictions,
+        TwitchBadgeGroup::Channel,
+        TwitchBadgeGroup::Subscriber,
+        TwitchBadgeGroup::Vanity,
+    ]
+    .into_iter()
+    .filter(|group| !settings.shows_twitch_badge_group(*group))
+    .fold(0, |hidden, group| hidden | group.bit())
+}
+
+/// Whether a chat row shows this badge of its message. The user card lists
+/// every badge [`should_render_badge_key`] allows, hidden Twitch groups
+/// included.
+pub fn should_show_chat_badge(badge_key: &str) -> bool {
+    if external_badge_provider_for_key(badge_key).is_some() {
+        return should_render_badge_key(badge_key);
+    }
+    let hidden = mirror(&CACHED_HIDDEN_TWITCH_BADGE_GROUPS).load(Ordering::Acquire);
+    hidden & super::badges_core::twitch_badge_group(badge_key).bit() == 0
+}
+
+pub fn get_show_twitch_badge_group(group: TwitchBadgeGroup) -> bool {
+    mirror(&CACHED_HIDDEN_TWITCH_BADGE_GROUPS).load(Ordering::Acquire) & group.bit() == 0
+}
+
+pub fn set_show_twitch_badge_group(group: TwitchBadgeGroup, show: bool) {
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        let current = match group {
+            TwitchBadgeGroup::Authority => &mut settings.show_twitch_authority_badges,
+            TwitchBadgeGroup::Predictions => &mut settings.show_twitch_prediction_badges,
+            TwitchBadgeGroup::Channel => &mut settings.show_twitch_channel_badges,
+            TwitchBadgeGroup::Subscriber => &mut settings.show_twitch_subscriber_badges,
+            TwitchBadgeGroup::Vanity => &mut settings.show_twitch_vanity_badges,
+        };
+        if *current == show {
+            return;
+        }
+        *current = show;
+        CACHED_HIDDEN_TWITCH_BADGE_GROUPS
+            .store(hidden_twitch_badge_groups(&settings), Ordering::Release);
+    }
+    save_settings();
+    bump_layout_settings_version();
+    broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
 }
 
 fn set_external_badge_visibility(show: bool, select: impl FnOnce(&mut AppSettings) -> &mut bool) {

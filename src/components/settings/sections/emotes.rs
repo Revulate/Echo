@@ -2,7 +2,9 @@
 
 use crate::backend::{
     self,
-    settings::{self, EmojiStyle, EmoteDisplayFlag, EmoteDisplayRule, EmoteRuleScope},
+    settings::{
+        self, EmojiStyle, EmoteDisplayFlag, EmoteDisplayRule, EmoteRuleScope, TwitchBadgeGroup,
+    },
 };
 use crate::components::settings::settings_navigation::SettingDescriptor;
 use crate::components::settings::widgets::{
@@ -111,6 +113,60 @@ const ACCOUNT_EMOTES: SettingDescriptor = SettingDescriptor {
     label: "Twitch subscriptions and personal 7TV",
     aliases: &["account emotes", "subscription", "refresh", "personal"],
     control_id: "account-emotes-refresh",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const TWITCH_AUTHORITY_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.twitch-authority-badges",
+    label: "Twitch staff badges",
+    aliases: &[
+        "staff",
+        "admin",
+        "global moderator",
+        "authority",
+        "hide badges",
+    ],
+    control_id: "twitch-authority-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const TWITCH_CHANNEL_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.twitch-channel-badges",
+    label: "Channel role badges",
+    aliases: &[
+        "broadcaster",
+        "moderator",
+        "vip",
+        "channel badge",
+        "hide badges",
+    ],
+    control_id: "twitch-channel-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const TWITCH_SUBSCRIBER_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.twitch-subscriber-badges",
+    label: "Subscriber badges",
+    aliases: &["subscriber", "founder", "sub badge", "hide badges"],
+    control_id: "twitch-subscriber-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const TWITCH_PREDICTION_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.twitch-prediction-badges",
+    label: "Prediction badges",
+    aliases: &["prediction", "hide badges"],
+    control_id: "twitch-prediction-badges",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
+const TWITCH_VANITY_BADGES: SettingDescriptor = SettingDescriptor {
+    id: "emotes.twitch-vanity-badges",
+    label: "Other Twitch badges",
+    aliases: &[
+        "vanity",
+        "prime",
+        "turbo",
+        "bits",
+        "sub gifter",
+        "hide badges",
+    ],
+    control_id: "twitch-vanity-badges",
     disclosures: &[EMOTES_DISCLOSURE],
 };
 const FFZ_BADGES: SettingDescriptor = SettingDescriptor {
@@ -228,6 +284,35 @@ const EMOTE_DISPLAY_RULES: SettingDescriptor = SettingDescriptor {
     disclosures: &[EMOTE_RULES_DISCLOSURE],
 };
 
+/// Twitch's own badge groups in display order, with the row that hides each.
+const TWITCH_BADGE_TOGGLES: [(SettingDescriptor, TwitchBadgeGroup, &str); 5] = [
+    (
+        TWITCH_AUTHORITY_BADGES,
+        TwitchBadgeGroup::Authority,
+        "Show Twitch staff, admin and global moderator badges in chat",
+    ),
+    (
+        TWITCH_CHANNEL_BADGES,
+        TwitchBadgeGroup::Channel,
+        "Show broadcaster, moderator and VIP badges in chat",
+    ),
+    (
+        TWITCH_SUBSCRIBER_BADGES,
+        TwitchBadgeGroup::Subscriber,
+        "Show subscriber and founder badges in chat",
+    ),
+    (
+        TWITCH_PREDICTION_BADGES,
+        TwitchBadgeGroup::Predictions,
+        "Show which outcome a chatter picked in a prediction",
+    ),
+    (
+        TWITCH_VANITY_BADGES,
+        TwitchBadgeGroup::Vanity,
+        "Show Prime, Turbo, bits, sub gifter and event badges in chat",
+    ),
+];
+
 pub const CHAT_EMOTES_PRIMARY_SETTINGS: &[SettingDescriptor] = &[ANIMATE_EMOTES];
 pub const CHAT_EMOTE_RULES_SETTINGS: &[SettingDescriptor] = &[EMOTE_DISPLAY_RULES];
 pub const CHAT_EMOTES_MORE_SETTINGS: &[SettingDescriptor] = &[
@@ -241,6 +326,11 @@ pub const CHAT_EMOTES_MORE_SETTINGS: &[SettingDescriptor] = &[
     BTTV_EMOTES,
     FFZ_EMOTES,
     ACCOUNT_EMOTES,
+    TWITCH_AUTHORITY_BADGES,
+    TWITCH_CHANNEL_BADGES,
+    TWITCH_SUBSCRIBER_BADGES,
+    TWITCH_PREDICTION_BADGES,
+    TWITCH_VANITY_BADGES,
     FFZ_BADGES,
     BTTV_BADGES,
     BTTV_PRO_BADGES,
@@ -270,6 +360,11 @@ pub const EMOTES_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
 pub const EMOTES_PROVIDERS_SETTINGS: &[SettingDescriptor] =
     &[SEVENTV_EMOTES, BTTV_EMOTES, FFZ_EMOTES, ACCOUNT_EMOTES];
 pub const EMOTES_COSMETICS_SETTINGS: &[SettingDescriptor] = &[
+    TWITCH_AUTHORITY_BADGES,
+    TWITCH_CHANNEL_BADGES,
+    TWITCH_SUBSCRIBER_BADGES,
+    TWITCH_PREDICTION_BADGES,
+    TWITCH_VANITY_BADGES,
     FFZ_BADGES,
     BTTV_BADGES,
     BTTV_PRO_BADGES,
@@ -398,6 +493,13 @@ pub fn render_chat_emotes_more<T: 'static>(
         || current.show_seventv_paint_shadows != defaults.show_seventv_paint_shadows;
     let modified_count = modified_count
         + usize::from(paints_modified)
+        + TWITCH_BADGE_TOGGLES
+            .iter()
+            .filter(|(_, group, _)| {
+                settings::get_show_twitch_badge_group(*group)
+                    != defaults.shows_twitch_badge_group(*group)
+            })
+            .count()
         + usize::from(
             current.show_seventv_cosmetic_badges != defaults.show_seventv_cosmetic_badges,
         )
@@ -634,6 +736,17 @@ pub fn render_chat_emotes_more<T: 'static>(
                 .child(crate::components::settings::widgets::setting_toggle_row(FFZ_EMOTES, current.enable_ffz_emotes, defaults.enable_ffz_emotes, "Show global and channel FrankerFaceZ emotes in chat and picker", stacked, cx, settings::set_enable_ffz_emotes))
                 .child(setting_target(ACCOUNT_EMOTES, action_row(ACCOUNT_EMOTES, "Refetch account-specific emotes for the active login.", stacked, cx)))
                 .child(settings_subheading("Badges"))
+                .children(TWITCH_BADGE_TOGGLES.map(|(descriptor, group, help)| {
+                    crate::components::settings::widgets::setting_toggle_row(
+                        descriptor,
+                        settings::get_show_twitch_badge_group(group),
+                        defaults.shows_twitch_badge_group(group),
+                        help,
+                        stacked,
+                        cx,
+                        move |show| settings::set_show_twitch_badge_group(group, show),
+                    )
+                }))
                 .child(crate::components::settings::widgets::setting_toggle_row(FFZ_BADGES, current.show_ffz_badges, defaults.show_ffz_badges, "Show FrankerFaceZ user and channel badges when available", stacked, cx, settings::set_show_ffz_badges))
                 .child(crate::components::settings::widgets::setting_toggle_row(BTTV_BADGES, current.show_bttv_badges, defaults.show_bttv_badges, "Show BetterTTV user and channel badges when available", stacked, cx, settings::set_show_bttv_badges))
                 .child(crate::components::settings::widgets::setting_toggle_row(BTTV_PRO_BADGES, current.show_bttv_pro_badges, defaults.show_bttv_pro_badges, "Show BetterTTV Pro badges separately from regular BetterTTV badges", stacked, cx, settings::set_show_bttv_pro_badges))

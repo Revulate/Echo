@@ -630,7 +630,7 @@ pub fn build_message_layout(
 
         let mut has_visible_badges = false;
         for badge_key in msg.badges.iter() {
-            if !settings::should_render_badge_key(badge_key) {
+            if !settings::should_show_chat_badge(badge_key) {
                 continue;
             }
 

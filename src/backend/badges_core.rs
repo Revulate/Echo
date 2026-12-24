@@ -42,8 +42,8 @@ pub const NO_VIDEO_BADGE_URL: &str =
 pub const BTTV_PRO_BADGE_KEY: &str = "bttv-pro:subscriber";
 
 pub use echo_core::badge_key::{
-    badge_key_matches, badge_key_name, badge_name_matches, is_lead_moderator_badge_name,
-    is_moderator_badge_key,
+    TwitchBadgeGroup, badge_key_matches, badge_key_name, badge_name_matches,
+    is_lead_moderator_badge_name, is_moderator_badge_key, twitch_badge_group,
 };
 
 pub fn external_badge_provider_for_key(badge_key: &str) -> Option<ExternalBadgeProvider> {
