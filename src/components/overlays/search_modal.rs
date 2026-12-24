@@ -174,6 +174,8 @@ pub struct SearchModal {
     page_rows: Vec<SearchResultRow>,
     /// `(results revision, page)` the cached rows were built from.
     page_rows_key: Option<(u64, usize)>,
+    /// Scroll position of the dialog's result list.
+    results_scroll: ScrollHandle,
     results_revision: u64,
     /// The search waiting for its delay or running. Replacing or dropping it
     /// cancels it, so an outdated search never publishes.
@@ -202,6 +204,7 @@ impl SearchModal {
             subscriptions: Vec::new(),
             page_rows: Vec::new(),
             page_rows_key: None,
+            results_scroll: ScrollHandle::new(),
             results_revision: 0,
             search_task: None,
             results_outdated: false,
@@ -251,6 +254,7 @@ impl SearchModal {
         self.docked_channel = None;
         self.docked_owner = None;
         self.expanded = true;
+        self.scroll_results_to_top();
         self.open_with_query(selection, cx);
     }
 
@@ -277,6 +281,7 @@ impl SearchModal {
         if self.is_docked_open() {
             self.expanded = true;
             self.focus_query_on_open = true;
+            self.scroll_results_to_top();
         }
     }
 
@@ -941,6 +946,12 @@ impl SearchModal {
         self.results_revision = self.results_revision.wrapping_add(1);
     }
 
+    fn scroll_results_to_top(&self) {
+        self.results_scroll.set_offset(Point::default());
+    }
+
+    /// Format the visible page when the results or the page changed. New rows
+    /// start at the top of the list.
     fn ensure_page_rows(&mut self) {
         let key = (self.results_revision, self.state.current_page);
         if self.page_rows_key == Some(key) {
@@ -954,6 +965,7 @@ impl SearchModal {
             .collect();
         self.page_rows = rows;
         self.page_rows_key = Some(key);
+        self.scroll_results_to_top();
     }
 }
 
@@ -1004,6 +1016,7 @@ impl Render for SearchModal {
         );
         let results = Self::render_results(
             &self.page_rows,
+            &self.results_scroll,
             query_empty,
             search_has_run,
             error,
@@ -1424,6 +1437,7 @@ impl SearchModal {
     #[allow(clippy::too_many_arguments)]
     fn render_results(
         rows: &[SearchResultRow],
+        scroll: &ScrollHandle,
         query_empty: bool,
         search_has_run: bool,
         error: Option<String>,
@@ -1442,6 +1456,7 @@ impl SearchModal {
             .flex()
             .flex_col()
             .overflow_y_scroll()
+            .track_scroll(scroll)
             .child(if rows.is_empty() {
                 div()
                     .w_full()
@@ -1718,6 +1733,32 @@ mod tests {
         assert!(!modal.results_answer("kappa"));
         modal.reset_results();
         assert!(!modal.results_answer(""));
+    }
+
+    #[test]
+    fn new_results_and_pages_are_read_from_the_top() {
+        let mut modal = modal_with_results("kappa", RESULTS_PER_PAGE + 1);
+        let scrolled = point(px(0.0), px(-120.0));
+        modal.ensure_page_rows();
+        modal.results_scroll.set_offset(scrolled);
+        modal.ensure_page_rows();
+        assert_eq!(modal.results_scroll.offset(), scrolled);
+
+        modal.select_page(1);
+        modal.ensure_page_rows();
+        assert_eq!(modal.results_scroll.offset(), Point::default());
+
+        modal.results_scroll.set_offset(scrolled);
+        let outcome = SearchRequest {
+            query: "kapp".to_string(),
+            use_regex: false,
+            case_sensitive: false,
+            channels: Vec::new(),
+        }
+        .run();
+        modal.publish_search(outcome);
+        modal.ensure_page_rows();
+        assert_eq!(modal.results_scroll.offset(), Point::default());
     }
 
     #[test]
