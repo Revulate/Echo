@@ -550,6 +550,7 @@ pub fn send_message_or_command_from_draft_async(
                         status: status.clone(),
                     }],
                     failures: None,
+                    delivery_unknown: false,
                 });
                 if matches!(slash_command_token(&message).as_deref(), Some("unban" | "untimeout"))
                     && let Some(target) = report.target.as_deref()
@@ -565,7 +566,12 @@ pub fn send_message_or_command_from_draft_async(
                 }
                 completion.accepted(false);
                 if let Some(failures) = report.failures.as_deref() {
-                    publish_command_error(&channel, "Not applied in every channel", failures);
+                    let action = if report.delivery_unknown {
+                        "Not confirmed in every channel"
+                    } else {
+                        "Not applied in every channel"
+                    };
+                    publish_command_error(&channel, action, failures);
                 }
                 if let Some(msg) = status.as_deref() {
                     crate::log_irc!(info, "Command success: {}", msg);

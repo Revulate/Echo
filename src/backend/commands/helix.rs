@@ -712,8 +712,10 @@ pub(crate) struct ModerationReport {
     /// The user or message ID the command named.
     pub target: Option<String>,
     pub applied: Vec<AppliedModeration>,
-    /// The channels that rejected the command while others accepted it.
+    /// The channels that did not confirm the command while others accepted it.
     pub failures: Option<String>,
+    /// Whether the command may have taken effect in one of those channels.
+    pub delivery_unknown: bool,
 }
 
 impl ModerationReport {
@@ -725,33 +727,35 @@ impl ModerationReport {
         outcomes: Vec<(String, CommandResult)>,
     ) -> (CommandResult, Self) {
         let mut applied = Vec::new();
-        let mut failures: Vec<(String, String)> = Vec::new();
-        let mut delivery_unknown = false;
+        let mut failures: Vec<(String, String, bool)> = Vec::new();
         for (channel, result) in outcomes {
             match result {
                 CommandResult::Success(status) => {
                     applied.push(AppliedModeration { channel, status })
                 }
-                CommandResult::Error(error) => failures.push((channel, error)),
+                CommandResult::Error(error) => failures.push((channel, error, false)),
                 CommandResult::DeliveryUnknown(error) => {
-                    delivery_unknown = true;
-                    failures.push((channel, error));
+                    failures.push((channel, error, true));
                 }
                 CommandResult::NotACommand => {}
             }
         }
+        let delivery_unknown = failures.iter().any(|(_, _, unknown)| *unknown);
         let failures = match failures.as_slice() {
             [] => None,
             // A usage or lookup error is the same everywhere; say it once.
-            [(_, first), rest @ ..]
-                if applied.is_empty() && rest.iter().all(|(_, error)| error == first) =>
+            [(_, first, _), rest @ ..]
+                if applied.is_empty() && rest.iter().all(|(_, error, _)| error == first) =>
             {
                 Some(first.clone())
             }
             failures => Some(
                 failures
                     .iter()
-                    .map(|(channel, error)| format!("#{channel}: {error}"))
+                    .map(|(channel, error, unknown)| {
+                        let label = if *unknown { "not confirmed: " } else { "" };
+                        format!("#{channel}: {label}{error}")
+                    })
                     .collect::<Vec<_>>()
                     .join("; "),
             ),
@@ -772,6 +776,7 @@ impl ModerationReport {
                 target,
                 applied,
                 failures,
+                delivery_unknown,
             },
         )
     }
@@ -956,6 +961,13 @@ mod moderation_report_tests {
         )
     }
 
+    fn unknown(channel: &str, message: &str) -> (String, CommandResult) {
+        (
+            channel.to_string(),
+            CommandResult::DeliveryUnknown(message.to_string()),
+        )
+    }
+
     #[test]
     fn a_partly_applied_command_reports_the_channels_apart() {
         let (result, report) = ModerationReport::merge(
@@ -975,6 +987,25 @@ mod moderation_report_tests {
             ["one", "three"]
         );
         assert_eq!(report.failures.as_deref(), Some("#two: Forbidden"));
+        assert!(!report.delivery_unknown);
+    }
+
+    #[test]
+    fn a_partly_applied_command_marks_an_unconfirmed_channel() {
+        let (result, report) = ModerationReport::merge(
+            Some("a".to_string()),
+            vec![
+                success("one"),
+                unknown("two", "timed out"),
+                error("three", "Forbidden"),
+            ],
+        );
+        assert!(matches!(result, CommandResult::Success(_)));
+        assert!(report.delivery_unknown);
+        assert_eq!(
+            report.failures.as_deref(),
+            Some("#two: not confirmed: timed out; #three: Forbidden")
+        );
     }
 
     #[test]
@@ -988,16 +1019,10 @@ mod moderation_report_tests {
 
         let (result, _) = ModerationReport::merge(
             Some("a".to_string()),
-            vec![
-                error("one", "Forbidden"),
-                (
-                    "two".to_string(),
-                    CommandResult::DeliveryUnknown("timed out".to_string()),
-                ),
-            ],
+            vec![error("one", "Forbidden"), unknown("two", "timed out")],
         );
         assert!(
-            matches!(result, CommandResult::DeliveryUnknown(error) if error == "#one: Forbidden; #two: timed out")
+            matches!(result, CommandResult::DeliveryUnknown(error) if error == "#one: Forbidden; #two: not confirmed: timed out")
         );
     }
 }
