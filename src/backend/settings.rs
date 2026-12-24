@@ -6576,7 +6576,8 @@ pub fn import_custom_commands_from_json(json: &str) -> Result<usize, String> {
     Ok(count)
 }
 
-// What an importer adds to the settings: entries appended to collections,/n/// and display options and single settings that are switched over.
+/// What an importer adds to the settings: entries appended to collections,
+/// and display options and single settings that are switched over.
 #[derive(Clone, Debug, Default)]
 pub struct ImportedCollections {
     pub highlight_rules: Vec<HighlightRule>,

@@ -1038,8 +1038,8 @@ fn render_split_filter_controls<T: 'static>(
                 .child(
                     "Does nothing until you choose it under Filters in a split's menu. That split \
                      then shows only matching messages; other splits of the channel keep them \
-                     all. Messages restored from an earlier run match Bits, sub months and \
-                     rewards only once chat history has loaded.",
+                     all. Messages restored from an earlier run match sub months and rewards \
+                     only once chat history has loaded.",
                 ),
         )
         .child(name_input.render(cx))

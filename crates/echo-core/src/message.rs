@@ -348,7 +348,8 @@ pub enum NoticeKind {
 /// keep. Channel filters read the message's tags when it arrives; a split's
 /// own filters are evaluated against its row, possibly much later. Rows read
 /// back from the disk history cache have none of this until the message
-/// history service returns the same message.
+/// history service returns the same message; the Bits a message was sent with
+/// are in the cache, because they are no part of this.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct FilterFacts {
     /// Bits total a Bits badge notice announces. What a message was sent with
