@@ -4,7 +4,10 @@ use arc_swap::ArcSwap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use super::{HighlightRule, HighlightRuleEffects, HighlightRuleTarget, MatchedHighlightRule};
+use super::{
+    HighlightBlacklistUser, HighlightRule, HighlightRuleEffects, HighlightRuleTarget,
+    MatchedHighlightRule,
+};
 
 #[derive(Default)]
 pub(super) struct CompiledHighlightRules {
@@ -59,6 +62,55 @@ fn current() -> arc_swap::Guard<Arc<CompiledHighlightRules>> {
         LazyLock::force(&super::SETTINGS);
     }
     COMPILED_HIGHLIGHT_RULES.load()
+}
+
+/// The enabled highlight-excluded users, with regex entries prebuilt. An entry
+/// whose regex does not compile never matches.
+#[derive(Default)]
+struct CompiledExcludedUsers {
+    exact: Vec<String>,
+    regex: Vec<regex::Regex>,
+}
+
+static COMPILED_EXCLUDED_USERS: LazyLock<ArcSwap<CompiledExcludedUsers>> =
+    LazyLock::new(|| ArcSwap::from_pointee(CompiledExcludedUsers::default()));
+static COMPILED_EXCLUDED_USERS_PUBLISHED: AtomicBool = AtomicBool::new(false);
+
+impl CompiledExcludedUsers {
+    fn from_users(users: &[HighlightBlacklistUser]) -> Self {
+        let mut compiled = Self::default();
+        for user in users.iter().filter(|user| user.enabled) {
+            let pattern = user.pattern.trim();
+            if pattern.is_empty() {
+                continue;
+            }
+            if user.regex {
+                compiled.regex.extend(build_regex(pattern, false));
+            } else {
+                compiled.exact.push(pattern.to_owned());
+            }
+        }
+        compiled
+    }
+
+    fn matches(&self, username: &str) -> bool {
+        self.exact
+            .iter()
+            .any(|pattern| username.eq_ignore_ascii_case(pattern))
+            || self.regex.iter().any(|regex| regex.is_match(username))
+    }
+}
+
+pub(super) fn publish_excluded_users(users: &[HighlightBlacklistUser]) {
+    COMPILED_EXCLUDED_USERS.store(Arc::new(CompiledExcludedUsers::from_users(users)));
+    COMPILED_EXCLUDED_USERS_PUBLISHED.store(true, Ordering::Release);
+}
+
+pub(super) fn is_excluded_user(username: &str) -> bool {
+    if !COMPILED_EXCLUDED_USERS_PUBLISHED.load(Ordering::Acquire) {
+        LazyLock::force(&super::SETTINGS);
+    }
+    COMPILED_EXCLUDED_USERS.load().matches(username)
 }
 
 impl CompiledHighlightRules {
@@ -232,8 +284,12 @@ impl CompiledHighlightRule {
 }
 
 fn compile_regex(pattern: &str, rule: &HighlightRule) -> Option<regex::Regex> {
+    build_regex(pattern, rule.case_sensitive)
+}
+
+fn build_regex(pattern: &str, case_sensitive: bool) -> Option<regex::Regex> {
     regex::RegexBuilder::new(pattern)
-        .case_insensitive(!rule.case_sensitive)
+        .case_insensitive(!case_sensitive)
         .unicode(true)
         .build()
         .ok()
@@ -423,6 +479,61 @@ mod tests {
             enabled: true,
             color: None,
         }
+    }
+
+    fn excluded(id: &str, pattern: &str, regex: bool, enabled: bool) -> HighlightBlacklistUser {
+        HighlightBlacklistUser {
+            id: id.to_owned(),
+            pattern: pattern.to_owned(),
+            regex,
+            enabled,
+        }
+    }
+
+    #[test]
+    fn excluded_users_match_names_and_regexes_and_skip_unusable_entries() {
+        let compiled = CompiledExcludedUsers::from_users(&[
+            excluded("a", " NightBot ", false, true),
+            excluded("b", "^stream.*s$", true, true),
+            excluded("c", "disabled", false, false),
+            excluded("d", "[", true, true),
+            excluded("e", "  ", true, true),
+        ]);
+        assert!(compiled.matches("nightbot"));
+        assert!(compiled.matches("StreamElements"));
+        assert!(!compiled.matches("nightbot2"));
+        assert!(!compiled.matches("disabled"));
+        assert!(!compiled.matches("["));
+        assert!(!CompiledExcludedUsers::default().matches("nightbot"));
+    }
+
+    #[test]
+    fn excluded_user_edits_and_imports_apply_to_the_next_lookup() {
+        use crate::backend::settings::{
+            ImportedCollections, add_highlight_blacklist_user, append_collections,
+            is_highlight_blacklisted_user, remove_highlight_blacklist_user,
+            update_highlight_blacklist_user,
+        };
+
+        assert!(!is_highlight_blacklisted_user("excl_first"));
+        add_highlight_blacklist_user(excluded("excl-1", "excl_first", false, true));
+        assert!(is_highlight_blacklisted_user("Excl_First"));
+
+        update_highlight_blacklist_user("excl-1", excluded("", "^excl_sec", true, true));
+        assert!(!is_highlight_blacklisted_user("excl_first"));
+        assert!(is_highlight_blacklisted_user("excl_second"));
+
+        append_collections(ImportedCollections {
+            highlight_blacklist_users: vec![excluded("excl-2", "excl_third", false, true)],
+            ..Default::default()
+        });
+        assert!(is_highlight_blacklisted_user("excl_third"));
+
+        remove_highlight_blacklist_user("excl-1");
+        remove_highlight_blacklist_user("excl-2");
+        assert!(!is_highlight_blacklisted_user("excl_second"));
+        assert!(!is_highlight_blacklisted_user("excl_third"));
+        assert!(!is_highlight_blacklisted_user(" "));
     }
 
     #[test]

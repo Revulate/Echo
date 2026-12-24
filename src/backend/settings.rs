@@ -2391,30 +2391,6 @@ pub struct HighlightBlacklistUser {
     pub enabled: bool,
 }
 
-impl HighlightBlacklistUser {
-    pub fn matches_username(&self, username: &str) -> bool {
-        if !self.enabled {
-            return false;
-        }
-
-        let pattern = self.pattern.trim();
-        if pattern.is_empty() {
-            return false;
-        }
-
-        if self.regex {
-            return regex::RegexBuilder::new(pattern)
-                .case_insensitive(true)
-                .unicode(true)
-                .build()
-                .map(|regex| regex.is_match(username))
-                .unwrap_or(false);
-        }
-
-        username.eq_ignore_ascii_case(pattern)
-    }
-}
-
 fn default_highlight_blacklist_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -3596,6 +3572,7 @@ fn publish_cached_settings_snapshot(settings: &AppSettings) {
         Ordering::Release,
     );
     highlight_matcher::publish(&settings.highlight_rules);
+    highlight_matcher::publish_excluded_users(&settings.highlight_blacklist_users);
     publish_compiled_nickname_rules(&settings.nicknames);
     publish_compiled_emote_display_rules(&settings.emote_display_rules);
     match settings.message_timestamp_pattern.as_ref() {
@@ -5548,7 +5525,7 @@ pub fn add_highlight_blacklist_user(mut user: HighlightBlacklistUser) {
     }
     settings.highlight_blacklist_users.push(user);
     drop(settings);
-    save_settings();
+    highlight_blacklist_changed();
 }
 
 pub fn update_highlight_blacklist_user(id: &str, mut updated: HighlightBlacklistUser) {
@@ -5569,7 +5546,7 @@ pub fn update_highlight_blacklist_user(id: &str, mut updated: HighlightBlacklist
         *existing = updated;
     }
     drop(settings);
-    save_settings();
+    highlight_blacklist_changed();
 }
 
 pub fn remove_highlight_blacklist_user(id: &str) {
@@ -5577,16 +5554,21 @@ pub fn remove_highlight_blacklist_user(id: &str) {
         .lock_or_recover()
         .highlight_blacklist_users
         .retain(|entry| entry.id != id);
+    highlight_blacklist_changed();
+}
+
+fn highlight_blacklist_changed() {
+    {
+        let settings = SETTINGS.lock_or_recover();
+        highlight_matcher::publish_excluded_users(&settings.highlight_blacklist_users);
+    }
     save_settings();
 }
 
+/// Whether highlights skip this sender. Runs for every incoming message, so it
+/// reads the compiled list and takes no settings lock.
 pub fn is_highlight_blacklisted_user(username: &str) -> bool {
-    if username.trim().is_empty() {
-        return false;
-    }
-
-    let entries = SETTINGS.lock_or_recover().highlight_blacklist_users.clone();
-    entries.iter().any(|entry| entry.matches_username(username))
+    !username.trim().is_empty() && highlight_matcher::is_excluded_user(username)
 }
 
 pub fn get_highlight_rules() -> Vec<HighlightRule> {
@@ -6355,6 +6337,7 @@ pub fn append_collections(additions: ImportedCollections) {
         let mut settings = SETTINGS.lock_or_recover();
         extend_collections(&mut settings, additions);
         highlight_matcher::publish(&settings.highlight_rules);
+        highlight_matcher::publish_excluded_users(&settings.highlight_blacklist_users);
         publish_compiled_nickname_rules(&settings.nicknames);
     }
     bump_filters_version();
