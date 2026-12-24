@@ -143,8 +143,7 @@ fn main() {
             return;
         }
         launch::LaunchOptions::Invalid(reason) => {
-            attach_parent_console();
-            eprintln!("{reason}");
+            report_launch_error(&reason);
             std::process::exit(2);
         }
     };
@@ -605,6 +604,35 @@ fn attach_parent_console() {
 
 #[cfg(not(windows))]
 fn attach_parent_console() {}
+
+/// Say why Echo does not start. A shortcut or a stream-deck button has no
+/// terminal to print to, so on Windows it gets a message box.
+fn report_launch_error(reason: &str) {
+    attach_parent_console();
+    eprintln!("{reason}");
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
+        use windows::core::{HSTRING, w};
+
+        // SAFETY: GetFileType only inspects the handle and reports a missing or
+        // stale one as unknown; both strings outlive the modal call.
+        unsafe {
+            if GetFileType(HANDLE(std::io::stderr().as_raw_handle())) == FILE_TYPE_UNKNOWN {
+                MessageBoxW(
+                    None,
+                    &HSTRING::from(reason),
+                    w!("Echo"),
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+        }
+    }
+}
 
 fn handle_version_command(args: &[String]) -> bool {
     let is_version_command = matches!(
