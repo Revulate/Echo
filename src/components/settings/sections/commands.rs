@@ -596,8 +596,16 @@ fn render_command_row<T: 'static>(
     let command_id = command.id.clone();
     let command_id_for_delete = command.id.clone();
     let toggle_label = format!("Enable custom command {}", command.name);
-    let builtin_note = builtin_command_for_trigger(&command.name)
-        .map(|builtin| format!("Built-in /{builtin} runs instead"));
+    let builtin_note = builtin_command_for_trigger(&command.name).map(|builtin| {
+        if command.show_in_message_menu {
+            ("Message menu only".to_string(), colors::text_muted())
+        } else {
+            (
+                format!("Built-in /{builtin} runs instead"),
+                colors::warning(),
+            )
+        }
+    });
 
     div()
         .id(SharedString::from(format!("custom-command-{}", command.id)))
@@ -666,12 +674,12 @@ fn render_command_row<T: 'static>(
                         .whitespace_nowrap()
                         .child(command.response.clone()),
                 )
-                .when_some(builtin_note, |text, note| {
+                .when_some(builtin_note, |text, (note, color)| {
                     text.child(
                         div()
                             .flex_shrink_0()
                             .text_size(px(FontSize::SM))
-                            .text_color(colors::warning())
+                            .text_color(color)
                             .child(note),
                     )
                 }),
@@ -1065,6 +1073,9 @@ fn save_editor_command(expected_generation: u64) {
         "Added custom command"
     };
     let status = match builtin {
+        Some(builtin) if editor.show_in_message_menu => format!(
+            "{status}. It runs from the message menu; typing /{builtin} runs Echo's built-in command."
+        ),
         Some(builtin) => format!(
             "{status}, but Echo's built-in /{builtin} command runs instead. Choose another trigger to use it."
         ),
