@@ -835,6 +835,8 @@ struct StoredFlags {
     is_monitored: bool,
     is_similar: bool,
     is_alternate_row: bool,
+    #[serde(default)]
+    bits: u32,
 }
 
 impl StoredSnapshot {
@@ -1097,6 +1099,7 @@ impl StoredFlags {
             is_monitored: flags.is_monitored,
             is_similar: flags.is_similar,
             is_alternate_row: flags.is_alternate_row,
+            bits: flags.bits,
         }
     }
 
@@ -1120,6 +1123,7 @@ impl StoredFlags {
             is_monitored: self.is_monitored,
             is_similar: self.is_similar,
             is_alternate_row: self.is_alternate_row,
+            bits: self.bits,
             ..Default::default()
         }
     }

@@ -730,7 +730,7 @@ fn convert_irc_message(
                             .is_some_and(|source_id| source_id != host_room_id),
                     is_elevated_message: tag_facts.is_elevated_message,
                     is_hype_chat: tag_facts.is_hype_chat,
-                    is_cheer: tag_facts.bits_amount > 0,
+                    bits: tag_facts.bits_amount,
                     ..Default::default()
                 },
                 twitch_gifs_tag,

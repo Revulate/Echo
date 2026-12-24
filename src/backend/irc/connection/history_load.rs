@@ -175,7 +175,7 @@ fn adopt_history_decisions(
             is_shared_chat: decided.flags.is_shared_chat,
             is_elevated_message: decided.flags.is_elevated_message,
             is_hype_chat: decided.flags.is_hype_chat,
-            is_cheer: decided.flags.is_cheer,
+            bits: decided.flags.bits,
             ..row.flags.clone()
         };
         let mut changed = flags != row.flags;
@@ -711,7 +711,7 @@ mod tests {
             color: None,
         });
         let mut on = row("on", rule.clone(), false);
-        on.flags.is_cheer = true;
+        on.flags.bits = 100;
         on.reply.as_mut().expect("a reply").thread_root_id = Some("root".into());
         let mut batch = vec![
             row("off", None, false),
@@ -734,7 +734,7 @@ mod tests {
         let held = |id: &str| buffer.iter().find(|row| row.id.as_ref() == id).unwrap();
         assert_eq!(held("off").flags.highlight_type, None);
         assert_eq!(held("on").flags.highlight_type, rule);
-        assert!(held("on").flags.is_cheer);
+        assert_eq!(held("on").flags.bits, 100);
         let reply = held("on").reply.as_ref().expect("a reply");
         assert_eq!(reply.root_id(), "root");
         assert_eq!(held("same").flags.highlight_type, first());

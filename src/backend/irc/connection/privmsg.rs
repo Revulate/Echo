@@ -383,7 +383,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             is_shared_chat: tag_facts.is_shared_chat,
             is_elevated_message: tag_facts.is_elevated_message,
             is_hype_chat: tag_facts.is_hype_chat,
-            is_cheer: tag_facts.bits_amount > 0,
+            bits: tag_facts.bits_amount,
             is_similar: is_similar_dim,
             client_origin,
             is_gigantified_emote,

@@ -122,7 +122,7 @@ impl SearchMessage for ChatMessage {
                         && content_has_any(&self.content, &["automod", "auto mod"]))
             }
             "cheer-msg" | "cheer" | "bits" | "bits-badge" | "bitsbadgetier" => {
-                self.flags.is_cheer
+                self.flags.bits > 0
                     || matches!(self.flags.highlight_type, Some(HighlightType::BitsBadge))
                     || contains_cheer_token(&self.content)
             }
@@ -260,8 +260,8 @@ fn content_has_any(content: &str, needles: &[&str]) -> bool {
         .any(|needle| contains_ignore_ascii_case(content, needle))
 }
 
-/// A `Cheer100` word. Rows restored from the local history cache carry no
-/// cheer flag, so their text is all there is to go on.
+/// A `Cheer100` word. Rows from history caches of older versions do not know
+/// their Bits, so their text is all there is to go on.
 fn contains_cheer_token(content: &str) -> bool {
     content.split_whitespace().any(|word| {
         word.split_at_checked("cheer".len())
@@ -308,12 +308,12 @@ fn is_timeout_or_ban_system_message(msg: &ChatMessage) -> bool {
 mod tests {
     use super::*;
 
-    fn row(content: &str, highlight_type: Option<HighlightType>, is_cheer: bool) -> ChatMessage {
+    fn row(content: &str, highlight_type: Option<HighlightType>, bits: u32) -> ChatMessage {
         ChatMessage {
             content: content.into(),
             flags: crate::message::MessageFlags {
                 highlight_type,
-                is_cheer,
+                bits,
                 ..Default::default()
             },
             ..Default::default()
@@ -343,7 +343,7 @@ mod tests {
             HighlightType::ParticipatedReply { username: text() },
             HighlightType::HighlightedMessage,
         ] {
-            let message = row("hi", Some(highlight), false);
+            let message = row("hi", Some(highlight), 0);
             assert!(message.has_type("highlighted"), "{:?}", message.flags);
             assert!(message.has_type("highlight"));
         }
@@ -365,19 +365,19 @@ mod tests {
             HighlightType::Elevated,
             HighlightType::SelfMessage,
         ] {
-            let message = row("hi", Some(highlight), false);
+            let message = row("hi", Some(highlight), 0);
             assert!(!message.has_type("highlighted"), "{:?}", message.flags);
         }
-        assert!(!row("hi", None, false).has_type("highlighted"));
+        assert!(!row("hi", None, 0).has_type("highlighted"));
     }
 
     #[test]
     fn cheer_matches_the_cheer_flag_or_a_cheer_word() {
-        assert!(row("nice", Some(HighlightType::Mention), true).has_type("cheer-msg"));
-        assert!(row("nice", Some(HighlightType::BitsBadge), false).has_type("cheer-msg"));
-        assert!(row("Cheer100 hi", None, false).has_type("cheer-msg"));
+        assert!(row("nice", Some(HighlightType::Mention), 100).has_type("cheer-msg"));
+        assert!(row("nice", Some(HighlightType::BitsBadge), 0).has_type("cheer-msg"));
+        assert!(row("Cheer100 hi", None, 0).has_type("cheer-msg"));
         for text in ["cheers mate", "cheer", "cheer me up", "cheer1x", "", "чат"] {
-            assert!(!row(text, None, false).has_type("cheer-msg"), "{text}");
+            assert!(!row(text, None, 0).has_type("cheer-msg"), "{text}");
         }
     }
 }

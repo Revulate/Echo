@@ -164,7 +164,9 @@ struct StoredMessage {
     is_shared_chat: bool,
     is_elevated_message: bool,
     is_hype_chat: bool,
-    is_cheer: bool,
+    /// Takes the place of a "sent with Bits" flag: Postcard writes 0 and 1 of a
+    /// `u32` like the two values of a `bool`, so those files still load.
+    bits: u32,
 }
 
 impl StoredMessage {
@@ -215,7 +217,7 @@ impl StoredMessage {
             is_shared_chat: msg.flags.is_shared_chat,
             is_elevated_message: msg.flags.is_elevated_message,
             is_hype_chat: msg.flags.is_hype_chat,
-            is_cheer: msg.flags.is_cheer,
+            bits: msg.flags.bits,
         }
     }
 
@@ -320,7 +322,7 @@ impl StoredMessage {
                 deleted_presentation: Default::default(),
                 is_elevated_message: self.is_elevated_message,
                 is_hype_chat: self.is_hype_chat,
-                is_cheer: self.is_cheer,
+                bits: self.bits,
                 is_from_cache: true,
                 is_automod: false,
                 is_automod_pending: false,
@@ -1803,7 +1805,7 @@ mod tests {
             is_shared_chat: true,
             is_elevated_message: false,
             is_hype_chat: false,
-            is_cheer: false,
+            bits: 0,
         }
     }
 
@@ -1972,7 +1974,7 @@ mod tests {
                     color: Some("#112233".to_string()),
                 }),
                 is_first_message: true,
-                is_cheer: true,
+                bits: 1500,
                 ..Default::default()
             },
             ..Default::default()
@@ -2012,9 +2014,20 @@ mod tests {
         );
         assert_eq!(restored.flags.highlight_type, message.flags.highlight_type);
         assert!(restored.flags.is_from_cache);
-        assert!(restored.flags.is_first_message && restored.flags.is_cheer);
+        assert!(restored.flags.is_first_message);
+        assert_eq!(restored.flags.bits, 1500);
         assert!(!restored.flags.is_hype_chat);
         assert_eq!(restored.reply, message.reply);
+    }
+
+    #[test]
+    fn a_saved_bits_flag_reads_as_an_amount() {
+        for (flag, bits) in [(false, 0u32), (true, 1)] {
+            assert_eq!(
+                postcard::to_stdvec(&flag).expect("a flag should encode"),
+                postcard::to_stdvec(&bits).expect("an amount should encode")
+            );
+        }
     }
 
     #[test]
