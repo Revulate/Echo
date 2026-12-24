@@ -6582,6 +6582,14 @@ impl EchoApp {
         })
     }
 
+    /// The chat text selected in the active split, empty without a selection.
+    pub(crate) fn active_chat_selection(&self, cx: &Context<Self>) -> String {
+        self.active_split_target(cx)
+            .and_then(|(_channel, _path, split_id)| self.chat_views.get(&split_id))
+            .map(|chat_view| chat_view.read(cx).canvas_list.read(cx).selected_text())
+            .unwrap_or_default()
+    }
+
     /// Start dragging a split pane
     pub fn start_pane_drag(
         &mut self,

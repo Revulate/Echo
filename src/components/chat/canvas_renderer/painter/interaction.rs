@@ -590,12 +590,7 @@ impl CanvasMessageList {
 
         let mut sections = Vec::with_capacity(3);
         if self.interaction_state.selection.has_selection() {
-            let selected_text = self
-                .interaction_state
-                .selection
-                .get_selected_text_with(&self.message_model.message_order, |message_id| {
-                    self.selection_layout(message_id)
-                });
+            let selected_text = self.selected_text();
             if !selected_text.is_empty() {
                 sections.push(ContextMenuState::open_selection(x, y, selected_text));
             }

@@ -34,13 +34,14 @@ fn open_search_for_active_tab(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
         return;
     };
     let _ = app_state;
+    let selection = app.active_chat_selection(cx);
 
     app.overlay_manager
         .read(cx)
         .search_modal
         .clone()
         .update(cx, |modal, cx| {
-            modal.open_docked(current_channel, cx);
+            modal.open_docked(current_channel, &selection, cx);
             cx.notify();
         });
     cx.notify();
@@ -54,13 +55,14 @@ fn open_search_for_all_tabs(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
         .into_iter()
         .collect();
     channels.sort();
+    let selection = app.active_chat_selection(cx);
 
     app.overlay_manager
         .read(cx)
         .search_modal
         .clone()
         .update(cx, |modal, cx| {
-            modal.open_expanded_with_scope(channels, None, cx);
+            modal.open_expanded_with_scope(channels, None, &selection, cx);
         });
     cx.notify();
 }

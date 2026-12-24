@@ -16,6 +16,8 @@ use std::time::Duration;
 const RESULTS_PER_PAGE: usize = 50;
 /// Pause in typing before the query runs.
 const SEARCH_DELAY: Duration = Duration::from_millis(60);
+/// Longest piece of selected chat text put into the query box.
+const PREFILL_MAX_CHARS: usize = 200;
 /// Newest rows of each channel a search covers.
 const SEARCHED_ROWS_PER_CHANNEL: usize = 2000;
 pub const DOCKED_SEARCH_HEIGHT: f32 = 44.0;
@@ -144,6 +146,15 @@ fn stepped_selection(selected: usize, len: usize, visited: bool, forward: bool) 
     }
 }
 
+/// The query for a chat selection: its first line with text on it.
+fn selection_query(selection: &str) -> Option<String> {
+    let line = selection
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(PREFILL_MAX_CHARS).collect())
+}
+
 /// Search modal component
 pub struct SearchModal {
     pub state: SearchState,
@@ -153,6 +164,10 @@ pub struct SearchModal {
     docked_owner: Option<WeakEntity<EchoApp>>,
     query_input: Option<Entity<InputState>>,
     focus_query_on_open: bool,
+    /// Select the query when it takes focus, so typing replaces it.
+    select_query_on_open: bool,
+    /// Text the query box takes over when it is focused, from a chat selection.
+    prefill: Option<String>,
     focus_return: Option<WeakFocusHandle>,
     subscriptions: Vec<Subscription>,
     /// Formatted rows for the visible page.
@@ -181,6 +196,8 @@ impl SearchModal {
             docked_owner: None,
             query_input: None,
             focus_query_on_open: false,
+            select_query_on_open: false,
+            prefill: None,
             focus_return: None,
             subscriptions: Vec::new(),
             page_rows: Vec::new(),
@@ -201,11 +218,18 @@ impl SearchModal {
         self.state.is_open && !self.expanded
     }
 
-    pub fn open_docked(&mut self, channel: String, cx: &mut Context<Self>) {
+    /// `selection` is the selected chat text, which becomes the query.
+    pub fn open_docked(&mut self, channel: String, selection: &str, cx: &mut Context<Self>) {
         self.set_docked_channel(channel, cx);
         self.expanded = false;
+        self.open_with_query(selection, cx);
+    }
+
+    fn open_with_query(&mut self, selection: &str, cx: &mut Context<Self>) {
         self.state.open();
         self.focus_query_on_open = true;
+        self.select_query_on_open = true;
+        self.prefill = selection_query(selection);
         self.schedule_search(cx);
     }
 
@@ -213,6 +237,7 @@ impl SearchModal {
         &mut self,
         channels: Vec<String>,
         default_filter: Option<String>,
+        selection: &str,
         cx: &mut Context<Self>,
     ) {
         let normalized_channels = normalized_channel_scope(&channels);
@@ -226,9 +251,7 @@ impl SearchModal {
         self.docked_channel = None;
         self.docked_owner = None;
         self.expanded = true;
-        self.state.open();
-        self.focus_query_on_open = true;
-        self.schedule_search(cx);
+        self.open_with_query(selection, cx);
     }
 
     fn set_docked_channel(&mut self, channel: String, cx: &mut Context<Self>) {
@@ -308,6 +331,15 @@ impl SearchModal {
         if self.focus_query_on_open {
             self.focus_query_on_open = false;
             if let Some(input) = self.query_input.as_ref() {
+                let prefill = self.prefill.take();
+                if std::mem::take(&mut self.select_query_on_open) {
+                    input.update(cx, |input, cx| {
+                        if let Some(query) = prefill {
+                            input.set_value(query, window, cx);
+                        }
+                        input.select_all(cx);
+                    });
+                }
                 let focus_handle = input.read(cx).focus_handle().clone();
                 self.focus_return = window
                     .focused(cx)
@@ -1640,6 +1672,21 @@ mod tests {
             visited.push(modal.state.selected_index);
         }
         assert_eq!(visited, [0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn a_chat_selection_becomes_a_one_line_query() {
+        assert_eq!(selection_query(""), None);
+        assert_eq!(selection_query(" \n\t"), None);
+        assert_eq!(
+            selection_query("\n  good game \nsecond message").as_deref(),
+            Some("good game")
+        );
+        let long = "é".repeat(PREFILL_MAX_CHARS + 1);
+        assert_eq!(
+            selection_query(&long).map(|query| query.chars().count()),
+            Some(PREFILL_MAX_CHARS)
+        );
     }
 
     #[test]

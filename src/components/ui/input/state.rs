@@ -716,7 +716,7 @@ impl InputState {
     }
 
     /// Select all text
-    fn select_all(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.commit_ime_composition();
         if !self.text.is_empty() {
             self.selection = Some(0..self.text.len());
