@@ -395,7 +395,9 @@ canvas hides removed rows and the deletion notices that quote them
 `AppState::set_overlay_channel` keeps the channel joined and at full retention
 while no tab shows it. The idle fade is one opacity on the window's root
 element, and the window reads settings events itself, because nothing else
-redraws it in a quiet channel.
+redraws it in a quiet channel. A press moves the window, or
+resizes it within 8 px of an edge; it reopens on the display it was left on
+(`utils::free_window_placement`), unlike popouts, which follow the main window.
 
 The media inspector (the "Image preview" window opened from a link card's
 image) does not use the URI image cache: it shows the card's image at full

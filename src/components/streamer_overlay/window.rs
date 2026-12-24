@@ -7,7 +7,7 @@
 
 use crate::backend::settings::{self, SettingsEvent};
 use crate::components::chat::ChatView;
-use crate::components::ui::{Retarget, SingletonWindow};
+use crate::components::ui::{Button, ButtonSize, ButtonVariant, Retarget, SingletonWindow};
 use crate::state::{AppState, ChatStateEvent};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
@@ -37,6 +37,8 @@ const IDLE_FADE_TICK: Duration = Duration::from_millis(100);
 const BACKGROUND_OPACITY: f32 = 0.5;
 const GHOST_BACKGROUND_OPACITY: f32 = 0.18;
 const HEADER_HEIGHT: f32 = 24.0;
+/// How close to an edge a press resizes the overlay instead of moving it.
+const RESIZE_BORDER: f32 = 8.0;
 
 /// Open the overlay on `channel`, or close it when it already shows it.
 pub fn toggle_overlay_window(channel: String, app_state: Entity<AppState>, cx: &mut App) {
@@ -93,7 +95,7 @@ fn open_overlay_window(channel: String, app_state: Entity<AppState>, cx: &mut Ap
     };
 
     let (width, height) = settings::get_overlay_window_size();
-    let (bounds, display_id) = crate::utils::popup_window_placement(
+    let (bounds, display_id) = crate::utils::free_window_placement(
         settings::get_overlay_window_position(),
         size(px(width), px(height)),
         cx,
@@ -163,6 +165,10 @@ pub struct StreamerOverlay {
     /// Applies settings edits as they happen.
     _settings_task: Option<Task<()>>,
     _window_closed: Subscription,
+    /// Whether the pointer is over the overlay.
+    hovered: bool,
+    /// The edge under the pointer, for its resize cursor.
+    hovered_edge: Option<ResizeEdge>,
     /// Last activity time (for idle fade)
     last_activity: Instant,
     /// Current opacity
@@ -202,6 +208,8 @@ impl StreamerOverlay {
             title_dirty: true,
             _settings_task: Self::listen_for_settings(cx),
             _window_closed: window_closed,
+            hovered: false,
+            hovered_edge: None,
             last_activity: Instant::now(),
             opacity: 1.0,
             reduced_motion: Self::reduced_motion_policy(cx),
@@ -272,6 +280,10 @@ impl StreamerOverlay {
     fn apply_settings(&mut self, overlay_changed: bool, cx: &mut Context<Self>) {
         if overlay_changed {
             self.config = OverlayConfig::from_settings();
+            if self.config.click_through {
+                self.hovered = false;
+                self.hovered_edge = None;
+            }
             self.sync_reduced_motion(cx);
             self.schedule_idle_fade_waker(cx);
         }
@@ -425,6 +437,71 @@ impl StreamerOverlay {
         }
         OVERLAY.set_pending(channel);
     }
+
+    /// The pointer shows the close button and brings a faded overlay back.
+    fn on_hover(&mut self, hovered: &bool, _window: &mut Window, cx: &mut Context<Self>) {
+        self.hovered = *hovered;
+        self.note_activity(cx);
+        cx.notify();
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let edge = resize_edge_at(event.position, window.viewport_size());
+        if self.hovered_edge != edge {
+            self.hovered_edge = edge;
+            cx.notify();
+        }
+    }
+
+    fn render_close_button(&self, padding: f32) -> impl IntoElement + use<> {
+        div().absolute().top(px(padding)).right(px(padding)).child(
+            Button::icon_only("streamer-overlay-close", "icons/x.svg", "Close overlay")
+                .size(ButtonSize::Xs)
+                .variant(ButtonVariant::Ghost)
+                .on_accessible_activate(|_, window, _| window.remove_window()),
+        )
+    }
+}
+
+/// A press anywhere on the overlay moves it, or resizes it near an edge.
+fn start_move_or_resize(event: &MouseDownEvent, window: &mut Window, _cx: &mut App) {
+    match resize_edge_at(event.position, window.viewport_size()) {
+        Some(edge) => window.start_window_resize(edge),
+        None => window.start_window_move(),
+    }
+}
+
+fn resize_edge_at(position: Point<Pixels>, window: Size<Pixels>) -> Option<ResizeEdge> {
+    let border = px(RESIZE_BORDER);
+    let left = position.x < border;
+    let right = position.x >= window.width - border;
+    let top = position.y < border;
+    let bottom = position.y >= window.height - border;
+    Some(match (left, right, top, bottom) {
+        (true, _, true, _) => ResizeEdge::TopLeft,
+        (true, _, _, true) => ResizeEdge::BottomLeft,
+        (_, true, true, _) => ResizeEdge::TopRight,
+        (_, true, _, true) => ResizeEdge::BottomRight,
+        (true, ..) => ResizeEdge::Left,
+        (_, true, ..) => ResizeEdge::Right,
+        (_, _, true, _) => ResizeEdge::Top,
+        (_, _, _, true) => ResizeEdge::Bottom,
+        _ => return None,
+    })
+}
+
+fn resize_cursor(edge: ResizeEdge) -> CursorStyle {
+    match edge {
+        ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+        ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+        ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+        ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+    }
 }
 
 impl Render for StreamerOverlay {
@@ -468,6 +545,7 @@ impl Render for StreamerOverlay {
         // The opacity applies to everything inside, emote images included.
         div()
             .id("streamer-overlay")
+            .relative()
             .size_full()
             .opacity(self.opacity)
             .bg(colors::bg_void().opacity(background_opacity))
@@ -478,6 +556,13 @@ impl Render for StreamerOverlay {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .when(!self.config.click_through, |panel| {
+                panel
+                    .cursor(self.hovered_edge.map_or(CursorStyle::Arrow, resize_cursor))
+                    .on_hover(cx.listener(Self::on_hover))
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_mouse_down(MouseButton::Left, start_move_or_resize)
+            })
             .when(!self.config.ghost_mode, |panel| {
                 panel.child(
                     div()
@@ -492,6 +577,9 @@ impl Render for StreamerOverlay {
                 )
             })
             .child(self.chat_view.clone())
+            .when(self.hovered && !self.config.ghost_mode, |panel| {
+                panel.child(self.render_close_button(padding))
+            })
     }
 }
 
@@ -535,3 +623,26 @@ fn apply_overlay_click_through(window: &Window, enabled: bool) {
 
 #[cfg(not(target_os = "windows"))]
 fn apply_overlay_click_through(_window: &Window, _enabled: bool) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_press_resizes_at_every_edge_and_moves_inside() {
+        let window = size(px(400.0), px(300.0));
+        let at = |x: f32, y: f32| resize_edge_at(point(px(x), px(y)), window);
+
+        assert_eq!(at(200.0, 150.0), None);
+        assert_eq!(at(RESIZE_BORDER, RESIZE_BORDER), None);
+        assert_eq!(at(2.0, 150.0), Some(ResizeEdge::Left));
+        assert_eq!(at(398.0, 150.0), Some(ResizeEdge::Right));
+        assert_eq!(at(200.0, 2.0), Some(ResizeEdge::Top));
+        assert_eq!(at(200.0, 298.0), Some(ResizeEdge::Bottom));
+        assert_eq!(at(2.0, 2.0), Some(ResizeEdge::TopLeft));
+        assert_eq!(at(398.0, 2.0), Some(ResizeEdge::TopRight));
+        assert_eq!(at(2.0, 298.0), Some(ResizeEdge::BottomLeft));
+        assert_eq!(at(398.0, 298.0), Some(ResizeEdge::BottomRight));
+    }
+}

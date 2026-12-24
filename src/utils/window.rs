@@ -1,8 +1,11 @@
 //! Window utility functions
 
 use crate::backend::lock_utils::MutexExt;
-use gpui::{App, Bounds, DisplayId, Pixels, Point, Size, Window, WindowId, point, px};
+use gpui::{
+    App, Bounds, DisplayId, Pixels, PlatformDisplay, Point, Size, Window, WindowId, point, px,
+};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -131,6 +134,34 @@ pub fn popup_window_placement(
     (bounds, display_id)
 }
 
+/// Place a window the user puts wherever they like, such as the stream overlay
+/// over a game. It returns to its saved position on whichever display holds
+/// it; without one, or when that display is gone, it opens like any popup.
+pub fn free_window_placement(
+    saved_position: Option<(f32, f32)>,
+    window_size: Size<Pixels>,
+    cx: &App,
+) -> (Bounds<Pixels>, Option<DisplayId>) {
+    let saved = saved_position.and_then(|(x, y)| {
+        let saved = Bounds::new(point(px(x), px(y)), window_size);
+        Some((saved.origin, display_holding(&saved, cx)?))
+    });
+    match saved {
+        Some((origin, display)) => (
+            fit_into_visible(Some(origin), window_size, display.visible_bounds()),
+            Some(display.id()),
+        ),
+        None => popup_window_placement(None, window_size, cx),
+    }
+}
+
+/// The connected display that contains the center of `bounds`.
+fn display_holding(bounds: &Bounds<Pixels>, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
+    cx.displays()
+        .into_iter()
+        .find(|display| display.bounds().contains(&bounds.center()))
+}
+
 /// Resolve the initial main-window restore bounds against the displays that
 /// exist now. A saved rectangle remains on the display containing its center;
 /// a stale or disconnected-monitor origin falls back to the current primary
@@ -145,11 +176,9 @@ pub fn main_window_restore_bounds(
     cx: &App,
 ) -> Bounds<Pixels> {
     let saved_bounds = saved_position.map(|(x, y)| Bounds::new(point(px(x), px(y)), window_size));
-    let saved_display = saved_bounds.as_ref().and_then(|saved| {
-        cx.displays()
-            .into_iter()
-            .find(|display| display.bounds().contains(&saved.center()))
-    });
+    let saved_display = saved_bounds
+        .as_ref()
+        .and_then(|saved| display_holding(saved, cx));
     let display = saved_display.or_else(|| cx.primary_display());
 
     let Some(display) = display else {
