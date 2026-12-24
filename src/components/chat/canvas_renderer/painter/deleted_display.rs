@@ -18,6 +18,10 @@ use crate::backend::settings::DeletedMessageMode;
 use crate::backend::slots::{MessageSlot, compute_structure_hash};
 use echo_core::message::DeletedPresentation;
 use rustc_hash::FxHashSet;
+use std::collections::VecDeque;
+
+/// Removed messages no channel row reports that are remembered at once.
+const REMEMBERED_REMOVALS: usize = 512;
 
 pub(super) struct DeletedDisplayState {
     mode_override: Option<DeletedMessageMode>,
@@ -27,6 +31,13 @@ pub(super) struct DeletedDisplayState {
     /// Deleted messages the shown rows reply to. Kept from one snapshot to the
     /// next, because the deleted row leaves the buffer before its replies do.
     removed_parents: FxHashSet<Arc<str>>,
+    /// Messages a moderator removed lately, for replies that arrive or are
+    /// revealed later. Unlike the rows, this also knows of messages the
+    /// channel never held.
+    reported_removals: VecDeque<Arc<str>>,
+    /// The channel's whole list while a filter leaves rows out of `source`,
+    /// so a hidden row still says that it was deleted.
+    channel_rows: Option<Arc<Vec<Arc<ChatMessage>>>>,
     /// Collapsed rows the user expanded; they keep the original text.
     revealed: FxHashSet<Arc<str>>,
     /// Rows the user opened past the message height limit.
@@ -88,6 +99,8 @@ impl DeletedDisplayState {
             mode_override: None,
             hide_quotes: false,
             removed_parents: FxHashSet::default(),
+            reported_removals: VecDeque::new(),
+            channel_rows: None,
             revealed: FxHashSet::default(),
             height_expanded: FxHashSet::default(),
             reveal_epoch: 0,
@@ -145,9 +158,11 @@ impl DeletedDisplayState {
         if !self.hide_quotes {
             return;
         }
+        let channel_rows = self.channel_rows.iter().flat_map(|rows| rows.iter());
         let removed: FxHashSet<&str> = self
             .source
             .iter()
+            .chain(channel_rows)
             .filter_map(|msg| {
                 if msg.flags.is_deleted {
                     Some(msg.id.as_ref())
@@ -155,6 +170,7 @@ impl DeletedDisplayState {
                     msg.reported_deletion_id()
                 }
             })
+            .chain(self.reported_removals.iter().map(|id| id.as_ref()))
             .collect();
         if removed.is_empty() && self.removed_parents.is_empty() {
             return;
@@ -168,6 +184,28 @@ impl DeletedDisplayState {
             .filter(|parent| removed.contains(parent.as_ref()) || known.contains(*parent))
             .cloned()
             .collect();
+    }
+
+    fn remember_removals(&mut self, ids: Vec<Arc<str>>) {
+        self.reported_removals.extend(ids);
+        let excess = self
+            .reported_removals
+            .len()
+            .saturating_sub(REMEMBERED_REMOVALS);
+        self.reported_removals.drain(..excess);
+    }
+
+    /// Look for removed parents of the current rows again. Returns whether
+    /// there are new ones, which the next projection then leaves out.
+    fn recheck_removed_parents(&mut self) -> bool {
+        // For the same rows the set only grows.
+        let before = self.removed_parents.len();
+        self.collect_removed_parents();
+        let changed = self.removed_parents.len() != before;
+        if changed {
+            self.applied = None;
+        }
+        changed
     }
 
     fn removal_display(&self, mode: DeletedMessageMode, msg: &ChatMessage) -> RemovalDisplay {
@@ -293,6 +331,36 @@ impl CanvasMessageList {
     pub(super) fn hide_removed_text(&mut self) {
         self.deleted_display.hide_quotes = true;
         self.set_deleted_mode_override(Some(DeletedMessageMode::Hide));
+    }
+
+    /// A moderator removed the messages `ids`, which the channel may not hold.
+    /// Returns whether this canvas quoted one of them.
+    pub fn note_removed_messages(&mut self, ids: Vec<Arc<str>>) -> bool {
+        self.deleted_display.remember_removals(ids);
+        self.recheck_removed_parents()
+    }
+
+    /// The channel's whole list, when the rows this canvas shows are only some
+    /// of it. Returns whether that says that a quoted message was removed.
+    pub fn set_channel_rows(&mut self, rows: Option<Arc<Vec<Arc<ChatMessage>>>>) -> bool {
+        let unchanged = match (&self.deleted_display.channel_rows, &rows) {
+            (Some(current), Some(rows)) => Arc::ptr_eq(current, rows),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return false;
+        }
+        self.deleted_display.channel_rows = rows;
+        self.recheck_removed_parents()
+    }
+
+    fn recheck_removed_parents(&mut self) -> bool {
+        let changed = self.deleted_display.recheck_removed_parents();
+        if changed {
+            self.reproject_deleted_messages();
+        }
+        changed
     }
 
     #[inline]
@@ -584,5 +652,63 @@ mod tests {
         let rows = overlay.project(DeletedMessageMode::Hide);
         assert_eq!(rows.len(), 1);
         assert!(!quotes_parent(&rows, "to-removed"));
+    }
+
+    #[test]
+    fn a_removal_no_row_reports_strips_the_replies_to_its_message() {
+        let mut overlay = DeletedDisplayState::initial();
+        overlay.hide_quotes = true;
+        overlay.source = Arc::new(vec![reply("to-removed", "removed"), reply("other", "kept")]);
+        assert!(quotes_parent(
+            &overlay.project(DeletedMessageMode::Hide),
+            "to-removed"
+        ));
+
+        // The channel holds neither the message nor a notice about it.
+        overlay.remember_removals(vec![Arc::from("removed")]);
+        assert!(overlay.recheck_removed_parents());
+        let rows = overlay.project(DeletedMessageMode::Hide);
+        assert!(!quotes_parent(&rows, "to-removed"));
+        assert!(quotes_parent(&rows, "other"));
+        assert!(!overlay.recheck_removed_parents());
+
+        overlay.source = Arc::new(vec![reply("late", "removed")]);
+        assert!(!quotes_parent(
+            &overlay.project(DeletedMessageMode::Hide),
+            "late"
+        ));
+
+        overlay.remember_removals(
+            (0..REMEMBERED_REMOVALS)
+                .map(|index| Arc::from(index.to_string()))
+                .collect(),
+        );
+        assert_eq!(overlay.reported_removals.len(), REMEMBERED_REMOVALS);
+        assert!(!quotes_parent(
+            &overlay.project(DeletedMessageMode::Hide),
+            "late"
+        ));
+    }
+
+    #[test]
+    fn a_removed_parent_a_filter_hides_still_strips_its_reply() {
+        let mut overlay = DeletedDisplayState::initial();
+        overlay.hide_quotes = true;
+        let to_removed = reply("to-removed", "removed");
+        overlay.source = Arc::new(vec![Arc::clone(&to_removed)]);
+        assert!(quotes_parent(
+            &overlay.project(DeletedMessageMode::Hide),
+            "to-removed"
+        ));
+
+        overlay.channel_rows = Some(Arc::new(vec![
+            row("removed", |message| message.flags.is_deleted = true),
+            to_removed,
+        ]));
+        assert!(overlay.recheck_removed_parents());
+        assert!(!quotes_parent(
+            &overlay.project(DeletedMessageMode::Hide),
+            "to-removed"
+        ));
     }
 }

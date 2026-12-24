@@ -39,6 +39,25 @@ impl RemovedRows {
             Self::All => !message.flags.is_system,
         }
     }
+
+    /// Ids of the removed messages a reply may quote, going by the replies in
+    /// the channel's list `rows`: the list may never have held the messages
+    /// themselves, so none of its rows says that they were removed.
+    pub fn quoted_ids(&self, rows: &[Arc<ChatMessage>]) -> Vec<Arc<str>> {
+        let sender = match self {
+            // Known without a reply, and one may still be on its way.
+            Self::Message(id) => return vec![Arc::clone(id)],
+            Self::Sender(login) => Some(login),
+            Self::All => None,
+        };
+        rows.iter()
+            .filter_map(|row| row.reply.as_ref())
+            .filter(|reply| {
+                sender.is_none_or(|login| reply.parent_user_login.eq_ignore_ascii_case(login))
+            })
+            .map(|reply| Arc::clone(&reply.parent_msg_id))
+            .collect()
+    }
 }
 
 /// The filtered projection of one channel's row list, kept from one list to
@@ -509,6 +528,42 @@ mod tests {
         );
         // The oldest row goes, and a divider with nothing before it.
         assert_eq!(add(vec![next_day("+h", 3)]), ["+c", "+e", "--", "+h"]);
+    }
+
+    #[test]
+    fn a_removal_names_the_messages_replies_quote() {
+        let reply = |id: &str, parent: &str, author: &str| {
+            Arc::new(ChatMessage {
+                reply: Some(crate::message::ReplyInfo {
+                    parent_msg_id: parent.into(),
+                    parent_user_login: author.into(),
+                    parent_display_name: author.into(),
+                    parent_user_id: None,
+                    parent_msg_body: Some("quoted".into()),
+                    thread_root_id: None,
+                }),
+                ..row(id)
+            })
+        };
+        let rows = [
+            Arc::new(row("plain")),
+            reply("a", "of-alice", "Alice"),
+            reply("b", "of-bob", "bob"),
+        ];
+        let quoted = |removed: RemovedRows| {
+            removed
+                .quoted_ids(&rows)
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            quoted(RemovedRows::Message("unseen".into())),
+            ["unseen"],
+            "a reply to it may still arrive"
+        );
+        assert_eq!(quoted(RemovedRows::Sender("alice".into())), ["of-alice"]);
+        assert_eq!(quoted(RemovedRows::All), ["of-alice", "of-bob"]);
     }
 
     #[test]

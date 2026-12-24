@@ -423,6 +423,11 @@ impl ChatBackend {
                     }
                 }
                 ChannelEvent::RowsRemoved(removed) => {
+                    // The removal is about the rows that came before it.
+                    if !pending_messages.is_empty() {
+                        result.changed |= state
+                            .update_messages_reactive(std::mem::take(&mut pending_messages), cx);
+                    }
                     cx.emit(ChatStateEvent::RowsRemoved(removed));
                 }
                 ChannelEvent::UserDecorationsChanged {

@@ -321,15 +321,15 @@ pub(super) fn moderation_row_filter_verdict(
     )
 }
 
-/// Tell splits that show rows this channel's buffer has dropped, which only a
-/// split filter does, that a moderator removed some.
-fn notify_rows_removed(channel_key: &str, removed: impl FnOnce() -> RemovedRows) {
-    if crate::backend::split_filters::any_saved() {
-        crate::backend::observers::get_observer_registry().notify(
-            channel_key,
-            crate::backend::observers::ChannelEvent::RowsRemoved(removed()),
-        );
-    }
+/// Tell the channel's views which rows a moderator removed. A filtered split
+/// shows rows this channel's buffer has dropped, and the stream overlay may
+/// show a reply that quotes a message the buffer does not hold; no buffered
+/// row says that those were removed.
+fn notify_rows_removed(channel_key: &str, removed: RemovedRows) {
+    crate::backend::observers::get_observer_registry().notify(
+        channel_key,
+        crate::backend::observers::ChannelEvent::RowsRemoved(removed),
+    );
 }
 
 /// Mark one row deleted. The row keeps its original text: whether it fades,
@@ -341,7 +341,7 @@ pub(super) fn apply_deleted_message_display(channel: &str, message_id: &str) {
     }
 
     let affected_ids: HashSet<String> = std::iter::once(message_id.to_string()).collect();
-    notify_rows_removed(&channel_key, || RemovedRows::Message(message_id.into()));
+    notify_rows_removed(&channel_key, RemovedRows::Message(message_id.into()));
 
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     let changed = CHAT_MESSAGES
@@ -379,10 +379,13 @@ pub(super) fn apply_deleted_message_display_for_sender(channel: &str, sender: Op
         return;
     }
 
-    notify_rows_removed(&channel_key, || match sender {
-        Some(login) => RemovedRows::Sender(login.into()),
-        None => RemovedRows::All,
-    });
+    notify_rows_removed(
+        &channel_key,
+        match sender {
+            Some(login) => RemovedRows::Sender(login.into()),
+            None => RemovedRows::All,
+        },
+    );
     let mut mutated_ids = HashSet::new();
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     let changed = CHAT_MESSAGES
@@ -455,5 +458,34 @@ mod tests {
         }
         assert!(!notice_is_off("timeout", "Me", Some("me"), false, false));
         assert!(notice_is_off("clear", "", None, false, false));
+    }
+
+    #[test]
+    fn views_hear_of_removed_messages_the_channel_does_not_hold() {
+        use crate::backend::observers::{ChannelEvent, ChannelObserver, get_observer_registry};
+
+        struct Removals(Mutex<Vec<RemovedRows>>);
+        impl ChannelObserver for Removals {
+            fn on_event(&self, _: &str, event: ChannelEvent) {
+                if let ChannelEvent::RowsRemoved(removed) = event {
+                    self.0.lock().push(removed);
+                }
+            }
+        }
+
+        let channel = "mod_rows_removed_unheld";
+        let observer = Arc::new(Removals(Mutex::new(Vec::new())));
+        get_observer_registry().subscribe(channel, observer.clone());
+        apply_deleted_message_display(channel, "unseen");
+        apply_deleted_message_display_for_sender(channel, Some("alice"));
+        apply_deleted_message_display_for_sender(channel, None);
+        assert_eq!(
+            *observer.0.lock(),
+            [
+                RemovedRows::Message("unseen".into()),
+                RemovedRows::Sender("alice".into()),
+                RemovedRows::All,
+            ]
+        );
     }
 }

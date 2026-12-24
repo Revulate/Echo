@@ -401,7 +401,9 @@ scroll map or any pointer, wheel or keyboard input
 (`CanvasMessageList::set_overlay_surface`), always following live chat. That
 canvas hides removed rows, the deletion notices that quote them
 (`ChatMessage::reported_deletion_id`) and the parent text above a reply to a
-removed message, whatever the deleted-message setting is.
+removed message, whatever the deleted-message setting is. The channel may hold
+neither that message nor a notice about it, so the overlay also listens to the
+removal itself (`ChannelEvent::RowsRemoved`).
 `AppState::set_overlay_channel` keeps the channel joined and at full retention
 while no tab shows it. Opened from a Watching split, it shows the watched
 channel and moves with it (`follow_watching_channel`). Its text size is a `LayoutMode` value

@@ -8,7 +8,7 @@ use crate::components::chat::scroll_map::{
     SCROLL_MAP_GUTTER_WIDTH, ScrollMapViewport, ScrollMarkerCache, render_scroll_map_from_markers,
 };
 use crate::state::{AppState, ChatState, ChatStateEvent, SplitId};
-use echo_core::filtered_rows::FilteredRows;
+use echo_core::filtered_rows::{FilteredRows, RemovedRows};
 use echo_core::reveal_pacer::RevealPacer;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -268,6 +268,7 @@ impl ChatView {
                     }
                 }
                 ChatStateEvent::RowsRemoved(removed) => {
+                    this.drop_removed_quotes(removed, &entity, cx);
                     let marked = this
                         .split_filter
                         .as_mut()
@@ -385,6 +386,31 @@ impl ChatView {
         view.canvas_list
             .update(cx, |list, _| list.set_overlay_surface());
         view
+    }
+
+    /// The overlay never shows removed text, so it also takes away the text of
+    /// removed messages its rows only quote.
+    fn drop_removed_quotes(
+        &mut self,
+        removed: &RemovedRows,
+        chat_state: &Entity<ChatState>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.overlay {
+            return;
+        }
+        let quoted = removed.quoted_ids(&chat_state.read(cx).messages);
+        let changed = self.canvas_list.update(cx, |list, cx| {
+            let changed = list.note_removed_messages(quoted);
+            if changed {
+                cx.notify();
+            }
+            changed
+        });
+        if changed {
+            self.mark_dirty_for(ChatViewDirtyReason::ChatStateEvent);
+            cx.notify();
+        }
     }
 
     /// Width of the message canvas inside a view `width` wide.
@@ -806,9 +832,11 @@ impl ChatView {
         is_active_split: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        let channel_rows = (self.overlay && self.is_filtered()).then(|| Arc::clone(&messages));
         let messages = self.filtered_messages(messages);
         let messages = self.paced_messages(messages, cx);
         let changed = self.canvas_list.update(cx, |list, cx| {
+            let quotes_changed = list.set_channel_rows(channel_rows);
             let old_q = crate::components::chat::canvas_renderer::layout::quantize_width(
                 list.container_width,
             );
@@ -836,22 +864,19 @@ impl ChatView {
                 list.invalidate_local_layouts();
             }
 
-            if msg_changed
+            let changed = msg_changed
+                || quotes_changed
                 || width_changed
                 || height_changed
                 || highlights_changed
-                || timestamp_changed
-            {
+                || timestamp_changed;
+            if changed {
                 crate::backend::metrics::record_ui_notify_source(
                     "chat_view.sync_canvas_list_state.changed",
                 );
                 cx.notify();
             }
-            msg_changed
-                || width_changed
-                || height_changed
-                || highlights_changed
-                || timestamp_changed
+            changed
         });
         if changed {
             self.mark_dirty_for(ChatViewDirtyReason::CanvasStateSync);

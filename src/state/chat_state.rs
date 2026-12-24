@@ -12,7 +12,8 @@ pub enum ChatStateEvent {
     Added,
     Replaced,
     Retokenized,
-    /// Rows a moderator removed, for splits showing rows the channel dropped.
+    /// Rows a moderator removed, for views that show or quote messages the
+    /// channel's list does not hold.
     RowsRemoved(RemovedRows),
     UserDecorationsChanged {
         user_login: Arc<str>,

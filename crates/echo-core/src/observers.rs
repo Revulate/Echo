@@ -23,8 +23,8 @@ pub enum ChannelEvent {
     /// Messages were retokenized (emotes loaded, need to refresh from CHAT_MESSAGES)
     MessagesRetokenized,
     /// A moderator removed rows. `MessagesRetokenized` follows for the rows the
-    /// channel's buffer holds; this one is for a split that shows older rows.
-    /// Sent only while a split filter is saved.
+    /// channel's buffer holds; this one is for views that show rows, or quote
+    /// messages, the buffer does not hold.
     RowsRemoved(RemovedRows),
     /// User-level decorations changed without changing message slots.
     UserDecorationsChanged {
