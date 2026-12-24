@@ -358,6 +358,22 @@ fn is_new<T>(
     }
 }
 
+/// The imported value of a single setting, unless Echo already uses it.
+fn changed_value<T: PartialEq>(
+    outcome: &mut ImportOutcome,
+    group: ImportGroup,
+    imported: Option<T>,
+    current: T,
+) -> Option<T> {
+    let imported = imported?;
+    if imported == current {
+        outcome.already_present[group.index()] += 1;
+        return None;
+    }
+    outcome.imported[group.index()] += 1;
+    Some(imported)
+}
+
 /// Convert the selected groups to Echo entries, leaving out what Echo already
 /// has and what Chatterino lists twice. Reads the current settings; changes
 /// nothing.
@@ -570,6 +586,23 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
             }
             tabs.push(tab);
         }
+    }
+
+    if selection.includes(ImportGroup::Overlay) {
+        collections.overlay_text_scale_percent = changed_value(
+            &mut outcome,
+            ImportGroup::Overlay,
+            plan.overlay
+                .text_scale_percent
+                .map(settings::clamp_overlay_text_scale_percent),
+            settings::get_overlay_text_scale_percent(),
+        );
+        collections.overlay_background_opacity_percent = changed_value(
+            &mut outcome,
+            ImportGroup::Overlay,
+            plan.overlay.background_opacity_percent,
+            settings::get_overlay_background_opacity_percent(),
+        );
     }
 
     if selection.includes(ImportGroup::Nicknames) {

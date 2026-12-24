@@ -6574,8 +6574,7 @@ pub fn import_custom_commands_from_json(json: &str) -> Result<usize, String> {
     Ok(count)
 }
 
-/// What an importer adds to the settings: entries appended to collections,
-/// and display options that are switched over.
+// What an importer adds to the settings: entries appended to collections,/n/// and display options and single settings that are switched over.
 #[derive(Clone, Debug, Default)]
 pub struct ImportedCollections {
     pub highlight_rules: Vec<HighlightRule>,
@@ -6587,6 +6586,8 @@ pub struct ImportedCollections {
     pub display_options: Vec<ImportedDisplayOption>,
     pub live_alert_channels: Vec<String>,
     pub logged_channels: Vec<String>,
+    pub overlay_text_scale_percent: Option<u16>,
+    pub overlay_background_opacity_percent: Option<u8>,
 }
 
 impl ImportedCollections {
@@ -6597,6 +6598,8 @@ impl ImportedCollections {
             && self.nicknames.is_empty()
             && self.custom_commands.is_empty()
             && self.mod_buttons.is_empty()
+            && self.overlay_text_scale_percent.is_none()
+            && self.overlay_background_opacity_percent.is_none()
             && self.live_alert_channels.is_empty()
             && self.logged_channels.is_empty()
             && self.display_options.is_empty()
@@ -6648,6 +6651,12 @@ fn extend_collections(settings: &mut AppSettings, additions: ImportedCollections
         additions.live_alert_channels,
     );
     extend_channel_list(&mut settings.logged_channels, additions.logged_channels);
+    if let Some(percent) = additions.overlay_text_scale_percent {
+        settings.overlay_text_scale_percent = percent;
+    }
+    if let Some(percent) = additions.overlay_background_opacity_percent {
+        settings.overlay_background_opacity_percent = percent;
+    }
 }
 
 /// The live settings with `additions` appended, for writing to disk before
@@ -6676,6 +6685,7 @@ pub fn append_collections(additions: ImportedCollections) {
         broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
         broadcast_settings_event(SettingsEvent::AnimationPerformanceChanged);
     }
+    broadcast_settings_event(SettingsEvent::OverlaySettingsChanged);
     save_settings();
     super::live_alerts::ensure_polling();
 }
@@ -7604,17 +7614,17 @@ pub fn clear_overlay_window_position() {
 /// Smallest and largest overlay text size, in percent of chat's.
 pub const OVERLAY_TEXT_SCALE_PERCENT_RANGE: std::ops::RangeInclusive<u16> = 50..=300;
 
-pub fn get_overlay_text_scale_percent() -> u16 {
+pub fn clamp_overlay_text_scale_percent(percent: u16) -> u16 {
     let range = OVERLAY_TEXT_SCALE_PERCENT_RANGE;
-    SETTINGS
-        .lock_or_recover()
-        .overlay_text_scale_percent
-        .clamp(*range.start(), *range.end())
+    percent.clamp(*range.start(), *range.end())
+}
+
+pub fn get_overlay_text_scale_percent() -> u16 {
+    clamp_overlay_text_scale_percent(SETTINGS.lock_or_recover().overlay_text_scale_percent)
 }
 
 pub fn set_overlay_text_scale_percent(percent: u16) {
-    let range = OVERLAY_TEXT_SCALE_PERCENT_RANGE;
-    let percent = percent.clamp(*range.start(), *range.end());
+    let percent = clamp_overlay_text_scale_percent(percent);
     {
         let mut settings = SETTINGS.lock_or_recover();
         if settings.overlay_text_scale_percent == percent {

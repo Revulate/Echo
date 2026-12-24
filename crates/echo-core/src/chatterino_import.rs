@@ -48,6 +48,7 @@ pub enum ImportGroup {
     IgnoredPhrases,
     Nicknames,
     Filters,
+    Overlay,
     Commands,
     ModButtons,
     DisplayOptions,
@@ -56,7 +57,7 @@ pub enum ImportGroup {
 }
 
 impl ImportGroup {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 
     pub const ALL: [ImportGroup; Self::COUNT] = [
         ImportGroup::Tabs,
@@ -65,6 +66,7 @@ impl ImportGroup {
         ImportGroup::IgnoredPhrases,
         ImportGroup::Nicknames,
         ImportGroup::Filters,
+        ImportGroup::Overlay,
         ImportGroup::Commands,
         ImportGroup::ModButtons,
         ImportGroup::DisplayOptions,
@@ -84,6 +86,7 @@ impl ImportGroup {
             ImportGroup::IgnoredPhrases => "Ignored phrases",
             ImportGroup::Nicknames => "Nicknames",
             ImportGroup::Filters => "Filters",
+            ImportGroup::Overlay => "Overlay size and background",
             ImportGroup::Commands => "Custom commands",
             ImportGroup::ModButtons => "Moderation buttons",
             ImportGroup::DisplayOptions => "Chat display options",
@@ -101,6 +104,7 @@ impl ImportGroup {
             ImportGroup::IgnoredPhrases => "ignored-phrases",
             ImportGroup::Nicknames => "nicknames",
             ImportGroup::Filters => "filters",
+            ImportGroup::Overlay => "overlay",
             ImportGroup::Commands => "commands",
             ImportGroup::ModButtons => "mod-buttons",
             ImportGroup::DisplayOptions => "display-options",
@@ -127,6 +131,7 @@ impl ImportGroup {
             ImportGroup::IgnoredPhrases => ("ignored phrase", "ignored phrases"),
             ImportGroup::Nicknames => ("nickname", "nicknames"),
             ImportGroup::Filters => ("filter", "filters"),
+            ImportGroup::Overlay => ("overlay setting", "overlay settings"),
             ImportGroup::Commands => ("command", "commands"),
             ImportGroup::ModButtons => ("moderation button", "moderation buttons"),
             ImportGroup::DisplayOptions => ("display option", "display options"),
@@ -300,6 +305,13 @@ pub struct ImportedFilter {
     pub expression: String,
 }
 
+/// Overlay settings Chatterino wrote down; one left at its default is absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImportedOverlay {
+    pub text_scale_percent: Option<u16>,
+    pub background_opacity_percent: Option<u8>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportedCommand {
     /// Trigger, usually with its leading slash (`/hello`).
@@ -379,6 +391,7 @@ pub struct ImportPlan {
     pub ignored_phrases: Vec<ImportedIgnorePhrase>,
     pub nicknames: Vec<ImportedNickname>,
     pub filters: Vec<ImportedFilter>,
+    pub overlay: ImportedOverlay,
     pub commands: Vec<ImportedCommand>,
     pub mod_buttons: Vec<ImportedModButton>,
     pub display_options: Vec<ImportedDisplayOption>,
@@ -409,6 +422,10 @@ impl ImportPlan {
             ImportGroup::IgnoredPhrases => self.ignored_phrases.len(),
             ImportGroup::Nicknames => self.nicknames.len(),
             ImportGroup::Filters => self.filters.len(),
+            ImportGroup::Overlay => {
+                usize::from(self.overlay.text_scale_percent.is_some())
+                    + usize::from(self.overlay.background_opacity_percent.is_some())
+            }
             ImportGroup::Commands => self.commands.len(),
             ImportGroup::ModButtons => self.mod_buttons.len(),
             ImportGroup::DisplayOptions => self.display_options.len(),
@@ -873,6 +890,7 @@ fn parse_settings(plan: &mut ImportPlan, settings: &RawSettings) {
     parse_filters(plan, settings.filtering.as_ref());
     parse_mod_buttons(plan, settings.moderation.as_ref());
     parse_display_options(plan, settings.appearance.as_ref());
+    parse_overlay(plan, settings.appearance.as_ref());
     plan.live_alert_channels = parse_channel_list(
         plan,
         settings.notifications.as_ref(),
@@ -981,6 +999,21 @@ fn parse_display_options(plan: &mut ImportPlan, appearance: Option<&Value>) {
             format!("Changes: {}.", list.join(", ")),
         );
     }
+}
+
+fn parse_overlay(plan: &mut ImportPlan, appearance: Option<&Value>) {
+    let Some(overlay) = appearance.and_then(|appearance| appearance.get("overlay")) else {
+        return;
+    };
+    let number = |key: &str| overlay.get(key).and_then(Value::as_f64);
+    plan.overlay = ImportedOverlay {
+        // Chatterino clamps the factor to 0.2..=10 when it draws.
+        text_scale_percent: number("scaleFactor")
+            .map(|factor| (factor.clamp(0.2, 10.0) * 100.0).round() as u16),
+        // Stored as an alpha value, 0..=255.
+        background_opacity_percent: number("backgroundOpacity")
+            .map(|alpha| (alpha.clamp(0.0, 255.0) * 100.0 / 255.0).round() as u8),
+    };
 }
 
 fn parse_highlights(plan: &mut ImportPlan, highlighting: Option<&Value>) {
@@ -2363,6 +2396,42 @@ mod tests {
             assert!(plan.display_options.is_empty(), "{untouched}");
             assert_eq!(plan.notes_for(ImportGroup::DisplayOptions).count(), 0);
         }
+    }
+
+    #[test]
+    fn chatterino_import_converts_the_overlay_settings_it_finds() {
+        let overlay = |settings: &str| {
+            let plan = plan(Some(settings), None, None);
+            (plan.overlay, plan.count(ImportGroup::Overlay))
+        };
+        assert_eq!(
+            overlay(
+                r#"{"appearance": {"overlay": {"scaleFactor": 1.25, "backgroundOpacity": 128}}}"#
+            ),
+            (
+                ImportedOverlay {
+                    text_scale_percent: Some(125),
+                    background_opacity_percent: Some(50),
+                },
+                2
+            )
+        );
+        assert_eq!(
+            overlay(
+                r#"{"appearance": {"overlay": {"backgroundOpacity": 900, "scaleFactor": "x"}}}"#
+            ),
+            (
+                ImportedOverlay {
+                    text_scale_percent: None,
+                    background_opacity_percent: Some(100),
+                },
+                1
+            )
+        );
+        assert_eq!(
+            overlay(r#"{"appearance": {"theme": {"name": "Dark"}}}"#),
+            (ImportedOverlay::default(), 0)
+        );
     }
 
     #[test]
