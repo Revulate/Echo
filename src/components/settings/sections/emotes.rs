@@ -539,7 +539,8 @@ pub fn render_chat_emotes_more<T: 'static>(
                     ANIMATE_ONLY_WHEN_FOCUSED,
                     animate_only_when_focused,
                     defaults.animate_only_when_focused,
-                    "Hold animated emotes on their current frame while another app has focus",
+                    "Hold animated emotes on their current frame while another app has focus and the \
+                     stream overlay is closed",
                     stacked,
                     cx,
                     settings::set_animate_only_when_focused,

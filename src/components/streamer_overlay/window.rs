@@ -10,6 +10,7 @@ use crate::backend::hotkeys::{self, HotkeyAction, HotkeyMatchContext, MatchedHot
 use crate::backend::settings::{self, SettingsEvent};
 use crate::components::chat::ChatView;
 use crate::components::ui::{Button, ButtonSize, ButtonVariant, Retarget, SingletonWindow};
+use crate::managers::animation_focus;
 use crate::state::{AppState, ChatStateEvent, is_placeholder};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
@@ -82,6 +83,10 @@ impl OverlayTarget {
             follows_watching: true,
         })
     }
+}
+
+pub fn overlay_is_open() -> bool {
+    OVERLAY.is_open()
 }
 
 /// Whether the overlay is open on `channel`.
@@ -212,9 +217,13 @@ fn open_overlay_window(target: OverlayTarget, app_state: Entity<AppState>, cx: &
             cx.new(|cx| StreamerOverlay::new(channel, view_app_state, closed, window, cx))
         },
     );
-    if let Err(error) = opened {
-        crate::log_ui!(warn, "Failed to open the stream overlay: {error}");
-        release_overlay(&app_state, cx);
+    match opened {
+        // An open overlay lets animations run while Echo is out of focus.
+        Ok(_) => animation_focus::sync(cx),
+        Err(error) => {
+            crate::log_ui!(warn, "Failed to open the stream overlay: {error}");
+            release_overlay(&app_state, cx);
+        }
     }
 }
 
@@ -223,6 +232,7 @@ fn release_overlay(app_state: &Entity<AppState>, cx: &mut App) {
     OVERLAY.mark_closed();
     if !crate::backend::is_shutdown_started() {
         app_state.update(cx, |state, cx| state.set_overlay_channel(None, cx));
+        animation_focus::sync(cx);
     }
 }
 

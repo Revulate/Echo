@@ -271,7 +271,9 @@ flowchart TD
   "Animate only while Echo is focused" (`src/managers/animation_focus.rs`)
   holds the playback clock every animation picks its frame from
   (`animation_playback_time_ms`) and ends the animation wakers; the refresh
-  on refocus starts them again. Cache ages use the clock that never stops.
+  on refocus starts them again. An open stream overlay counts as focus: it is
+  watched while another app is in front. Cache ages use the clock that never
+  stops.
 - **Animation patching.** An animation tick patches the new emote or
   name-paint frame into the already presented scene
   (`Window::patch_animated_image` in the fork) instead of redrawing the
