@@ -17,9 +17,9 @@ standalone GPUI (`gpui_platform_windows`, `gpui_platform_linux`,
   from there. Standalone `zed-industries/gpui` does not ship `reqwest_client`,
   so Echo provides its own `EchoGpuiHttpClient`.
 - Patch series and expected source tree: `scripts/gpui-fork-patches.txt` lists
-  the patch files in `patches/` (25 files, 26 commits) in application order and
+  the patch files in `patches/` (26 files, 27 commits) in application order and
   records the `fork-tree` the series must produce
-  (`5b07a741243e65c671e48229938fbf54b6ad2e31`). The patch files are the source
+  (`fa38d4dba9389fa1294e6cdce3e2a7aa63915d4c`). The patch files are the source
   of record, so the fork is reconstructible from this repository plus the pinned
   upstream revision. The sections below describe each patch.
 - Wiring: the `[patch."https://github.com/zed-industries/gpui"]` section at the
@@ -479,7 +479,7 @@ the forwarded token to `xdg_activation_v1.activate` on Wayland, so the composito
 raises the window for the user's launch. X11, Windows, macOS, and compositors
 without `xdg_activation_v1` fall back to `activate`.
 
-### Frames on demand on Windows (`gpui-windows-frame-demand.patch`, `gpui-windows-frame-demand-tests.patch`)
+### Frames on demand on Windows (`gpui-windows-frame-demand.patch`, `gpui-windows-frame-demand-tests.patch`, `gpui-windows-single-invalidation.patch`)
 
 Upstream's Windows backend invalidated every window on every vsync, so each
 window got a `WM_PAINT` and ran GPUI's frame callback at the display rate even
@@ -534,6 +534,13 @@ Design:
   `InvalidateRect` themselves), as with a request on every vsync, where a
   `WM_PAINT` was nearly always pending. Otherwise the vsync thread paces the
   window, so it still draws at most about once per refresh period.
+- Until such a `WM_PAINT` runs, it serves every later request from the UI thread
+  too. `FrameDemand` remembers that it is outstanding, so a tick that patches N
+  animated images makes one round of visibility queries and one `RedrawWindow`
+  instead of 2N. A request in that state still clears a deferred deadline.
+  `draw_window` drops the flag before any early return, because each of them
+  consumes the paint, and hiding or minimizing the window drops it as well. A
+  draw deferred by re-entrancy always leaves its retry to the vsync thread.
 
 Safety frame: every second each visible window is invalidated anyway. A demand
 source that bypasses the paths above therefore shows up as an update in
@@ -598,7 +605,8 @@ Unit tests (`vsync_worker::tests`, `window::tests`,
 frames and which requests override them, immediate-paint pacing, ungated
 windows, restores and requests racing with the thread parking, how long the
 thread parks for a deferred frame, which windows a safety frame reaches, a failed
-invalidation, and a present-only frame requesting no further one.
+invalidation, and a present-only frame requesting no further one. They also cover
+requests that share an outstanding paint, and a draw deferred while serving one.
 
 Not verified on hardware: a precision touchpad (Direct Manipulation status
 timing, tap cost, the transform reset), IME composition, OLE drag and drop,
@@ -675,7 +683,8 @@ what it evicts.
 `patch_animated_image` calls both `schedule_frame` and `wake_platform`. The wake
 is not redundant: without it a patch waits for the deadline of a frame deferred
 by throttling, and the title-bar logo's 10 fps pulse holds every animated emote
-in the window to about 10 fps.
+in the window to about 10 fps. On Windows the second call finds the paint the
+first one asked for outstanding and makes no system call.
 
 ### High-resolution short timers (`gpui-windows-high-resolution-timers.patch`)
 

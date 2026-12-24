@@ -1,0 +1,236 @@
+From e744a1b752ff2669613f19f7d2efaf15ed79b3f2 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Wed, 23 Dec 2026 19:18:08 -0700
+Subject: [PATCH] perf(gpui_platform_windows): invalidate a window once per
+ outstanding paint
+
+Demand that arrives on the UI thread more than a refresh period after the last
+paint invalidates the window at once and uses up the demand. Only the paint
+itself moved the time of the last paint, so every further request before it
+started the same work again: IsWindowVisible, IsIconic, DwmGetWindowAttribute
+and RedrawWindow. `patch_animated_image` makes two requests per image, so N
+images changing in one tick did it 2N times for a single WM_PAINT.
+
+`FrameDemand` now remembers that a paint the UI thread asked for is
+outstanding. Requests until then clear a deferred deadline, as before, and are
+left to that paint. The flag is dropped as soon as the window handles a paint,
+before any early return, and when the window is hidden or minimized.
+
+A draw deferred by re-entrancy now always leaves its retry to the vsync worker.
+Requesting it normally could invalidate the window immediately, which is the
+nested WM_PAINT loop that validating the region is there to avoid.
+---
+ .../gpui_platform_windows/src/vsync_worker.rs | 58 ++++++++++++++++++-
+ crates/gpui_platform_windows/src/window.rs    | 40 +++++++++++++
+ .../src/window/events.rs                      | 10 +++-
+ 3 files changed, 106 insertions(+), 2 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/vsync_worker.rs b/crates/gpui_platform_windows/src/vsync_worker.rs
+index 4b4a1dd5..32fd8b80 100644
+--- a/crates/gpui_platform_windows/src/vsync_worker.rs
++++ b/crates/gpui_platform_windows/src/vsync_worker.rs
+@@ -73,6 +73,10 @@ pub(crate) struct FrameDemand {
+     gated: AtomicBool,
+     /// When the window last started serving `WM_PAINT` (0 = never).
+     last_paint: AtomicU64,
++    /// The UI thread invalidated the window itself and its `WM_PAINT` has not
++    /// started. Only the UI thread sets and clears it, apart from
++    /// [`Self::restore_pending`].
++    invalidated: AtomicBool,
+ }
+ 
+ impl Default for FrameDemand {
+@@ -88,6 +92,7 @@ impl FrameDemand {
+             not_before: AtomicU64::new(0),
+             gated: AtomicBool::new(true),
+             last_paint: AtomicU64::new(0),
++            invalidated: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -95,6 +100,12 @@ impl FrameDemand {
+         self.pending.load(Ordering::Relaxed)
+     }
+ 
++    /// The window is handling a message that validates it, so demand from here
++    /// on needs an invalidation of its own.
++    pub(crate) fn paint_started(&self) {
++        self.invalidated.store(false, Ordering::SeqCst);
++    }
++
+     /// Records that the window started serving a `WM_PAINT`.
+     pub(crate) fn painting(&self, now: Instant) {
+         self.last_paint.store(encode_time(now), Ordering::SeqCst);
+@@ -102,8 +113,16 @@ impl FrameDemand {
+ 
+     /// Marks immediate demand, overriding any deferred deadline. Returns `true`
+     /// when the window transitioned from not-due-now to due-now.
++    ///
++    /// While a `WM_PAINT` that the UI thread asked for is outstanding, that paint
++    /// serves this demand too: a burst of requests, such as one per animated
++    /// image that changed frame, invalidates the window once.
+     pub(crate) fn request(&self) -> bool {
+         let was_deferred = self.not_before.swap(0, Ordering::SeqCst) != 0;
++        if self.invalidated.load(Ordering::SeqCst) {
++            self.pending.store(false, Ordering::SeqCst);
++            return false;
++        }
+         let was_pending = self.pending.swap(true, Ordering::SeqCst);
+         !was_pending || was_deferred
+     }
+@@ -126,6 +145,7 @@ impl FrameDemand {
+ 
+     /// Restores demand after a failed invalidation without clearing a deadline.
+     pub(crate) fn restore_pending(&self) {
++        self.invalidated.store(false, Ordering::SeqCst);
+         self.pending.store(true, Ordering::Release);
+     }
+ 
+@@ -156,7 +176,11 @@ impl FrameDemand {
+         {
+             return false;
+         }
+-        self.pending.swap(false, Ordering::SeqCst)
++        let taken = self.pending.swap(false, Ordering::SeqCst);
++        if taken {
++            self.invalidated.store(true, Ordering::SeqCst);
++        }
++        taken
+     }
+ 
+     fn is_due(&self, now: Instant) -> bool {
+@@ -505,6 +529,7 @@ mod tests {
+         assert!(!demand.is_pending());
+ 
+         // Within a refresh period of the last paint: leave demand for vsync.
++        demand.paint_started();
+         demand.painting(now);
+         demand.request();
+         assert!(!demand.take_for_immediate_paint_with_interval(now + ms(8), interval));
+@@ -522,6 +547,37 @@ mod tests {
+         assert!(demand.take_for_immediate_paint_with_interval(now + ms(20), interval));
+     }
+ 
++    #[test]
++    fn requests_before_the_paint_share_one_invalidation() {
++        let now = Instant::now();
++        let ms = Duration::from_millis;
++        let demand = FrameDemand::new();
++        let take = || demand.take_for_immediate_paint_with_interval(now, ms(16));
++        assert!(demand.request() && take());
++        // The outstanding paint serves these.
++        assert!(!demand.request() && !demand.schedule() && !take());
++        assert_eq!(demand.on_vsync(true, false, now), IDLE);
++        // It also makes a deferred frame due.
++        demand.defer_until(now + ms(30));
++        assert!(!demand.request());
++        assert_eq!(demand.deferred_until(true), None);
++
++        // Demand from inside the paint needs a paint of its own.
++        demand.paint_started();
++        demand.painting(now);
++        assert!(demand.request() && !take());
++        assert_eq!(demand.on_vsync(true, false, now), DRAW);
++
++        // A failed invalidation leaves no paint to wait for.
++        let demand = FrameDemand::new();
++        let take = || demand.take_for_immediate_paint_with_interval(now, ms(16));
++        assert!(demand.request() && take());
++        demand.restore_pending();
++        assert!(demand.is_pending());
++        assert_eq!(demand.on_vsync(true, false, now), DRAW);
++        assert!(demand.request());
++    }
++
+     #[test]
+     fn ungated_windows_draw_on_every_presentable_vsync() {
+         let now = Instant::now();
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index f6ec4563..c79ec167 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -3024,6 +3024,46 @@ mod tests {
+         )?
+     }
+ 
++    #[test]
++    fn a_draw_deferred_after_an_immediate_invalidation_is_retried() -> anyhow::Result<()> {
++        use gpui::WindowBounds;
++        use std::rc::Rc;
++
++        let platform = Rc::new(crate::WindowsPlatform::for_window_tests()?);
++        let worker = platform.install_vsync_for_test();
++        inspect_window_on(
++            platform.clone(),
++            WindowBounds::Windowed,
++            None,
++            async move |cx, _, _| {
++                let (_handle, hwnd, vsync) = open_idle_vsync_window(cx, &platform, &worker).await?;
++                let window = platform.window_for_test(hwnd).unwrap();
++                // Longer than a refresh period, so the window invalidates itself.
++                std::thread::sleep(Duration::from_millis(50));
++                window.request_vsync_frame();
++                anyhow::ensure!(is_invalidated(hwnd), "the window was not invalidated");
++                window.request_vsync_frame();
++                anyhow::ensure!(
++                    !window.state.frame_demand.is_pending(),
++                    "a second request did not wait for the outstanding paint"
++                );
++                let drawing = window.resources.draw_coordinator.try_begin_draw().unwrap();
++                let woken = worker.woken_by(|| paint(hwnd).unwrap());
++                drop(drawing);
++                anyhow::ensure!(woken, "a deferred draw did not wake vsync");
++                anyhow::ensure!(
++                    !is_invalidated(hwnd),
++                    "a deferred draw left the window invalid"
++                );
++                anyhow::ensure!(
++                    request_frames(&vsync, &worker) && is_invalidated(hwnd),
++                    "a deferred draw was not retried"
++                );
++                serve_vsync_until_idle(&vsync, &worker, hwnd)
++            },
++        )?
++    }
++
+     #[test]
+     fn a_touchpad_interaction_requests_frames_until_it_ends() -> anyhow::Result<()> {
+         use gpui::WindowBounds;
+diff --git a/crates/gpui_platform_windows/src/window/events.rs b/crates/gpui_platform_windows/src/window/events.rs
+index 70391d19..cd796ea2 100644
+--- a/crates/gpui_platform_windows/src/window/events.rs
++++ b/crates/gpui_platform_windows/src/window/events.rs
+@@ -1491,6 +1491,9 @@ impl WindowsWindowInner {
+     // update completes, as activation does. The state is read at delivery so
+     // a burst of messages collapses to the final value.
+     fn report_visibility(self: &Rc<Self>) {
++        // A window hidden or minimized with a paint outstanding may never get
++        // it, so stop counting on that paint.
++        self.state.frame_demand.paint_started();
+         if self.state.last_visibility.get().is_none() {
+             return;
+         }
+@@ -1663,6 +1666,8 @@ impl WindowsWindowInner {
+ 
+     #[inline]
+     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
++        // Before every early return below: they consume the outstanding paint too.
++        self.state.frame_demand.paint_started();
+         let Some(_guard) = self.resources.draw_coordinator.try_begin_draw() else {
+             log::debug!("deferring re-entrant draw of window {handle:?}");
+             if force_render {
+@@ -1675,7 +1680,10 @@ impl WindowsWindowInner {
+             // deferred frame still gets drawn, at most one vsync late. A window
+             // that stops being presentable keeps the request until it is shown.
+             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+-            self.request_vsync_frame();
++            // Leave the invalidation to the vsync worker. An immediate one would
++            // put the window back into that loop.
++            self.state.frame_demand.request();
++            self.wake_vsync_if_shown();
+             return Some(0);
+         };
+         let mut request_frame = self.state.callbacks.request_frame.take()?;
+-- 
+2.56.1.windows.1
+
