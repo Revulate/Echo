@@ -7,6 +7,7 @@ use crate::backend::commands::helix::{AppliedModeration, ModerationReport};
 use crate::backend::ui_actions::{PendingFailedSend, SendDraftOrigin, push_pending_failed_send};
 use dashmap::DashMap;
 use futures_util::FutureExt;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -400,6 +401,35 @@ pub(crate) fn trim_error_detail(error: &str, max_chars: usize, empty_fallback: &
     }
 }
 
+/// Commands whose argument is data to pass on as typed, not text for chat.
+const LITERAL_ARGUMENT_COMMANDS: &[&str] = &[
+    "copy",
+    "debug-enable-logfile",
+    "debug-relaunch-with-logfile",
+    "delete",
+    "fakemsg",
+    "openurl",
+    "raw",
+    "themefile",
+    "themefile-export",
+];
+
+/// The text to send for a submission, with emoji shortcodes such as `:joy:`
+/// replaced. A code that names an emote usable in `channel` stays that emote.
+fn with_emoji_shortcodes(channel: &str, message: String) -> String {
+    if slash_command_token(&message)
+        .is_some_and(|command| LITERAL_ARGUMENT_COMMANDS.contains(&command.as_str()))
+    {
+        return message;
+    }
+    let is_emote =
+        |name: &str| crate::backend::emotes::get_emote_fast_case_sensitive(channel, name).is_some();
+    match crate::backend::emoji::replace_shortcodes(&message, is_emote) {
+        Cow::Borrowed(_) => message,
+        Cow::Owned(replaced) => replaced,
+    }
+}
+
 /// Send a message to a channel (async-friendly, spawns task)
 /// Returns immediately without blocking the UI thread
 pub fn send_message_async(channel: String, message: String) {
@@ -420,6 +450,7 @@ pub fn send_message_from_draft_async(
     }
     let send_auth = crate::backend::auth::capture_authenticated_user_resource();
     RUNTIME.spawn(async move {
+        let message = with_emoji_shortcodes(&channel, message);
         let result = match send_auth {
             Some(auth) => crate::backend::irc::send_message_with_auth(&channel, &message, auth).await,
             None => Err("No authenticated Twitch account was ready when this message was submitted. Log in and try again.".into()),
@@ -459,6 +490,7 @@ pub fn send_message_or_command_from_draft_async(
         let message = crate::backend::commands::expand_custom_command(&channel, &message)
             .await
             .unwrap_or(message);
+        let message = with_emoji_shortcodes(&channel, message);
         let (result, moderation) = match crate::backend::commands::helix::execute_typed_moderation_command(
             &channel,
             &message,
@@ -625,6 +657,7 @@ pub fn send_reply_from_draft_async(
     }
     let send_auth = crate::backend::auth::capture_authenticated_user_resource();
     RUNTIME.spawn(async move {
+        let message = with_emoji_shortcodes(&channel, message);
         let result = match send_auth {
             Some(auth) => crate::backend::irc::send_reply_with_auth(
                 &channel, &message, &reply_to_msg_id, &reply_to_user, auth
@@ -1930,6 +1963,22 @@ pub fn clear_all_activity() -> bool {
     let had_events = !crate::backend::components::event_notification::recent_events(1).is_empty();
     crate::backend::components::event_notification::clear_recent_events();
     had_mentions || whispers || had_events
+}
+
+#[cfg(test)]
+mod emoji_shortcode_tests {
+    use super::with_emoji_shortcodes;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn shortcodes_are_replaced_in_chat_text_but_not_in_literal_arguments() {
+        let send = |text: &str| with_emoji_shortcodes("shortcode-channel", text.to_string());
+        assert_eq!(send("nice :joy:"), "nice 😂");
+        assert_eq!(send("/me :joy:"), "/me 😂");
+        assert_eq!(send("/w viewer :joy:"), "/w viewer 😂");
+        assert_eq!(send("/RAW PRIVMSG #a : :joy:"), "/RAW PRIVMSG #a : :joy:");
+        assert_eq!(send("/copy :joy:"), "/copy :joy:");
+    }
 }
 
 #[cfg(test)]

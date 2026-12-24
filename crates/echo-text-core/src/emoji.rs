@@ -5,6 +5,7 @@
 //!
 //! Uses the `emojis` crate for O(1) emoji lookup (Unicode 17.0 support).
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use smallvec::SmallVec;
@@ -253,12 +254,106 @@ pub fn parse_emoji(text: &str, style: &EmojiStyle) -> SmallVec<[TextSegment; 4]>
 }
 
 // ============================================================================
+// Shortcodes
+// ============================================================================
+
+/// Replace `:shortcode:` words such as `:joy:` with their emoji.
+///
+/// Only a word made of nothing but codes counts, so times and URLs keep their
+/// colons. Unknown codes stay as typed, and so does every code that `is_emote`
+/// names, since chat already shows a picture for those.
+pub fn replace_shortcodes(text: &str, is_emote: impl Fn(&str) -> bool) -> Cow<'_, str> {
+    if text.bytes().filter(|byte| *byte == b':').nth(1).is_none() {
+        return Cow::Borrowed(text);
+    }
+
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut word_start = 0;
+    for word in text.split(char::is_whitespace) {
+        if let Some(replaced) = replace_shortcode_word(word, &is_emote) {
+            out.push_str(&text[copied..word_start]);
+            out.push_str(&replaced);
+            copied = word_start + word.len();
+        }
+        word_start += word.len();
+        word_start += text[word_start..].chars().next().map_or(0, char::len_utf8);
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
+}
+
+/// `word` with its codes replaced, or `None` when nothing in it changes.
+fn replace_shortcode_word(word: &str, is_emote: &impl Fn(&str) -> bool) -> Option<String> {
+    if !word.starts_with(':') || is_emote(word) {
+        return None;
+    }
+    let mut out = String::new();
+    let mut replaced = false;
+    let mut rest = word;
+    while !rest.is_empty() {
+        let name = rest.strip_prefix(':')?;
+        let name = &name[..name.find(':')?];
+        let is_code = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '+' | '-');
+        if name.is_empty() || !name.chars().all(is_code) {
+            return None;
+        }
+        let (code, tail) = rest.split_at(name.len() + 2);
+        match emojis::get_by_shortcode(name).filter(|_| !is_emote(code)) {
+            Some(emoji) => {
+                out.push_str(emoji.as_str());
+                replaced = true;
+            }
+            None => out.push_str(code),
+        }
+        rest = tail;
+    }
+    replaced.then_some(out)
+}
+
+// ============================================================================
 // Tests
 // ============================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcodes_become_emoji_only_as_whole_words() {
+        let replace = |text| replace_shortcodes(text, |name| name == ":tf:" || name == ":fire:");
+        for (text, expected) in [
+            (":joy:", "😂"),
+            ("so  funny :joy:\u{a0}right", "so  funny 😂\u{a0}right"),
+            (":joy::joy:", "😂😂"),
+            (":joy::notacode:", "😂:notacode:"),
+            (":+1: :-1:", "👍 👎"),
+            (":fire: :joy:", ":fire: 😂"),
+        ] {
+            assert_eq!(replace(text), expected, "{text}");
+        }
+        for text in [
+            "",
+            "no codes",
+            "12:30:45",
+            "https://h:80/a:joy:",
+            ":notacode:",
+            ":tf:",
+            ":joy:!",
+            "a:joy:",
+            "::",
+            ": joy :",
+            ":é:joy:",
+        ] {
+            assert!(
+                matches!(replace(text), Cow::Borrowed(same) if same == text),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn test_parse_emoji_basic() {
