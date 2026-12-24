@@ -1,0 +1,111 @@
+From 53ccd944614f97c5a90474383ec228632f83f9a8 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Wed, 23 Dec 2026 19:16:55 -0700
+Subject: [PATCH] test(gpui_platform_windows): cover the deferred-frame park
+ and safety frames
+
+Two behaviours of the frame-demand worker had no test. An idle worker parks
+until the next deferred frame is due, not for the full idle check, and a
+safety frame reaches presentable windows only, without using up a deferred
+frame.
+---
+ .../gpui_platform_windows/src/vsync_worker.rs | 26 +++++++++++
+ crates/gpui_platform_windows/src/window.rs    | 45 +++++++++++++++++++
+ 2 files changed, 71 insertions(+)
+
+diff --git a/crates/gpui_platform_windows/src/vsync_worker.rs b/crates/gpui_platform_windows/src/vsync_worker.rs
+index 07947b4f..4b4a1dd5 100644
+--- a/crates/gpui_platform_windows/src/vsync_worker.rs
++++ b/crates/gpui_platform_windows/src/vsync_worker.rs
+@@ -429,6 +429,32 @@ mod tests {
+         assert!(replacement.is_stopped());
+     }
+ 
++    #[test]
++    fn an_idle_worker_parks_until_the_deferred_frame_is_due() {
++        let ms = Duration::from_millis;
++        let worker = VsyncWorker::default();
++        let mut scans = Vec::new();
++        worker.run(
++            || panic!("an idle worker waited for a vblank"),
++            || Ok(None),
++            |_, _, _| {
++                let now = Instant::now();
++                scans.push(now);
++                (scans.len() < 2).then(|| VsyncScan {
++                    needs_vsync: false,
++                    next_deadline: Some(now + ms(30)),
++                })
++            },
++        );
++        // Generous upper bound for a loaded machine, but well under the 500 ms
++        // that a worker unaware of the deadline would park for.
++        let parked = scans[1] - scans[0];
++        assert!(
++            parked >= ms(25) && parked < ms(300),
++            "parked for {parked:?}"
++        );
++    }
++
+     const IDLE: VSyncWindowAction = VSyncWindowAction {
+         invalidate: false,
+         delivered: false,
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index f7d757ce..f6ec4563 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -2807,6 +2807,51 @@ mod tests {
+         )?
+     }
+ 
++    #[test]
++    fn a_safety_frame_reaches_only_presentable_windows() -> anyhow::Result<()> {
++        use gpui::{FrameRequestSource, WindowBounds};
++        use std::{rc::Rc, time::Duration};
++
++        let platform = Rc::new(crate::WindowsPlatform::for_window_tests()?);
++        let worker = platform.install_vsync_for_test();
++        inspect_window_on(
++            platform.clone(),
++            WindowBounds::Windowed,
++            None,
++            async move |cx, hidden, _| {
++                let (_handle, shown, vsync) =
++                    open_idle_vsync_window(cx, &platform, &worker).await?;
++                anyhow::ensure!(vsync.contains(hidden) && !super::is_window_presentable(hidden));
++                let scan = || {
++                    let mut invalidated = Vec::new();
++                    let scan = vsync.request_frames_with_safety(
++                        &worker,
++                        None,
++                        FrameRequestSource::LocalSchedule,
++                        true,
++                        |hwnd| {
++                            invalidated.push(hwnd);
++                            Ok(())
++                        },
++                    );
++                    (invalidated, scan)
++                };
++                let (invalidated, idle) = scan();
++                anyhow::ensure!(invalidated == [shown]);
++                anyhow::ensure!(!idle.needs_vsync && idle.next_deadline.is_none());
++
++                // A safety frame does not use up a deferred one.
++                let demand = &platform.window_for_test(shown).unwrap().state.frame_demand;
++                demand.defer_until(std::time::Instant::now() + Duration::from_secs(60));
++                let (invalidated, deferred) = scan();
++                anyhow::ensure!(invalidated == [shown]);
++                anyhow::ensure!(!deferred.needs_vsync && deferred.next_deadline.is_some());
++                anyhow::ensure!(demand.is_pending());
++                Ok(())
++            },
++        )?
++    }
++
+     #[test]
+     fn a_failed_invalidation_is_retried_on_the_next_vsync() -> anyhow::Result<()> {
+         use gpui::{FrameRequestSource, WindowBounds};
+-- 
+2.56.1.windows.1
+

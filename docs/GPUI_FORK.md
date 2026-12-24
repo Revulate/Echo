@@ -17,9 +17,9 @@ standalone GPUI (`gpui_platform_windows`, `gpui_platform_linux`,
   from there. Standalone `zed-industries/gpui` does not ship `reqwest_client`,
   so Echo provides its own `EchoGpuiHttpClient`.
 - Patch series and expected source tree: `scripts/gpui-fork-patches.txt` lists
-  the patch files in `patches/` (24 files, 25 commits) in application order and
+  the patch files in `patches/` (25 files, 26 commits) in application order and
   records the `fork-tree` the series must produce
-  (`4db5cbe05eec13bb2f155cd74a500f1290845ba8`). The patch files are the source
+  (`5b07a741243e65c671e48229938fbf54b6ad2e31`). The patch files are the source
   of record, so the fork is reconstructible from this repository plus the pinned
   upstream revision. The sections below describe each patch.
 - Wiring: the `[patch."https://github.com/zed-industries/gpui"]` section at the
@@ -479,7 +479,7 @@ the forwarded token to `xdg_activation_v1.activate` on Wayland, so the composito
 raises the window for the user's launch. X11, Windows, macOS, and compositors
 without `xdg_activation_v1` fall back to `activate`.
 
-### Frames on demand on Windows (`gpui-windows-frame-demand.patch`)
+### Frames on demand on Windows (`gpui-windows-frame-demand.patch`, `gpui-windows-frame-demand-tests.patch`)
 
 Upstream's Windows backend invalidated every window on every vsync, so each
 window got a `WM_PAINT` and ran GPUI's frame callback at the display rate even
@@ -596,7 +596,8 @@ should close that gap; it has not been driven since.
 Unit tests (`vsync_worker::tests`, `window::tests`,
 `animated_image_patch_tests::a_patch_wakes_the_frame_source`) cover deferred
 frames and which requests override them, immediate-paint pacing, ungated
-windows, restores and requests racing with the thread parking, a failed
+windows, restores and requests racing with the thread parking, how long the
+thread parks for a deferred frame, which windows a safety frame reaches, a failed
 invalidation, and a present-only frame requesting no further one.
 
 Not verified on hardware: a precision touchpad (Direct Manipulation status
