@@ -251,6 +251,21 @@ const COLLAPSE_ASCII_ART: SettingDescriptor = SettingDescriptor {
     disclosures: &["chat-more-reading"],
 };
 
+const MESSAGE_LINE_LIMIT: SettingDescriptor = SettingDescriptor {
+    id: "chat.message-line-limit",
+    label: "Limit message height",
+    aliases: &[
+        "long messages",
+        "copypasta",
+        "collapse",
+        "tall message",
+        "lines",
+        "message height",
+    ],
+    control_id: "message-line-limit",
+    disclosures: &["chat-more-reading"],
+};
+
 const USERNAME_RIGHT_CLICK: SettingDescriptor = SettingDescriptor {
     id: "chat.username-right-click",
     label: "Username right click",
@@ -340,6 +355,7 @@ const COMPACT_SPLIT_HEADER: SettingDescriptor = SettingDescriptor {
 /// Chat › Message behavior.
 pub const CHAT_MESSAGE_BEHAVIOR_SETTINGS: &[SettingDescriptor] = &[
     COLLAPSE_ASCII_ART,
+    MESSAGE_LINE_LIMIT,
     USERNAME_RIGHT_CLICK,
     USERNAME_RIGHT_CLICK_MODIFIER_ACTION,
     USERNAME_RIGHT_CLICK_MODIFIER,
@@ -398,6 +414,7 @@ pub const CHAT_READING_MORE_SETTINGS: &[SettingDescriptor] = &[
     PAUSE_INDICATOR,
     MOUSE_SCROLL_SPEED,
     COLLAPSE_ASCII_ART,
+    MESSAGE_LINE_LIMIT,
     COMPACT_SPLIT_HEADER,
     USERNAME_RIGHT_CLICK,
     USERNAME_RIGHT_CLICK_MODIFIER_ACTION,
@@ -1063,6 +1080,7 @@ pub fn render_chat_reading_more<T: 'static>(
     let show_pause_indicator = crate::backend::settings::get_show_pause_indicator();
     let mouse_scroll = crate::backend::settings::get_mouse_scroll_multiplier();
     let collapse_ascii = crate::backend::settings::get_collapse_ascii_art();
+    let line_limit = crate::backend::settings::get_message_line_limit();
     let compact_header = crate::backend::settings::get_compact_split_header();
     let right_click = crate::backend::settings::get_username_right_click_behavior();
     let modifier_action = crate::backend::settings::get_username_right_click_modifier_behavior();
@@ -1076,6 +1094,7 @@ pub fn render_chat_reading_more<T: 'static>(
         .prepare(window, cx);
     let timestamp_literal_preset_select = ui.select("timestamp-literal-preset", cx);
     let pause_modifier_select = ui.select(CHAT_PAUSE_MODIFIER.control_id, cx);
+    let line_limit_select = ui.select(MESSAGE_LINE_LIMIT.control_id, cx);
     let right_click_select = ui.select(USERNAME_RIGHT_CLICK.control_id, cx);
     let modifier_action_select = ui.select(USERNAME_RIGHT_CLICK_MODIFIER_ACTION.control_id, cx);
     let right_click_modifier_select = ui.select(USERNAME_RIGHT_CLICK_MODIFIER.control_id, cx);
@@ -1115,6 +1134,7 @@ pub fn render_chat_reading_more<T: 'static>(
             ),
         );
     let message_modified = usize::from(collapse_ascii != defaults.collapse_ascii_art)
+        + usize::from(line_limit != defaults.message_line_limit)
         + usize::from(compact_header != defaults.compact_split_header)
         + super::chat_message_display_modified_count();
     let interaction_modified = usize::from(right_click != defaults.username_right_click_behavior)
@@ -1289,6 +1309,43 @@ pub fn render_chat_reading_more<T: 'static>(
                                     let value = defaults.collapse_ascii_art;
                                     setting_reset("reset-collapse-ascii-art", COLLAPSE_ASCII_ART.label, cx, move |cx| {
                                         crate::backend::settings::set_collapse_ascii_art(value);
+                                        cx.notify();
+                                    })
+                                }),
+                                stacked,
+                            ),
+                        ))
+                        .child(setting_target(
+                            MESSAGE_LINE_LIMIT,
+                            setting_row(
+                                MESSAGE_LINE_LIMIT.id,
+                                MESSAGE_LINE_LIMIT.label,
+                                Some("Cut longer messages short. Click the ellipsis to show the rest."),
+                                settings_select(
+                                    MESSAGE_LINE_LIMIT.control_id,
+                                    MESSAGE_LINE_LIMIT.label,
+                                    &[
+                                        SelectOption::new("0", "Never"),
+                                        SelectOption::new("2", "2 lines"),
+                                        SelectOption::new("3", "3 lines"),
+                                        SelectOption::new("4", "4 lines"),
+                                        SelectOption::new("5", "5 lines"),
+                                    ],
+                                    &line_limit.to_string(),
+                                    &line_limit_select,
+                                    cx,
+                                    |value, cx| {
+                                        if let Ok(lines) = value.parse() {
+                                            crate::backend::settings::set_message_line_limit(lines);
+                                            cx.notify();
+                                        }
+                                    },
+                                ),
+                                line_limit != defaults.message_line_limit,
+                                (line_limit != defaults.message_line_limit).then(|| {
+                                    let value = defaults.message_line_limit;
+                                    setting_reset("reset-message-line-limit", MESSAGE_LINE_LIMIT.label, cx, move |cx| {
+                                        crate::backend::settings::set_message_line_limit(value);
                                         cx.notify();
                                     })
                                 }),

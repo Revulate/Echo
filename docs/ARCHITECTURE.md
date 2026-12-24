@@ -421,6 +421,12 @@ renderer changes, check the relevant items:
 - reply-context rows at Compact, Normal and Cozy density and at font scale
   0.5 and 2.0: the reply line sits closer to its own message than to the one
   above, and clicking it still jumps to the parent;
+- with the message height limit on, a long message ends in an ellipsis on its
+  last line at any width; clicking it opens the message in that split only,
+  dragging or triple-clicking still copies the hidden text, and a search or
+  reply jump lands on the opened message;
+- with history fading on, plain, reply and animated-emote rows from before the
+  connection fade alike, and an animating emote stays faded between frames;
 - message deletions and chat clears with the same channel open in two
   splits, one of them hidden;
 - signed in as a moderator, on a channel with a pinned message: the header's

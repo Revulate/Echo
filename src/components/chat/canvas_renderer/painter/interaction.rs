@@ -450,7 +450,8 @@ impl CanvasMessageList {
             | HitboxKind::EmbedPreview { .. }
             | HitboxKind::MediaInspector { .. }
             | HitboxKind::AutomodAction { .. }
-            | HitboxKind::ModAction { .. } => Some(PendingTextClick {
+            | HitboxKind::ModAction { .. }
+            | HitboxKind::ExpandMessage => Some(PendingTextClick {
                 message_id: hitbox.message_id.to_string(),
                 kind: hitbox.kind.clone(),
                 x: window_pos.x.into(),
@@ -1020,6 +1021,12 @@ impl CanvasMessageList {
             HitboxKind::ModAction { label, command } => {
                 self.run_mod_button(&pending.message_id, &label, &command);
             }
+            HitboxKind::ExpandMessage => {
+                if self.expand_message_height(&pending.message_id) {
+                    crate::backend::metrics::record_ui_notify_source("canvas.expand_message");
+                    cx.notify();
+                }
+            }
             HitboxKind::MessageBackground { message_id } => {
                 self.expand_collapsed_row(&message_id, cx);
             }
@@ -1205,6 +1212,7 @@ fn cursor_for_hitbox(hitbox: Option<&hit_testing::ManagedHitbox>) -> CursorStyle
         Some(HitboxKind::ReplyIndicator { .. }) => CursorStyle::PointingHand,
         Some(HitboxKind::AutomodAction { .. }) => CursorStyle::PointingHand,
         Some(HitboxKind::ModAction { .. }) => CursorStyle::PointingHand,
+        Some(HitboxKind::ExpandMessage) => CursorStyle::PointingHand,
         Some(HitboxKind::Emoji { .. }) => CursorStyle::IBeam,
         None => CursorStyle::IBeam,
     }

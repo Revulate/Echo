@@ -94,6 +94,7 @@ static CACHED_USERNAME_RIGHT_CLICK_MODIFIER: AtomicU8 =
 static CACHED_SHOW_REPLY_BUTTON: AtomicBool = AtomicBool::new(false);
 static CACHED_SHOW_LAST_READ_INDICATOR: AtomicBool = AtomicBool::new(false);
 static CACHED_SHOW_REPLY_CONTEXT: AtomicBool = AtomicBool::new(true);
+static CACHED_MESSAGE_LINE_LIMIT: AtomicU8 = AtomicU8::new(0);
 /// Hot-path mirrors for per-frame render reads (zebra stripes, pause
 /// indicator). The render pass reads these once per split per frame and must
 /// not take the global settings mutex.
@@ -2268,6 +2269,9 @@ pub struct AppSettings {
     pub ask_before_paste_upload: bool,
 
     pub collapse_ascii_art: bool,
+    /// Lines a chat message may take before it is cut short, 2 to
+    /// [`MESSAGE_LINE_LIMIT_MAX`]; 0 shows every message in full.
+    pub message_line_limit: u8,
 
     pub show_pronouns: bool,
     pub show_follow_date: bool,
@@ -2989,6 +2993,7 @@ impl Default for AppSettings {
             allow_duplicate_messages: true,
             ask_before_paste_upload: true,
             collapse_ascii_art: true,
+            message_line_limit: 0,
             show_pronouns: true,
             show_follow_date: true,
             show_follower_count: true,
@@ -3590,6 +3595,10 @@ fn publish_cached_settings_snapshot(settings: &AppSettings) {
     CACHED_SHOW_REPLY_BUTTON.store(settings.show_reply_button, Ordering::Release);
     CACHED_SHOW_LAST_READ_INDICATOR.store(settings.show_last_read_indicator, Ordering::Release);
     CACHED_SHOW_REPLY_CONTEXT.store(settings.show_reply_context, Ordering::Release);
+    CACHED_MESSAGE_LINE_LIMIT.store(
+        clamp_message_line_limit(settings.message_line_limit),
+        Ordering::Release,
+    );
     CACHED_ALTERNATE_MESSAGE_BACKGROUNDS
         .store(settings.alternate_message_backgrounds, Ordering::Release);
     CACHED_SEPARATE_MESSAGES.store(settings.separate_messages, Ordering::Release);
@@ -8254,6 +8263,36 @@ pub fn set_collapse_ascii_art(enabled: bool) {
     }
     save_settings();
     bump_layout_settings_version();
+}
+
+/// Largest message height limit.
+pub const MESSAGE_LINE_LIMIT_MAX: u8 = 5;
+
+fn clamp_message_line_limit(lines: u8) -> u8 {
+    match lines {
+        0 => 0,
+        lines => lines.clamp(2, MESSAGE_LINE_LIMIT_MAX),
+    }
+}
+
+/// Lines a chat message may take before it is cut short; 0 is no limit.
+pub fn get_message_line_limit() -> u8 {
+    mirror(&CACHED_MESSAGE_LINE_LIMIT).load(Ordering::Acquire)
+}
+
+pub fn set_message_line_limit(lines: u8) {
+    let lines = clamp_message_line_limit(lines);
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings.message_line_limit == lines {
+            return;
+        }
+        settings.message_line_limit = lines;
+    }
+    CACHED_MESSAGE_LINE_LIMIT.store(lines, Ordering::Release);
+    save_settings();
+    bump_layout_settings_version();
+    broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
 }
 
 /// Check if pronouns should be shown in user cards

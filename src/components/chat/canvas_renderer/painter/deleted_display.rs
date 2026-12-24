@@ -7,6 +7,9 @@
 //! touching the other's layouts: a presentation change swaps in a derived row
 //! whose content fingerprint differs, and the shared layout cache keeps the
 //! two shapes apart.
+//!
+//! Rows the user opened past the message height limit go through the same
+//! projection, so they too open in one split only.
 
 use super::*;
 
@@ -20,6 +23,9 @@ pub(super) struct DeletedDisplayState {
     mode_override: Option<DeletedMessageMode>,
     /// Collapsed rows the user expanded; they keep the original text.
     revealed: FxHashSet<Arc<str>>,
+    /// Rows the user opened past the message height limit.
+    height_expanded: FxHashSet<Arc<str>>,
+    /// Bumped when either set above changes.
     reveal_epoch: u64,
     /// The shared snapshot as the split received it.
     source: Arc<Vec<Arc<ChatMessage>>>,
@@ -34,13 +40,29 @@ struct AppliedProjection {
     output: Arc<Vec<Arc<ChatMessage>>>,
 }
 
-/// A deleted row as one split paints it, kept so an unchanged row keeps its
-/// pointer identity from frame to frame.
+/// A row as one split paints it when that differs from the stored one, kept so
+/// an unchanged row keeps its pointer identity from frame to frame.
 struct DerivedRow {
     original: Arc<ChatMessage>,
-    /// `None` shows the row as if it were never removed.
-    presentation: Option<DeletedPresentation>,
+    display: RowDisplay,
     message: Arc<ChatMessage>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RowDisplay {
+    removal: RemovalDisplay,
+    height_expanded: bool,
+}
+
+/// What a split makes of a row's removal.
+#[derive(Clone, Copy, PartialEq)]
+enum RemovalDisplay {
+    /// The stored row already says it all.
+    AsStored,
+    Hidden,
+    /// As if it were never removed.
+    Ignored,
+    Marked(DeletedPresentation),
 }
 
 impl DeletedDisplayState {
@@ -48,6 +70,7 @@ impl DeletedDisplayState {
         Self {
             mode_override: None,
             revealed: FxHashSet::default(),
+            height_expanded: FxHashSet::default(),
             reveal_epoch: 0,
             source: Arc::new(Vec::new()),
             applied: None,
@@ -64,13 +87,13 @@ impl DeletedDisplayState {
             return Arc::clone(&applied.output);
         }
 
-        let output = if mode == DeletedMessageMode::Dim
-            || !self.source.iter().any(|msg| msg.flags.is_deleted)
-        {
+        let shows_removals_as_stored =
+            mode == DeletedMessageMode::Dim || !self.source.iter().any(|msg| msg.flags.is_deleted);
+        let output = if shows_removals_as_stored && self.height_expanded.is_empty() {
             self.derived.clear();
             Arc::clone(&self.source)
         } else {
-            self.project_deleted(mode)
+            self.project_rows(mode)
         };
         self.applied = Some(AppliedProjection {
             mode,
@@ -81,55 +104,69 @@ impl DeletedDisplayState {
         output
     }
 
-    fn project_deleted(&mut self, mode: DeletedMessageMode) -> Arc<Vec<Arc<ChatMessage>>> {
+    fn removal_display(&self, mode: DeletedMessageMode, msg: &ChatMessage) -> RemovalDisplay {
+        if !msg.flags.is_deleted {
+            return RemovalDisplay::AsStored;
+        }
+        match mode {
+            DeletedMessageMode::Dim => RemovalDisplay::AsStored,
+            DeletedMessageMode::Hide => RemovalDisplay::Hidden,
+            DeletedMessageMode::Strikethrough => {
+                RemovalDisplay::Marked(DeletedPresentation::Struck)
+            }
+            DeletedMessageMode::Disable => RemovalDisplay::Ignored,
+            DeletedMessageMode::Replace if self.revealed.contains(&msg.id) => {
+                RemovalDisplay::AsStored
+            }
+            DeletedMessageMode::Replace => RemovalDisplay::Marked(DeletedPresentation::Collapsed),
+        }
+    }
+
+    fn project_rows(&mut self, mode: DeletedMessageMode) -> Arc<Vec<Arc<ChatMessage>>> {
         let mut previous = std::mem::take(&mut self.derived);
+        let mut still_expanded = FxHashSet::default();
         let mut output = Vec::with_capacity(self.source.len());
         for msg in self.source.iter() {
-            if !msg.flags.is_deleted {
+            let height_expanded = self.height_expanded.contains(&msg.id);
+            if height_expanded {
+                still_expanded.insert(Arc::clone(&msg.id));
+            }
+            let display = RowDisplay {
+                removal: self.removal_display(mode, msg),
+                height_expanded,
+            };
+            if display.removal == RemovalDisplay::Hidden {
+                continue;
+            }
+            if display.removal == RemovalDisplay::AsStored && !height_expanded {
                 output.push(Arc::clone(msg));
                 continue;
             }
-            let presentation = match mode {
-                DeletedMessageMode::Dim => {
-                    output.push(Arc::clone(msg));
-                    continue;
-                }
-                DeletedMessageMode::Hide => continue,
-                DeletedMessageMode::Strikethrough => Some(DeletedPresentation::Struck),
-                DeletedMessageMode::Disable => None,
-                DeletedMessageMode::Replace => {
-                    if self.revealed.contains(&msg.id) {
-                        output.push(Arc::clone(msg));
-                        continue;
-                    }
-                    Some(DeletedPresentation::Collapsed)
-                }
-            };
             let row = match previous.remove(&msg.id) {
-                Some(row)
-                    if Arc::ptr_eq(&row.original, msg) && row.presentation == presentation =>
-                {
-                    row
-                }
+                Some(row) if Arc::ptr_eq(&row.original, msg) && row.display == display => row,
                 _ => DerivedRow {
                     original: Arc::clone(msg),
-                    presentation,
-                    message: Arc::new(derive_row(msg, presentation)),
+                    display,
+                    message: Arc::new(derive_row(msg, display)),
                 },
             };
             output.push(Arc::clone(&row.message));
             self.derived.insert(Arc::clone(&msg.id), row);
         }
+        // Rows that left the buffer take their expanded state with them.
+        self.height_expanded = still_expanded;
         Arc::new(output)
     }
 }
 
-/// The row a split paints for `msg` under `presentation`.
-fn derive_row(msg: &ChatMessage, presentation: Option<DeletedPresentation>) -> ChatMessage {
+/// The row a split paints for `msg` under `display`.
+fn derive_row(msg: &ChatMessage, display: RowDisplay) -> ChatMessage {
     let mut row = msg.clone();
-    match presentation {
-        None => row.flags.is_deleted = false,
-        Some(DeletedPresentation::Collapsed) => {
+    row.flags.height_expanded = display.height_expanded;
+    match display.removal {
+        RemovalDisplay::AsStored | RemovalDisplay::Hidden => {}
+        RemovalDisplay::Ignored => row.flags.is_deleted = false,
+        RemovalDisplay::Marked(DeletedPresentation::Collapsed) => {
             let slots = vec![MessageSlot::text(DELETED_MESSAGE_PLACEHOLDER)];
             row.structure_hash = compute_structure_hash(&slots);
             row.slots = slots.into();
@@ -139,7 +176,7 @@ fn derive_row(msg: &ChatMessage, presentation: Option<DeletedPresentation>) -> C
             row.reply_emote_offset = 0;
             row.flags.deleted_presentation = DeletedPresentation::Collapsed;
         }
-        Some(presentation) => row.flags.deleted_presentation = presentation,
+        RemovalDisplay::Marked(presentation) => row.flags.deleted_presentation = presentation,
     }
     row
 }
@@ -219,6 +256,38 @@ impl CanvasMessageList {
         true
     }
 
+    /// Show the whole of a message the height limit cut short, in this split.
+    pub(super) fn expand_message_height(&mut self, message_id: &str) -> bool {
+        let Some(original) = self.original_message(message_id) else {
+            return false;
+        };
+        if !self
+            .deleted_display
+            .height_expanded
+            .insert(Arc::clone(&original.id))
+        {
+            return false;
+        }
+        self.deleted_display.reveal_epoch += 1;
+        self.reproject_deleted_messages();
+        true
+    }
+
+    /// Open a message a jump is about to land on, unless it is known to show
+    /// in full already: what the jump looked for may be past the limit.
+    pub(super) fn expand_jump_target(&mut self, message_id: &str) {
+        if settings::get_message_line_limit() == 0 {
+            return;
+        }
+        let shows_in_full = self
+            .get_message(message_id)
+            .and_then(|msg| self.find_any_layout_for_message(&SharedString::from(&msg.id)))
+            .is_some_and(|layout| !layout.is_cut_short());
+        if !shows_in_full {
+            self.expand_message_height(message_id);
+        }
+    }
+
     /// The row as the backend stored it, for copy and reply actions that must
     /// not see a collapsed stand-in.
     pub(in crate::components::chat::canvas_renderer) fn original_message(
@@ -250,5 +319,52 @@ impl CanvasMessageList {
         if !Arc::ptr_eq(&projected, &self.message_model.messages) {
             self.apply_messages(projected);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn row(id: &str, is_deleted: bool) -> Arc<ChatMessage> {
+        let mut msg = ChatMessage {
+            id: Arc::from(id),
+            content: Arc::from("the original text"),
+            ..ChatMessage::default()
+        };
+        msg.flags.is_deleted = is_deleted;
+        Arc::new(msg)
+    }
+
+    #[test]
+    fn expanded_and_removed_rows_share_one_projection() {
+        let mut state = DeletedDisplayState::initial();
+        let source = Arc::new(vec![row("long", false), row("gone", true)]);
+        state.source = Arc::clone(&source);
+        assert!(Arc::ptr_eq(
+            &state.project(DeletedMessageMode::Dim),
+            &source
+        ));
+
+        for id in ["long", "gone"] {
+            state.height_expanded.insert(Arc::from(id));
+        }
+        state.reveal_epoch += 1;
+        let rows = state.project(DeletedMessageMode::Strikethrough);
+        assert!(rows.iter().all(|row| row.flags.height_expanded));
+        assert!(!rows[0].flags.is_deleted);
+        assert_eq!(
+            rows[1].flags.deleted_presentation,
+            DeletedPresentation::Struck
+        );
+        assert!(!source.iter().any(|row| row.flags.height_expanded));
+
+        // A new message leaves the derived rows' identity alone, and a row that
+        // left the buffer is forgotten.
+        state.source = Arc::new(vec![Arc::clone(&source[1]), row("new", false)]);
+        let next = state.project(DeletedMessageMode::Strikethrough);
+        assert!(Arc::ptr_eq(&next[0], &rows[1]));
+        assert_eq!(state.height_expanded.len(), 1);
     }
 }

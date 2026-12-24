@@ -269,6 +269,9 @@ pub struct MessageFlags {
     pub is_deleted: bool,
     /// Presentation of a deleted row; only read while `is_deleted` is set.
     pub deleted_presentation: DeletedPresentation,
+    /// The user opened this row in one split, so that split's copy of it is
+    /// exempt from the message height limit. Never set on the stored row.
+    pub height_expanded: bool,
     /// Twitch paid/elevated chat message.
     pub is_elevated_message: bool,
     /// Twitch Hype Chat / paid pinned chat message.

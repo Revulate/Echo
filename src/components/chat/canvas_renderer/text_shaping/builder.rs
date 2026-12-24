@@ -15,6 +15,26 @@ pub(super) enum LastTokenType {
     Link,
 }
 
+/// Drawn at the end of a message the height limit cut short.
+const CUT_SHORT_MARK: &str = "…";
+
+/// The lengths of everything a builder had collected when the last line the
+/// height limit allows was committed, and where that line ended.
+struct LineCut {
+    segments: usize,
+    shaped_lines: usize,
+    hitboxes: usize,
+    mention_highlights: usize,
+    pending_native_dimension_urls: usize,
+    failed_native_dimension_urls: usize,
+    animated_emote_count: u8,
+    current_line: u32,
+    line_y: f32,
+    line_height: f32,
+    /// Where the mark goes.
+    end_x: f32,
+}
+
 pub(super) struct PendingLayeredImage {
     pub(super) emote: LayeredEmote,
     pub(super) x: f32,
@@ -131,6 +151,16 @@ pub(super) struct LayoutBuilder<'a> {
     /// Where content starts after the timestamp column (and any mod buttons
     /// before it); wrapped lines indent here when timestamps are shown.
     pub(super) timestamp_column_end_x: f32,
+
+    /// Most lines of content this row may show; `None` shows all of it.
+    line_limit: Option<u32>,
+    /// Non-empty lines committed since the content started.
+    content_lines: u32,
+    /// Width the last allowed line keeps free for [`CUT_SHORT_MARK`], taken
+    /// off `right_boundary` while that line is being filled.
+    cut_mark_width: f32,
+    reserved_cut_mark_width: f32,
+    line_cut: Option<LineCut>,
 }
 
 impl<'a> LayoutBuilder<'a> {
@@ -189,6 +219,11 @@ impl<'a> LayoutBuilder<'a> {
             animated_emote_count: 0,
             cached_line_height,
             timestamp_column_end_x: MESSAGE_PADDING_LEFT + cached_timestamp_width + TIMESTAMP_GAP,
+            line_limit: None,
+            content_lines: 0,
+            cut_mark_width: 0.0,
+            reserved_cut_mark_width: 0.0,
+            line_cut: None,
         }
     }
 
@@ -204,6 +239,87 @@ impl<'a> LayoutBuilder<'a> {
         self.line_start_x = self.current_x;
         self.content_started = true;
         self.source_content_start = self.source_offset;
+    }
+
+    /// Show at most `lines` lines of the content that follows. The rest is
+    /// still laid out so `source_text` stays whole for copying;
+    /// [`Self::finish_line_limit`] then drops its geometry.
+    pub(super) fn limit_content_lines(&mut self, lines: u32) {
+        self.line_limit = Some(lines);
+        self.cut_mark_width = self.measure_text_width(CUT_SHORT_MARK, false);
+    }
+
+    /// Apply the line limit once the content is complete. Returns whether the
+    /// row was cut short.
+    pub(super) fn finish_line_limit(&mut self) -> bool {
+        self.right_boundary += std::mem::take(&mut self.reserved_cut_mark_width);
+        self.line_limit = None;
+        let Some(cut) = self.line_cut.take() else {
+            return false;
+        };
+        self.flush_text_segment();
+        self.flush_layered_emote();
+        self.commit_line();
+        if self.segments.len() == cut.segments {
+            return false;
+        }
+
+        self.segments.truncate(cut.segments);
+        self.shaped_lines.truncate(cut.shaped_lines);
+        self.hitboxes.truncate(cut.hitboxes);
+        self.mention_highlights.truncate(cut.mention_highlights);
+        self.pending_native_dimension_urls
+            .truncate(cut.pending_native_dimension_urls);
+        self.failed_native_dimension_urls
+            .truncate(cut.failed_native_dimension_urls);
+        self.animated_emote_count = cut.animated_emote_count;
+        self.current_line = cut.current_line;
+        self.current_y = cut.line_y + cut.line_height;
+        self.line_hitbox_start_idx = self.hitboxes.len();
+        self.line_mention_highlight_start_idx = self.mention_highlights.len();
+        self.add_cut_mark(&cut);
+        true
+    }
+
+    /// The muted ellipsis that ends a cut row. It is no part of the source
+    /// text, and everything from it to the right edge opens the message.
+    fn add_cut_mark(&mut self, cut: &LineCut) {
+        let x = cut
+            .end_x
+            .min(self.right_boundary - self.cut_mark_width)
+            .max(MESSAGE_PADDING_LEFT);
+        let run = text_run_intern::gpui_run_from_data(&TextRunData::new(
+            CUT_SHORT_MARK.len(),
+            colors::text_muted(),
+        ));
+        self.segments.push(LayoutSegment::Text {
+            line_idx: self.shaped_lines.len(),
+            x,
+            y: cut.line_y + (cut.line_height - echo_chat_render::layout::text_height()).max(0.0),
+            width: self.cut_mark_width,
+            height: cut.line_height,
+        });
+        self.shaped_lines.push(ShapedLineData {
+            text: CUT_SHORT_MARK.into(),
+            gpui_runs_hash: hash_gpui_text_runs(std::slice::from_ref(&run)),
+            gpui_runs: SmallVec::from_elem(run, 1),
+            char_positions: SmallVec::new(),
+            visual_char_positions: Vec::new(),
+            visual_to_logical: Vec::new(),
+            source_start_char: self.source_offset,
+            source_len_chars: 0,
+            seventv_paint: None,
+        });
+        self.hitboxes.push(HitboxRegion {
+            bounds: Bounds::new(
+                point(px(x), px(cut.line_y)),
+                size(
+                    px((self.right_boundary - x).max(self.cut_mark_width)),
+                    px(cut.line_height),
+                ),
+            ),
+            kind: HitboxKind::ExpandMessage,
+        });
     }
 
     /// Whether nothing has been placed on the current content line yet.
@@ -846,10 +962,35 @@ impl<'a> LayoutBuilder<'a> {
 
         self.segments.extend(new_segments);
 
+        let line_y = self.current_y;
         self.current_y += actual_height;
 
         self.line_hitbox_start_idx = self.hitboxes.len();
         self.line_mention_highlight_start_idx = self.mention_highlights.len();
+
+        if self.content_started {
+            self.content_lines += 1;
+        }
+        if self.line_limit == Some(self.content_lines) && self.line_cut.is_none() {
+            let gap = if self.last_token_type == LastTokenType::Emote {
+                self.cut_mark_width * 0.5
+            } else {
+                0.0
+            };
+            self.line_cut = Some(LineCut {
+                segments: self.segments.len(),
+                shaped_lines: self.shaped_lines.len(),
+                hitboxes: self.hitboxes.len(),
+                mention_highlights: self.mention_highlights.len(),
+                pending_native_dimension_urls: self.pending_native_dimension_urls.len(),
+                failed_native_dimension_urls: self.failed_native_dimension_urls.len(),
+                animated_emote_count: self.animated_emote_count,
+                current_line: self.current_line,
+                line_y,
+                line_height: actual_height,
+                end_x: self.current_x + gap,
+            });
+        }
     }
 
     /// Wrap to next line
@@ -891,6 +1032,11 @@ impl<'a> LayoutBuilder<'a> {
         self.commit_line();
 
         self.current_line += 1;
+
+        if self.line_limit == Some(self.content_lines + 1) && self.reserved_cut_mark_width == 0.0 {
+            self.reserved_cut_mark_width = self.cut_mark_width;
+            self.right_boundary -= self.cut_mark_width;
+        }
 
         self.last_emote_buffer_idx = None;
         self.last_media_height = None;

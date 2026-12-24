@@ -832,6 +832,11 @@ pub fn build_message_layout(
     // Walks `msg.slots` beside the render units so a text-shown emote can use
     // the text that was typed. Only the rule path advances it.
     let mut emote_slot_cursor = 0usize;
+    if let Some(lines) =
+        content_line_limit(settings::get_message_line_limit(), msg, layout.mod_buttons)
+    {
+        builder.limit_content_lines(lines);
+    }
     builder.monospace_text = ascii_art.uses_art_layout();
     const MAX_EMBEDS_PER_MESSAGE: usize = 2;
     let mut deferred_embeds: Vec<(
@@ -1144,6 +1149,12 @@ pub fn build_message_layout(
         }
     }
 
+    if builder.finish_line_limit() {
+        // The cards belong to links that may be past the cut; the opened
+        // message shows them.
+        deferred_embeds.clear();
+    }
+
     if msg.flags.is_automod && msg.flags.is_automod_pending {
         builder.flush_text_segment();
         let actions_width = builder.measure_text_width("  Allow    Deny", true);
@@ -1330,6 +1341,20 @@ pub fn build_message_layout(
 
     trace_guard.finish(&layout);
     layout
+}
+
+/// Lines of content `msg` may show under the height limit setting `limit`.
+/// Notices, held messages, rows with moderation buttons and rows the user
+/// opened show in full.
+fn content_line_limit(limit: u8, msg: &ChatMessage, mod_buttons: bool) -> Option<u32> {
+    let flags = &msg.flags;
+    let shows_in_full = limit == 0
+        || mod_buttons
+        || flags.height_expanded
+        || flags.is_system
+        || flags.is_usernotice
+        || flags.is_automod;
+    (!shows_in_full).then_some(u32::from(limit))
 }
 
 /// Whether a reply's text already names its parent, which happens when the
@@ -1870,6 +1895,84 @@ mod tests {
         )));
         assert_eq!(only_mention.source_text, "Tester: @Alice");
         assert_eq!(other_name.source_text, "Tester: @アリス @alicent hi");
+    }
+
+    #[test]
+    fn the_height_limit_cuts_long_content_and_keeps_its_text() {
+        let layout = |body: &str, width: f32, limit: Option<u32>| {
+            let right_boundary = width - MESSAGE_PADDING_RIGHT;
+            let mut builder =
+                LayoutBuilder::new_with_y_offset(right_boundary, true, 0.0, None, false);
+            builder.add_text_run("Tester: ", colors::text_primary(), true, false);
+            builder.flush_text_segment();
+            builder.mark_content_start();
+            if let Some(limit) = limit {
+                builder.limit_content_lines(limit);
+            }
+            for (index, part) in body.split('😀').enumerate() {
+                if index > 0 {
+                    builder.flush_text_segment();
+                    advance_before_emote_like(&mut builder, false, 40.0);
+                    builder.wrap_unless_fits(40.0);
+                    let source = builder.append_source_text_at_current_x("😀");
+                    let kind = ImageType::Emote {
+                        name: "wide".into(),
+                        tooltip_meta: None,
+                    };
+                    builder.add_image("wide", 40.0, 40.0, false, kind, Some(source));
+                    builder.advance(40.0);
+                    builder.last_token_type = LastTokenType::Emote;
+                }
+                push_wrapped_text_preserving_breaks(&mut builder, part, colors::text_primary());
+            }
+            let cut = builder.finish_line_limit();
+            let mut layout = CanvasMessageLayout::new("limited".to_string(), "test-channel");
+            assert_eq!(builder.right_boundary, right_boundary);
+            builder.finalize(&mut layout);
+            assert_eq!(layout.is_cut_short(), cut);
+            layout
+        };
+
+        let words = "several words of text 😀 ".repeat(30);
+        for (width, limit) in [(400.0, 2), (400.0, 5), (120.0, 2)] {
+            let full = layout(&words, width, None);
+            let cut = layout(&words, width, Some(limit));
+            assert!(full.line_count > limit && !full.is_cut_short());
+            assert!(cut.is_cut_short());
+            assert_eq!(cut.line_count, limit);
+            assert_eq!(cut.source_text, full.source_text);
+            assert!(cut.height < full.height);
+            let mark = cut.shaped_lines.last().expect("an ellipsis");
+            assert_eq!((mark.text.as_ref(), mark.source_len_chars), ("…", 0));
+            for segment in &cut.segments {
+                let (LayoutSegment::Text { x, y, width: w, .. }
+                | LayoutSegment::Image { x, y, width: w, .. }) = segment
+                else {
+                    panic!("unexpected segment {segment:?}");
+                };
+                assert!(x + w <= width - MESSAGE_PADDING_RIGHT + 0.5, "{segment:?}");
+                assert!(*y < cut.height, "{segment:?}");
+            }
+        }
+
+        // Content that ends on the last allowed line is not cut.
+        let fits = layout("first\nsecond", 400.0, Some(2));
+        assert_eq!(fits.line_count, 2);
+        assert!(!fits.is_cut_short());
+        assert_eq!(fits.source_text, "Tester: first\nsecond");
+    }
+
+    #[test]
+    fn only_closed_chat_messages_are_height_limited() {
+        let mut msg = ChatMessage::default();
+        assert_eq!(content_line_limit(0, &msg, false), None);
+        assert_eq!(content_line_limit(3, &msg, false), Some(3));
+        assert_eq!(content_line_limit(3, &msg, true), None);
+        msg.flags.height_expanded = true;
+        assert_eq!(content_line_limit(3, &msg, false), None);
+        msg.flags = Default::default();
+        msg.flags.is_system = true;
+        assert_eq!(content_line_limit(3, &msg, false), None);
     }
 
     /// A message under a long username with timestamps on, so wrapped lines

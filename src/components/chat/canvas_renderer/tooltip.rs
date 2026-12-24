@@ -266,7 +266,8 @@ pub fn estimate_tooltip_size_for_hitbox(kind: &HitboxKind) -> (f32, f32) {
         HitboxKind::MessageBackground { .. }
         | HitboxKind::Mention { .. }
         | HitboxKind::AutomodAction { .. }
-        | HitboxKind::ModAction { .. } => (0.0, 0.0),
+        | HitboxKind::ModAction { .. }
+        | HitboxKind::ExpandMessage => (0.0, 0.0),
     }
 }
 
@@ -282,7 +283,8 @@ pub fn hitbox_has_tooltip(kind: &HitboxKind) -> bool {
         HitboxKind::Mention { .. }
         | HitboxKind::MessageBackground { .. }
         | HitboxKind::AutomodAction { .. }
-        | HitboxKind::ModAction { .. } => false,
+        | HitboxKind::ModAction { .. }
+        | HitboxKind::ExpandMessage => false,
         HitboxKind::Emote { .. }
         | HitboxKind::LayeredEmote { .. }
         | HitboxKind::Badge { .. }
@@ -328,7 +330,8 @@ pub fn render_tooltip_content_for_hitbox(hovered: &HitboxKind) -> Option<AnyElem
         HitboxKind::Mention { .. }
         | HitboxKind::MessageBackground { .. }
         | HitboxKind::AutomodAction { .. }
-        | HitboxKind::ModAction { .. } => return None,
+        | HitboxKind::ModAction { .. }
+        | HitboxKind::ExpandMessage => return None,
     };
     Some(content)
 }
@@ -965,6 +968,7 @@ mod tests {
                 label: "ban".into(),
                 command: "/ban {user}".into(),
             },
+            HitboxKind::ExpandMessage,
         ];
         for kind in &silent {
             assert!(!hitbox_has_tooltip(kind), "{kind:?}");

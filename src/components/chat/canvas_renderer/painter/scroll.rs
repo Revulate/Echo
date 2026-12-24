@@ -583,6 +583,7 @@ impl CanvasMessageList {
 
     /// Scroll to a specific message by ID with flash highlight animation
     pub fn scroll_to_message(&mut self, message_id: &str, cx: &mut Context<Self>) -> bool {
+        self.expand_jump_target(message_id);
         let Some(idx) = self.get_message_index(message_id) else {
             return false;
         };

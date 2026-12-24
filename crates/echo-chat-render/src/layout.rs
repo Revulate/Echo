@@ -767,6 +767,13 @@ impl CanvasMessageLayout {
         false
     }
 
+    /// Whether the message height limit cut this row short.
+    pub fn is_cut_short(&self) -> bool {
+        self.hitbox_regions
+            .iter()
+            .any(|region| matches!(region.kind, HitboxKind::ExpandMessage))
+    }
+
     /// Whether any image in this layout still uses a fallback size that a
     /// decode would replace.
     #[inline]
@@ -826,6 +833,7 @@ pub fn message_content_fingerprint(msg: &echo_core::message::ChatMessage) -> u64
         flags.is_restricted,
         flags.is_monitored,
         flags.is_similar,
+        flags.height_expanded,
     ]
     .hash(&mut hasher);
     flags.deleted_presentation.hash(&mut hasher);
@@ -1609,6 +1617,9 @@ pub enum HitboxKind {
         label: SharedString,
         command: SharedString,
     },
+    /// Ellipsis of a row cut short by the message height limit. Clicking it
+    /// shows the whole message.
+    ExpandMessage,
 }
 
 // ============================================================================
