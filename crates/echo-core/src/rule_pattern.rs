@@ -69,7 +69,7 @@ impl RulePattern {
         {
             Ok(regex) => Engine::Linear(regex),
             Err(regex::Error::Syntax(message)) => {
-                if !needs_backtracking(&message) {
+                if !needs_backtracking(pattern, &message) {
                     return Err(RulePatternError::Invalid(last_reason(&message)));
                 }
                 Engine::Backtracking(BacktrackingPattern::new(pattern, case_sensitive)?)
@@ -189,10 +189,14 @@ impl BacktrackingPattern {
     }
 }
 
-/// Whether the linear engine turned a pattern down for syntax only the
-/// backtracking engine has.
-fn needs_backtracking(error: &str) -> bool {
-    error.contains("look-around") || error.contains("backreference")
+/// Whether the linear engine turned `pattern` down for look-around or a
+/// backreference. Its `error` names only the first thing it could not read,
+/// and calls a named backreference an unknown escape or flag.
+fn needs_backtracking(pattern: &str, error: &str) -> bool {
+    error.contains("look-around")
+        || error.contains("backreference")
+        || pattern.contains(r"\k")
+        || pattern.contains("(?P=")
 }
 
 /// The reason at the end of a compile error, without the echoed pattern and
@@ -236,6 +240,9 @@ mod tests {
         for (backtracking, matching, other) in [
             (r"(?<!\w)name(?!\w)", "hey NAME!", "renamed"),
             (r"(.)\1{5,}", "noooooooo", "nooo"),
+            (r"(?<c>.)\k<c>{5,}", "noooooooo", "nooo"),
+            (r"(?P<c>.)(?P=c){5,}", "noooooooo", "nooo"),
+            (r"(?<c>o)\k<c>(?!x)", "noo", "noox"),
             (r"^(?!.*https).*link", "a link", "a link https"),
             (r"(?<=@)echo", "@Echo hi", "echo"),
         ] {
@@ -304,6 +311,7 @@ mod tests {
             ("(", "unclosed group"),
             (r"(?<!x)(", "Opening parenthesis"),
             (r"(?>a)", "unrecognized flag"),
+            (r"a\k<missing>", "Invalid back reference"),
         ] {
             let error = RulePattern::new(bad, false).unwrap_err().to_string();
             assert!(error.contains(reason), "{bad}: {error}");
