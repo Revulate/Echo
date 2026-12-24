@@ -1,5 +1,6 @@
 //! Toggle switches and their painted track.
 
+use super::Callback;
 use super::SettingsMetrics;
 use super::focus::control_focus;
 use super::focus::keyboard_control;
@@ -50,21 +51,20 @@ fn toggle_track(is_on: bool, enabled: bool) -> impl IntoElement {
 ///
 /// The a11y action reaches the owning entity rather than the render closure's
 /// `Context`, because AccessKit handlers run with a bare `App`.
-fn switch_behavior<T: 'static, F: Fn(bool, &mut Context<T>) + 'static>(
+fn switch_behavior<T: 'static>(
     element: Stateful<Div>,
     label: Option<&str>,
     description: Option<&str>,
     is_on: bool,
     enabled: bool,
     cx: &mut Context<T>,
-    on_change: F,
+    on_change: Callback<T, bool>,
 ) -> Stateful<Div> {
     let surface = colors::settings_group_surface();
     let focus_id = Element::id(&element)
         .map(|id| format!("switch-{id:?}"))
         .unwrap_or_else(|| "switch".to_string());
     let focus = control_focus(&focus_id, cx);
-    let on_change = Rc::new(on_change);
     let pointer = Rc::clone(&on_change);
     let keyboard = Rc::clone(&on_change);
     let entity = cx.entity();
@@ -136,9 +136,19 @@ pub fn toggle_with_enabled<
     cx: &mut Context<T>,
     on_change: F,
 ) -> Stateful<Div> {
+    toggle_element(id.into(), is_on, enabled, cx, Rc::new(on_change))
+}
+
+fn toggle_element<T: 'static>(
+    id: SharedString,
+    is_on: bool,
+    enabled: bool,
+    cx: &mut Context<T>,
+    on_change: Callback<T, bool>,
+) -> Stateful<Div> {
     switch_behavior(
         div()
-            .id(id.into())
+            .id(id)
             .w(px(SettingsMetrics::TOGGLE_TRACK_WIDTH))
             .h(px(SettingsMetrics::TOGGLE_TARGET_HEIGHT))
             .flex_shrink_0()

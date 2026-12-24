@@ -1,5 +1,6 @@
 //! Select menus and menu buttons with the shared menu key contract.
 
+use super::Callback;
 use super::SettingsMetrics;
 use super::focus::settings_action_without_hover;
 use crate::components::ui::ButtonExt;
@@ -85,7 +86,15 @@ pub fn settings_select<T: 'static>(
     cx: &mut Context<T>,
     on_change: impl Fn(String, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
-    render_settings_choice_menu(id, label, options, Some(selected), state, cx, on_change)
+    render_settings_choice_menu(
+        id.into(),
+        label,
+        options,
+        Some(selected),
+        state,
+        cx,
+        Rc::new(on_change),
+    )
 }
 
 /// A compact action menu, retaining the shared select menu's focus and keys.
@@ -97,26 +106,32 @@ pub fn settings_menu_button<T: 'static>(
     cx: &mut Context<T>,
     on_activate: impl Fn(String, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
-    render_settings_choice_menu(id, label, options, None, state, cx, on_activate)
+    render_settings_choice_menu(
+        id.into(),
+        label,
+        options,
+        None,
+        state,
+        cx,
+        Rc::new(on_activate),
+    )
 }
 
 fn render_settings_choice_menu<T: 'static>(
-    id: impl Into<SharedString>,
+    id: SharedString,
     label: &str,
     options: &[SelectOption],
     selected: Option<&str>,
     state: &SettingsSelectState,
     cx: &mut Context<T>,
-    on_change: impl Fn(String, &mut Context<T>) + 'static,
+    on_change: Callback<T, String>,
 ) -> Stateful<Div> {
-    let id: SharedString = id.into();
     let is_open = state.is_open() && !options.is_empty();
     let selected_index =
         selected.and_then(|value| options.iter().position(|option| option.value == value));
     let display = selected_index.map_or(selected.unwrap_or(label), |index| {
         options[index].label.as_str()
     });
-    let on_change = Rc::new(on_change);
     let entity = cx.entity();
     state.nav.set_owner(entity.entity_id());
     let actions: Vec<MenuAction> = options

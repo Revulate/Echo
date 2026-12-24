@@ -9,6 +9,7 @@ pub(crate) use state::release_color_editors_for_host;
 pub use state::reset_color_editor_draft;
 pub use value::{ColorAlphaMode, setting_colors_match};
 
+use super::Callback;
 use super::SettingsMetrics;
 use super::focus::control_focus;
 use super::focus::keyboard_control;
@@ -52,14 +53,21 @@ pub struct ColorEditorOptions<'a> {
 /// The spectrum, hue, and opacity surfaces update continuously while dragging.
 /// Their backend setters use the shared debounced settings save path so live
 /// feedback does not translate into one disk write per pointer event.
-pub fn color_editor<T: 'static, F: Fn(Option<String>, &mut Context<T>) + Clone + 'static>(
+pub fn color_editor<T: 'static, F: Fn(Option<String>, &mut Context<T>) + 'static>(
     id_prefix: &str,
     persisted_value: Option<&str>,
     options: ColorEditorOptions<'_>,
     cx: &mut Context<T>,
     on_change: F,
 ) -> Stateful<Div> {
-    render_color_editor(id_prefix, persisted_value, options, None, cx, on_change)
+    render_color_editor(
+        id_prefix,
+        persisted_value,
+        options,
+        None,
+        cx,
+        Rc::new(on_change),
+    )
 }
 
 struct ColorSettingRow {
@@ -72,7 +80,7 @@ struct ColorSettingRow {
 }
 
 /// Compact trigger in the row; the spectrum and code editor span the group below.
-pub fn color_setting_row<T: 'static, F: Fn(Option<String>, &mut Context<T>) + Clone + 'static>(
+pub fn color_setting_row<T: 'static, F: Fn(Option<String>, &mut Context<T>) + 'static>(
     id: impl Into<SharedString>,
     label: &str,
     help: Option<&str>,
@@ -99,18 +107,20 @@ pub fn color_setting_row<T: 'static, F: Fn(Option<String>, &mut Context<T>) + Cl
         options,
         Some(row),
         cx,
-        on_change,
+        Rc::new(on_change),
     )
 }
 
-fn render_color_editor<T: 'static, F: Fn(Option<String>, &mut Context<T>) + Clone + 'static>(
+fn render_color_editor<T: 'static>(
     id_prefix: &str,
     persisted_value: Option<&str>,
     options: ColorEditorOptions<'_>,
     row: Option<ColorSettingRow>,
     cx: &mut Context<T>,
-    on_change: F,
+    on_change: Callback<T, Option<String>>,
 ) -> Stateful<Div> {
+    // One closure type for every editor, so the parts below compile once too.
+    let on_change = move |value, cx: &mut Context<T>| on_change(value, cx);
     let compact = row.is_some();
     let alpha_mode = options.alpha_mode;
     let key = color_editor_key(id_prefix, cx);

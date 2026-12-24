@@ -1,9 +1,9 @@
 //! Disclosure state, disclosures, summary disclosures and editor rows.
 
 use super::SettingsMetrics;
-use super::focus::control_focus;
 use super::focus::settings_action;
 use super::rows::setting_row;
+use crate::components::ui::menu::MenuAction;
 use crate::theme::colors;
 use crate::theme::tokens::Spacing;
 use gpui::prelude::FluentBuilder;
@@ -116,8 +116,29 @@ pub fn settings_disclosure_with_layout<T: 'static, C: IntoElement>(
     cx: &mut Context<T>,
     body: impl FnOnce(&mut Context<T>) -> C,
 ) -> Stateful<Div> {
-    let id: SharedString = id.into();
-    let expanded = state.is_expanded();
+    let body = state.is_expanded().then(|| body(cx).into_any_element());
+    disclosure_element(
+        id.into(),
+        label,
+        summary,
+        modified_count,
+        state,
+        stacked,
+        body,
+    )
+}
+
+/// A disclosure whose `body` was built because it is expanded.
+fn disclosure_element(
+    id: SharedString,
+    label: &str,
+    summary: Option<&str>,
+    modified_count: usize,
+    state: &SettingsDisclosureState,
+    stacked: bool,
+    body: Option<AnyElement>,
+) -> Stateful<Div> {
+    let expanded = body.is_some();
     let toggle = state.clone();
     let expand = state.clone();
     let collapse = state.clone();
@@ -225,7 +246,7 @@ pub fn settings_disclosure_with_layout<T: 'static, C: IntoElement>(
                     .child(if expanded { "▾" } else { "▸" }),
             ),
         )
-        .when(expanded, |root| {
+        .when_some(body, |root, body| {
             root.child(
                 div()
                     .id(SharedString::from(format!("{id}-body")))
@@ -235,7 +256,7 @@ pub fn settings_disclosure_with_layout<T: 'static, C: IntoElement>(
                     .flex_shrink_0()
                     .w_full()
                     .min_w_0()
-                    .child(body(cx)),
+                    .child(body),
             )
         })
 }
@@ -249,53 +270,44 @@ fn disclosure_modified_count(count: usize) -> Div {
         .child(format!("{count} modified"))
 }
 
-fn settings_summary_row_with_chevron<T: 'static>(
-    id: impl Into<SharedString>,
+fn settings_summary_row_with_chevron(
+    id: SharedString,
     label: &str,
     summary: &str,
     chevron: &'static str,
-    focus: Option<FocusHandle>,
-    cx: &mut Context<T>,
-    on_open: impl Fn(&mut Window, &mut Context<T>) + 'static,
+    focus: FocusHandle,
+    on_open: MenuAction,
 ) -> Stateful<Div> {
-    let entity = cx.entity();
-    let id = id.into();
-    let focus = focus.unwrap_or_else(|| control_focus(&id, cx));
-    settings_action(
-        id,
-        label,
-        Rc::new(move |window, cx| entity.update(cx, |_, cx| on_open(window, cx))),
-        focus,
-    )
-    .aria_description(SharedString::from(summary.to_string()))
-    .w_full()
-    .min_w_0()
-    .min_h(px(SettingsMetrics::ROW_MIN_HEIGHT))
-    .flex()
-    .items_center()
-    .gap(px(Spacing::SM))
-    .child(
-        div()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap(px(SettingsMetrics::LABEL_GAP))
-            .child(
-                div()
-                    .text_size(px(SettingsMetrics::ROW_LABEL_TEXT))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors::text_primary())
-                    .child(label.to_string()),
-            )
-            .child(
-                div()
-                    .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
-                    .text_color(colors::text_secondary())
-                    .child(summary.to_string()),
-            ),
-    )
-    .child(chevron)
+    settings_action(id, label, on_open, focus)
+        .aria_description(SharedString::from(summary.to_string()))
+        .w_full()
+        .min_w_0()
+        .min_h(px(SettingsMetrics::ROW_MIN_HEIGHT))
+        .flex()
+        .items_center()
+        .gap(px(Spacing::SM))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(SettingsMetrics::LABEL_GAP))
+                .child(
+                    div()
+                        .text_size(px(SettingsMetrics::ROW_LABEL_TEXT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors::text_primary())
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
+                        .text_color(colors::text_secondary())
+                        .child(summary.to_string()),
+                ),
+        )
+        .child(chevron)
 }
 
 /// Summary entry with a focus-safe, lazily mounted collection editor.
@@ -307,11 +319,22 @@ pub fn settings_summary_disclosure<T: 'static, C: IntoElement>(
     cx: &mut Context<T>,
     body: impl FnOnce(&mut Context<T>) -> C,
 ) -> Stateful<Div> {
-    let id = id.into();
+    let body = state.is_expanded().then(|| body(cx).into_any_element());
+    summary_disclosure_element(id.into(), label, summary, state, body)
+}
+
+/// A summary disclosure whose `body` was built because it is expanded.
+fn summary_disclosure_element(
+    id: SharedString,
+    label: &str,
+    summary: &str,
+    state: &SettingsDisclosureState,
+    body: Option<AnyElement>,
+) -> Stateful<Div> {
     let toggle = state.clone();
     let expand = state.clone();
     let collapse = state.clone();
-    let expanded = state.is_expanded();
+    let expanded = body.is_some();
     div()
         .id(id.clone())
         .w_full()
@@ -326,11 +349,10 @@ pub fn settings_summary_disclosure<T: 'static, C: IntoElement>(
                 label,
                 summary,
                 if expanded { "▾" } else { "▸" },
-                Some(state.trigger_focus.clone()),
-                cx,
-                move |window, cx| {
+                state.trigger_focus.clone(),
+                Rc::new(move |window, cx| {
                     toggle.set_expanded(!toggle.is_expanded(), window, cx);
-                },
+                }),
             )
             .aria_expanded(expanded)
             .on_a11y_action(AccessibleAction::Expand, move |_, window, cx| {
@@ -340,7 +362,7 @@ pub fn settings_summary_disclosure<T: 'static, C: IntoElement>(
                 collapse.set_expanded(false, window, cx);
             }),
         )
-        .when(expanded, |root| {
+        .when_some(body, |root, body| {
             root.child(
                 div()
                     .id(SharedString::from(format!("{id}-body")))
@@ -350,7 +372,7 @@ pub fn settings_summary_disclosure<T: 'static, C: IntoElement>(
                     .flex_shrink_0()
                     .w_full()
                     .min_w_0()
-                    .child(body(cx)),
+                    .child(body),
             )
         })
 }

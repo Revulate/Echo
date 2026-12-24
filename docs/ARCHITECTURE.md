@@ -486,6 +486,12 @@ since GPUI keeps one `.active(..)` style per element.
   state lives in `SettingsSurface::disclosure_state`
   (`src/components/settings/settings_surface.rs`); it lasts for the open
   settings session and is never saved.
+- Sections and widgets are generic over the view that hosts them. The modal and
+  the popout are one view type, `SettingsHost`
+  (`src/components/settings/settings_host.rs`); a second host type would
+  compile all of them again. For the same reason a widget called from many
+  places boxes its callback in a thin generic wrapper and builds its elements
+  in an inner function that does not name the callback type.
 - A section editor that keeps per-host state registers its cleanup in
   `sections::release_host_editor_state` and `release_hidden_page_inputs`
   (`src/components/settings/sections/mod.rs`): the first runs when a settings

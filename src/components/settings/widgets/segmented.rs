@@ -1,5 +1,6 @@
 //! Segmented option groups and their roving-selection keys.
 
+use super::Callback;
 use super::SettingsMetrics;
 use super::focus::keyboard_control;
 use super::select::SelectOption;
@@ -8,6 +9,7 @@ use crate::theme::colors;
 use crate::theme::tokens::{Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use std::rc::Rc;
 
 /// Owned key-down listener, as handed to
 /// [`InteractiveElement::on_key_down`](gpui::InteractiveElement::on_key_down).
@@ -20,7 +22,7 @@ pub type KeyDownListener = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App) + 's
 /// selection and `aria_active_descendant` reports the selected option as the
 /// focused node. That is the composite-widget pattern GPUI supports without
 /// per-option focus handles.
-pub(crate) fn option_group_keys<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'static>(
+pub(crate) fn option_group_keys<T: 'static, F: Fn(String, &mut Context<T>) + 'static>(
     values: Vec<String>,
     selected_index: Option<usize>,
     cx: &mut Context<T>,
@@ -53,19 +55,32 @@ pub(crate) fn option_group_keys<T: 'static, F: Fn(String, &mut Context<T>) + Clo
 }
 
 /// Segmented button group (horizontal select)
-pub fn select_buttons<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'static>(
+pub fn select_buttons<T: 'static, F: Fn(String, &mut Context<T>) + 'static>(
     id_prefix: &str,
     options: &[SelectOption],
     selected: &str,
     cx: &mut Context<T>,
     on_change: F,
 ) -> impl IntoElement + use<T, F> {
+    select_buttons_element(id_prefix, options, selected, cx, Rc::new(on_change))
+}
+
+fn select_buttons_element<T: 'static>(
+    id_prefix: &str,
+    options: &[SelectOption],
+    selected: &str,
+    cx: &mut Context<T>,
+    on_change: Callback<T, String>,
+) -> impl IntoElement + use<T> {
     let prefix = id_prefix.to_string();
     let surface = colors::settings_group_surface();
     let count = options.len();
     let values: Vec<String> = options.iter().map(|opt| opt.value.clone()).collect();
     let selected_index = values.iter().position(|value| value == selected);
-    let key_listener = option_group_keys(values, selected_index, cx, on_change.clone());
+    let on_key = Rc::clone(&on_change);
+    let key_listener = option_group_keys(values, selected_index, cx, move |value, cx| {
+        on_key(value, cx)
+    });
 
     keyboard_control(
         div()
@@ -93,7 +108,7 @@ pub fn select_buttons<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'stat
         let is_selected = opt.value == selected;
         let value = opt.value.clone();
         let label = opt.label.clone();
-        let on_change = on_change.clone();
+        let on_change = Rc::clone(&on_change);
         let id = format!("{}-{}", prefix, opt.value);
 
         div()

@@ -11,6 +11,11 @@
 //! - `slider`: sliders and slider drag markers
 //! - `disclosure`: disclosures, summary disclosures and editor rows
 //! - `color_editor`: the shared HSV colour editor
+//!
+//! A widget is called from many places, each with its own callback type. The
+//! common ones box the callback ([`Callback`], `MenuAction`) in a thin generic
+//! wrapper and build their elements in an inner function that does not depend on
+//! the callback type, so that function is compiled once instead of per call.
 #![allow(clippy::too_many_arguments)]
 
 mod buttons;
@@ -25,6 +30,9 @@ mod segmented;
 mod select;
 mod slider;
 mod switches;
+
+/// A boxed widget callback that receives `V` in the hosting view's context.
+type Callback<T, V = ()> = std::rc::Rc<dyn Fn(V, &mut gpui::Context<T>)>;
 
 pub use crate::components::ui::{focus_ring, is_button_activation_key as is_activation_key};
 

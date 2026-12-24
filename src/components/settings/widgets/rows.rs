@@ -1,5 +1,6 @@
 //! Setting rows: label, help, trailing control, reset slot and the boolean toggle row.
 
+use super::Callback;
 use super::SettingsMetrics;
 use super::buttons::setting_reset;
 use super::search_target::mark_search_match;
@@ -10,6 +11,7 @@ use crate::theme::colors;
 use crate::theme::tokens::Spacing;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use std::rc::Rc;
 
 fn row_text_column(label: &str, description: Option<&str>) -> Div {
     div()
@@ -357,7 +359,7 @@ pub fn setting_row_with_enabled<C: IntoElement>(
 
 /// A searchable compact switch row for one boolean setting, with a reset to
 /// `default` while the value differs from it.
-pub fn setting_toggle_row<T: 'static, F>(
+pub fn setting_toggle_row<T: 'static, F: Fn(bool) + 'static>(
     descriptor: SettingDescriptor,
     value: bool,
     default: bool,
@@ -365,11 +367,24 @@ pub fn setting_toggle_row<T: 'static, F>(
     stacked: bool,
     cx: &mut Context<T>,
     set: F,
-) -> impl IntoElement + use<T, F>
-where
-    F: Fn(bool) + Clone + 'static,
-{
-    let reset = set.clone();
+) -> impl IntoElement + use<T, F> {
+    let set = Rc::new(move |enabled, cx: &mut Context<T>| {
+        set(enabled);
+        cx.notify();
+    });
+    setting_toggle_row_element(descriptor, value, default, help, stacked, cx, set)
+}
+
+fn setting_toggle_row_element<T: 'static>(
+    descriptor: SettingDescriptor,
+    value: bool,
+    default: bool,
+    help: &'static str,
+    stacked: bool,
+    cx: &mut Context<T>,
+    set: Callback<T, bool>,
+) -> impl IntoElement + use<T> {
+    let reset = Rc::clone(&set);
     let modified = value != default;
     setting_target(
         descriptor,
@@ -382,10 +397,7 @@ where
                 descriptor.label,
                 value,
                 cx,
-                move |enabled, cx| {
-                    set(enabled);
-                    cx.notify();
-                },
+                move |enabled, cx| set(enabled, cx),
             ),
             modified,
             modified.then(|| {
@@ -393,10 +405,7 @@ where
                     format!("reset-{}", descriptor.control_id),
                     descriptor.label,
                     cx,
-                    move |cx| {
-                        reset(default);
-                        cx.notify();
-                    },
+                    move |cx| reset(default, cx),
                 )
             }),
             stacked,

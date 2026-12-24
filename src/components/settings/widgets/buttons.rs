@@ -1,5 +1,6 @@
 //! Compact, action, quiet and reset buttons.
 
+use super::Callback;
 use super::SettingsMetrics;
 use super::focus::control_focus;
 use super::focus::control_slug;
@@ -8,6 +9,7 @@ use super::focus::settings_action;
 use super::focus::settings_action_with_focus_return;
 use super::is_activation_key;
 use crate::components::ui::PressToClick;
+use crate::components::ui::menu::MenuAction;
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::*;
@@ -24,26 +26,34 @@ pub fn quiet_action_button<T: 'static>(
     let id = id.into();
     let focus = control_focus(&id, cx);
     let entity = cx.entity();
-    settings_action(
-        id,
-        label,
-        Rc::new(move |_, cx| entity.update(cx, |_, cx| on_click(cx))),
-        focus,
-    )
-    .px(px(Spacing::SM))
-    .py(px(Spacing::XS))
-    .min_h(px(SettingsMetrics::CONTROL_MIN_HEIGHT))
-    .flex_shrink_0()
-    .border_1()
-    .border_color(colors::border())
-    .bg(colors::bg_surface())
-    .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
-    .text_color(if danger {
-        colors::signal_red()
-    } else {
-        colors::text_secondary()
-    })
-    .child(label.to_string())
+    let action = Rc::new(move |_: &mut Window, cx: &mut App| {
+        entity.update(cx, |_, cx| on_click(cx));
+    });
+    quiet_action_element(id, label, danger, focus, action)
+}
+
+fn quiet_action_element(
+    id: SharedString,
+    label: &str,
+    danger: bool,
+    focus: FocusHandle,
+    action: MenuAction,
+) -> Stateful<Div> {
+    settings_action(id, label, action, focus)
+        .px(px(Spacing::SM))
+        .py(px(Spacing::XS))
+        .min_h(px(SettingsMetrics::CONTROL_MIN_HEIGHT))
+        .flex_shrink_0()
+        .border_1()
+        .border_color(colors::border())
+        .bg(colors::bg_surface())
+        .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
+        .text_color(if danger {
+            colors::signal_red()
+        } else {
+            colors::text_secondary()
+        })
+        .child(label.to_string())
 }
 
 /// Independent reset action; activation preserves each setting's backend setter.
@@ -65,34 +75,40 @@ pub fn setting_reset_with_window<T: 'static>(
     let entity = cx.entity();
     let id = id.into();
     let focus = control_focus(&id, cx);
+    let action = Rc::new(move |window: &mut Window, cx: &mut App| {
+        entity.update(cx, |_, cx| on_reset(window, cx));
+    });
+    setting_reset_element(id, label, focus, action)
+}
+
+fn setting_reset_element(
+    id: SharedString,
+    label: &str,
+    focus: FocusHandle,
+    action: MenuAction,
+) -> AnyElement {
     let keyboard_focus = focus.clone();
     let label = format!("Reset {label} to default");
     let group_surface = colors::settings_group_surface();
     let chip_fill = colors::settings_selection_fill(group_surface);
     let chip_fg = colors::settings_selection_rail(group_surface);
-    settings_action_with_focus_return(
-        id,
-        &label,
-        Rc::new(move |window, cx| entity.update(cx, |_, cx| on_reset(window, cx))),
-        Some(focus.clone()),
-        focus,
-    )
-    .aria_description("Restore this setting's default value")
-    .capture_key_down(move |event, window, cx| {
-        if is_activation_key(event) && !event.is_held && keyboard_focus.is_focused(window) {
-            window.focus_prev(cx);
-        }
-    })
-    .flex_shrink_0()
-    .px(px(Spacing::XS_PLUS))
-    .py(px(Spacing::XXS))
-    .rounded(Radii::sm())
-    .bg(chip_fill)
-    .text_color(chip_fg)
-    .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
-    .font_weight(FontWeight::MEDIUM)
-    .child("Reset")
-    .into_any_element()
+    settings_action_with_focus_return(id, &label, action, Some(focus.clone()), focus)
+        .aria_description("Restore this setting's default value")
+        .capture_key_down(move |event, window, cx| {
+            if is_activation_key(event) && !event.is_held && keyboard_focus.is_focused(window) {
+                window.focus_prev(cx);
+            }
+        })
+        .flex_shrink_0()
+        .px(px(Spacing::XS_PLUS))
+        .py(px(Spacing::XXS))
+        .rounded(Radii::sm())
+        .bg(chip_fill)
+        .text_color(chip_fg)
+        .text_size(px(SettingsMetrics::ROW_HELPER_TEXT))
+        .font_weight(FontWeight::MEDIUM)
+        .child("Reset")
+        .into_any_element()
 }
 
 /// Compact primary/secondary pill for list-row and editor-form actions
@@ -120,27 +136,42 @@ pub fn button_keyed<T: 'static, F: Fn(&mut Context<T>) + 'static, I: Into<Shared
     cx: &mut Context<T>,
     on_click: F,
 ) -> impl IntoElement + use<T, F, I> {
+    button_element(
+        id.into(),
+        label,
+        primary,
+        cx,
+        Rc::new(move |(), cx| on_click(cx)),
+    )
+}
+
+fn button_element<T: 'static>(
+    id: SharedString,
+    label: &str,
+    primary: bool,
+    cx: &mut Context<T>,
+    on_click: Callback<T>,
+) -> Stateful<Div> {
     let surface = colors::settings_group_surface();
-    let on_click = Rc::new(on_click);
     let click = Rc::clone(&on_click);
     let keyboard = Rc::clone(&on_click);
     let entity = cx.entity();
 
     let mouse_listener = cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
-        (*click)(cx);
+        (*click)((), cx);
     });
     let key_listener = cx.listener(move |_this, event: &KeyDownEvent, _window, cx| {
         if is_activation_key(event) {
             cx.stop_propagation();
             if !event.is_held {
-                (*keyboard)(cx);
+                (*keyboard)((), cx);
             }
         }
     });
 
     keyboard_control(
         div()
-            .id(id.into())
+            .id(id)
             .role(Role::Button)
             .a11y_synthetic_children(crate::components::ui::accessibility::apply_description)
             .aria_label(SharedString::from(label.to_string())),
@@ -186,7 +217,7 @@ pub fn button_keyed<T: 'static, F: Fn(&mut Context<T>) + 'static, I: Into<Shared
     .on_completed_click(mouse_listener)
     .on_key_down(key_listener)
     .on_a11y_action(AccessibleAction::Click, move |_data, _window, app| {
-        entity.update(app, |_this, cx| (*on_click)(cx));
+        entity.update(app, |_this, cx| (*on_click)((), cx));
     })
 }
 
@@ -215,6 +246,22 @@ pub fn action_button_keyed<T: 'static, F: Fn(&mut Context<T>) + 'static, I: Into
     cx: &mut Context<T>,
     on_click: F,
 ) -> impl IntoElement + use<T, F, I> {
+    action_button_element(
+        id.into(),
+        label,
+        is_destructive,
+        cx,
+        Rc::new(move |(), cx| on_click(cx)),
+    )
+}
+
+fn action_button_element<T: 'static>(
+    id: SharedString,
+    label: &str,
+    is_destructive: bool,
+    cx: &mut Context<T>,
+    on_click: Callback<T>,
+) -> Stateful<Div> {
     let bg_color = if is_destructive {
         let mut c = colors::error();
         c.a = 0.1;
@@ -236,26 +283,25 @@ pub fn action_button_keyed<T: 'static, F: Fn(&mut Context<T>) + 'static, I: Into
     };
 
     let surface = colors::settings_group_surface();
-    let on_click = Rc::new(on_click);
     let click = Rc::clone(&on_click);
     let keyboard = Rc::clone(&on_click);
     let entity = cx.entity();
 
     let mouse_listener = cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
-        (*click)(cx);
+        (*click)((), cx);
     });
     let key_listener = cx.listener(move |_this, event: &KeyDownEvent, _window, cx| {
         if is_activation_key(event) {
             cx.stop_propagation();
             if !event.is_held {
-                (*keyboard)(cx);
+                (*keyboard)((), cx);
             }
         }
     });
 
     keyboard_control(
         div()
-            .id(id.into())
+            .id(id)
             .role(Role::Button)
             .a11y_synthetic_children(crate::components::ui::accessibility::apply_description)
             .aria_label(SharedString::from(label.to_string())),
@@ -283,7 +329,7 @@ pub fn action_button_keyed<T: 'static, F: Fn(&mut Context<T>) + 'static, I: Into
     .on_completed_click(mouse_listener)
     .on_key_down(key_listener)
     .on_a11y_action(AccessibleAction::Click, move |_data, _window, app| {
-        entity.update(app, |_this, cx| (*on_click)(cx));
+        entity.update(app, |_this, cx| (*on_click)((), cx));
     })
     .child(
         div()
