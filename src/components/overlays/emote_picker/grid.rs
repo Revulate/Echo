@@ -27,8 +27,9 @@ use gpui::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Search debounce delay in milliseconds.
-pub(super) const SEARCH_DEBOUNCE_MS: u64 = 150;
+/// Pause in typing before the grid is filtered. Short enough to update between
+/// keys at normal typing speed, long enough that a burst is ranked once.
+pub(super) const SEARCH_DEBOUNCE_MS: u64 = 60;
 /// Approximate horizontal space not available to emote cells (padding + scrollbar).
 pub(super) const ROW_WIDTH_OVERHEAD: f32 = 24.0;
 /// Minimum width used for row-packing safety.
