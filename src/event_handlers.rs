@@ -7,6 +7,7 @@ use crate::EchoApp;
 use crate::app::apply_main_window_always_on_top;
 use crate::backend;
 use crate::backend::hotkeys::{HotkeyAction, HotkeyMatchContext, MatchedHotkey};
+use crate::components::overlays::ConfirmationModal;
 use crate::managers::frame_rate_controller;
 use crate::state::{ActivitySection, AddSplitDirection};
 use gpui::*;
@@ -244,12 +245,13 @@ pub fn register_event_handlers(element: Stateful<Div>, cx: &mut Context<EchoApp>
                         return;
                     }
                     "left" | "right" | "tab" => {
+                        let forward = ConfirmationModal::key_moves_forward(event);
                         this.overlay_manager
                             .read(cx)
                             .confirmation_modal
                             .clone()
                             .update(cx, |modal, cx| {
-                                modal.toggle_focus(cx);
+                                modal.move_focus(forward, cx);
                             });
                         cx.notify();
                         return;

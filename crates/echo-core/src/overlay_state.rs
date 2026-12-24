@@ -16,6 +16,28 @@ impl HotkeyCheatSheetState {
     }
 }
 
+/// The buttons of a confirmation, in the order they are drawn. The two middle
+/// ones exist only when the state carries their text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConfirmationButton {
+    #[default]
+    Cancel,
+    Tertiary,
+    Alternate,
+    Confirm,
+}
+
+impl ConfirmationButton {
+    /// Where keyboard focus starts: on Cancel when confirming destroys something.
+    pub fn initial(is_destructive: bool) -> Self {
+        if is_destructive {
+            Self::Cancel
+        } else {
+            Self::Confirm
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ConfirmationState {
     pub is_open: bool,
@@ -26,7 +48,7 @@ pub struct ConfirmationState {
     pub alternate_text: Option<String>,
     pub tertiary_text: Option<String>,
     pub is_destructive: bool,
-    pub confirm_focused: bool,
+    pub focused: ConfirmationButton,
 }
 
 impl ConfirmationState {
@@ -34,8 +56,29 @@ impl ConfirmationState {
         self.is_open = false;
     }
 
-    pub fn toggle_focus(&mut self) {
-        self.confirm_focused = !self.confirm_focused;
+    /// Move keyboard focus to the next or previous button that is shown,
+    /// wrapping at either end.
+    pub fn move_focus(&mut self, forward: bool) {
+        const ORDER: [ConfirmationButton; 4] = [
+            ConfirmationButton::Cancel,
+            ConfirmationButton::Tertiary,
+            ConfirmationButton::Alternate,
+            ConfirmationButton::Confirm,
+        ];
+        let step = if forward { 1 } else { ORDER.len() - 1 };
+        let mut index = self.focused as usize;
+        loop {
+            index = (index + step) % ORDER.len();
+            let shown = match ORDER[index] {
+                ConfirmationButton::Tertiary => self.tertiary_text.is_some(),
+                ConfirmationButton::Alternate => self.alternate_text.is_some(),
+                ConfirmationButton::Cancel | ConfirmationButton::Confirm => true,
+            };
+            if shown {
+                self.focused = ORDER[index];
+                return;
+            }
+        }
     }
 }
 
@@ -302,7 +345,7 @@ mod tests {
             alternate_text: None,
             tertiary_text: None,
             is_destructive,
-            confirm_focused: !is_destructive,
+            focused: ConfirmationButton::initial(is_destructive),
         }
     }
 
@@ -313,14 +356,14 @@ mod tests {
         assert_eq!(state.title, "Delete Item");
         assert_eq!(state.message, "Are you sure?");
         assert!(state.is_destructive);
-        assert!(!state.confirm_focused);
+        assert_eq!(state.focused, ConfirmationButton::Cancel);
     }
 
     #[test]
     fn test_non_destructive_defaults() {
         let state = make_state("Confirm Action", "Proceed?", false);
         assert!(!state.is_destructive);
-        assert!(state.confirm_focused);
+        assert_eq!(state.focused, ConfirmationButton::Confirm);
         assert_eq!(state.confirm_text, "Confirm");
     }
 
@@ -332,13 +375,40 @@ mod tests {
     }
 
     #[test]
-    fn test_toggle_focus() {
-        let mut state = make_state("Test", "Test", false);
-        assert!(state.confirm_focused);
-        state.toggle_focus();
-        assert!(!state.confirm_focused);
-        state.toggle_focus();
-        assert!(state.confirm_focused);
+    fn test_move_focus_visits_only_shown_buttons() {
+        use ConfirmationButton::*;
+
+        fn walk(state: &mut ConfirmationState, forward: bool) -> Vec<ConfirmationButton> {
+            (0..4)
+                .map(|_| {
+                    state.move_focus(forward);
+                    state.focused
+                })
+                .collect()
+        }
+
+        let mut two = make_state("Test", "Test", false);
+        assert_eq!(walk(&mut two, true), [Cancel, Confirm, Cancel, Confirm]);
+        assert_eq!(walk(&mut two, false), [Cancel, Confirm, Cancel, Confirm]);
+
+        let mut three = make_state("Test", "Test", true);
+        three.alternate_text = Some("Trust domain".to_string());
+        assert_eq!(
+            walk(&mut three, true),
+            [Alternate, Confirm, Cancel, Alternate]
+        );
+
+        let mut four = make_state("Test", "Test", false);
+        four.alternate_text = Some("Trust domain".to_string());
+        four.tertiary_text = Some("Don't ask again".to_string());
+        assert_eq!(
+            walk(&mut four, true),
+            [Cancel, Tertiary, Alternate, Confirm]
+        );
+        assert_eq!(
+            walk(&mut four, false),
+            [Alternate, Tertiary, Cancel, Confirm]
+        );
     }
 
     #[test]

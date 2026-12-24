@@ -749,7 +749,7 @@ fn confirm_open_link(
                 alternate_text: host.as_ref().map(|_| "Trust domain".to_string()),
                 tertiary_text: Some("Don't ask again".to_string()),
                 is_destructive: false,
-                confirm_focused: true,
+                focused: crate::components::overlays::ConfirmationButton::Confirm,
             };
             modal.on_confirm = Some(on_confirm);
             modal.on_cancel = None;

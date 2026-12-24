@@ -21,7 +21,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::Arc;
 
-pub use echo_core::overlay_state::ConfirmationState;
+pub use echo_core::overlay_state::{ConfirmationButton, ConfirmationState};
 
 /// Confirmation modal component
 pub struct ConfirmationModal {
@@ -81,7 +81,7 @@ impl ConfirmationModal {
             alternate_text: None,
             tertiary_text: None,
             is_destructive,
-            confirm_focused: !is_destructive,
+            focused: ConfirmationButton::initial(is_destructive),
         };
         self.on_confirm = Some(on_confirm);
         self.on_cancel = None;
@@ -143,19 +143,59 @@ impl ConfirmationModal {
         cx.notify();
     }
 
-    /// Toggle button focus
-    pub fn toggle_focus(&mut self, cx: &mut Context<Self>) {
-        self.state.toggle_focus();
+    /// Move keyboard focus to the next or previous button.
+    pub fn move_focus(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.state.move_focus(forward);
         cx.notify();
+    }
+
+    /// Direction of a Tab or arrow press between the buttons.
+    pub fn key_moves_forward(event: &KeyDownEvent) -> bool {
+        match event.keystroke.key.as_str() {
+            "left" => false,
+            "tab" => !event.keystroke.modifiers.shift,
+            _ => true,
+        }
     }
 
     /// Execute focused action (Enter key handler)
     pub fn execute_focused(&mut self, cx: &mut Context<Self>) {
-        if self.state.confirm_focused {
-            self.confirm(cx);
-        } else {
-            self.cancel(cx);
+        self.activate(self.state.focused, cx);
+    }
+
+    fn activate(&mut self, button: ConfirmationButton, cx: &mut Context<Self>) {
+        match button {
+            ConfirmationButton::Cancel => self.cancel(cx),
+            ConfirmationButton::Tertiary => self.tertiary(cx),
+            ConfirmationButton::Alternate => self.alternate(cx),
+            ConfirmationButton::Confirm => self.confirm(cx),
         }
+    }
+
+    /// The dialog keeps the focus handle and draws the focused button itself,
+    /// so its buttons are not tab stops.
+    fn render_button(
+        &self,
+        button: ConfirmationButton,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = match button {
+            ConfirmationButton::Cancel => "confirm-cancel-btn",
+            ConfirmationButton::Tertiary => "confirm-tertiary-btn",
+            ConfirmationButton::Alternate => "confirm-alternate-btn",
+            ConfirmationButton::Confirm => "confirm-confirm-btn",
+        };
+        let is_destructive = button == ConfirmationButton::Confirm && self.state.is_destructive;
+        let modal = cx.weak_entity();
+        render_button_styled(label, is_destructive, self.state.focused == button)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.to_string())
+            .on_press_click(cx.listener(move |this, _, _window, cx| this.activate(button, cx)))
+            .on_a11y_action(accesskit::Action::Click, move |_, _window, cx| {
+                let _ = modal.update(cx, |this, cx| this.activate(button, cx));
+            })
     }
 }
 
@@ -168,8 +208,6 @@ impl Render for ConfirmationModal {
         super::clear_global_tooltip();
 
         let is_destructive = self.state.is_destructive;
-        let confirm_focused = self.state.confirm_focused;
-        let cancel_focused = !confirm_focused;
         let title = self.state.title.clone();
         let message = self.state.message.clone();
         let confirm_text = self.state.confirm_text.clone();
@@ -220,13 +258,15 @@ impl Render for ConfirmationModal {
                     .overflow_hidden()
                     .overflow_y_scroll()
                     .block_overlay_pointer_passthrough()
+                    .role(Role::Dialog)
+                    .aria_label(title.clone())
                     .track_focus(&self.focus_handle)
                     .on_action(cx.listener(|this, _: &FocusNext, _window, cx| {
-                        this.toggle_focus(cx);
+                        this.move_focus(true, cx);
                         cx.stop_propagation();
                     }))
                     .on_action(cx.listener(|this, _: &FocusPrev, _window, cx| {
-                        this.toggle_focus(cx);
+                        this.move_focus(false, cx);
                         cx.stop_propagation();
                     }))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
@@ -237,7 +277,9 @@ impl Render for ConfirmationModal {
                                     this.execute_focused(cx);
                                 }
                             }
-                            "left" | "right" | "tab" => this.toggle_focus(cx),
+                            "left" | "right" | "tab" => {
+                                this.move_focus(Self::key_moves_forward(event), cx)
+                            }
                             _ => return,
                         }
                         cx.stop_propagation();
@@ -302,42 +344,18 @@ impl Render for ConfirmationModal {
                             .flex_wrap()
                             .justify_end()
                             .gap(px(Spacing::SM))
-                            .child(
-                                render_button_styled(&cancel_text, false, cancel_focused)
-                                    .id("confirm-cancel-btn")
-                                    .on_press_click(cx.listener(|this, _, _window, cx| {
-                                        this.cancel(cx);
-                                    })),
-                            )
-                            .when_some(tertiary_text, |el, label| {
-                                el.child(
-                                    render_button_styled(&label, false, false)
-                                        .id("confirm-tertiary-btn")
-                                        .on_press_click(cx.listener(|this, _, _window, cx| {
-                                            this.tertiary(cx);
-                                        })),
-                                )
-                            })
-                            .when_some(alternate_text, |el, label| {
-                                el.child(
-                                    render_button_styled(&label, false, false)
-                                        .id("confirm-alternate-btn")
-                                        .on_press_click(cx.listener(|this, _, _window, cx| {
-                                            this.alternate(cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                render_button_styled(
-                                    &confirm_text,
-                                    is_destructive,
-                                    confirm_focused,
-                                )
-                                .id("confirm-confirm-btn")
-                                .on_press_click(cx.listener(|this, _, _window, cx| {
-                                    this.confirm(cx);
-                                })),
-                            ),
+                            .child(self.render_button(ConfirmationButton::Cancel, &cancel_text, cx))
+                            .children(tertiary_text.map(|label| {
+                                self.render_button(ConfirmationButton::Tertiary, &label, cx)
+                            }))
+                            .children(alternate_text.map(|label| {
+                                self.render_button(ConfirmationButton::Alternate, &label, cx)
+                            }))
+                            .child(self.render_button(
+                                ConfirmationButton::Confirm,
+                                &confirm_text,
+                                cx,
+                            )),
                     ),
             )
             .into_any_element()

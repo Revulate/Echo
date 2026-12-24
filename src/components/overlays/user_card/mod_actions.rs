@@ -56,7 +56,6 @@ impl UserCard {
                 confirm_text: "Ban".to_string(),
                 cancel_text: "Cancel".to_string(),
                 is_destructive: true,
-                confirm_focused: false,
                 ..Default::default()
             };
             modal.on_confirm = Some(Arc::new(move || {
