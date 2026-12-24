@@ -309,8 +309,8 @@ pub struct MessageFlags {
     /// why, a held message, a term. The stream overlay leaves such rows out.
     pub is_moderators_only: bool,
     /// Meant only for the person using Echo, such as a report on an upload, a
-    /// command, the connection or an error. The stream overlay leaves such
-    /// rows out.
+    /// command, the connection or an error, or the copy of a whisper shown in
+    /// a channel. The stream overlay leaves such rows out.
     pub is_private: bool,
     /// Similarity detector flagged this message as repeating recent chat.
     /// Such rows are dimmed (shaded toward the background) instead of

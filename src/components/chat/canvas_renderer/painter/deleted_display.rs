@@ -570,6 +570,7 @@ mod tests {
                 message.flags.is_system = true;
                 message.flags.is_private = true;
             }),
+            row("whisper", |message| message.flags.is_private = true),
             row("raid", |message| message.flags.is_system = true),
             row("watched", |message| {
                 message.flags.is_suspicious_user = true;

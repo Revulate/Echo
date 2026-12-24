@@ -502,6 +502,14 @@ pub fn record_sent(username: &str, user_id: &str, message: &str, timestamp: i64)
     crate::backend::activity_persistence::mark_dirty();
 }
 
+/// The row a joined channel shows for a whisper. The channel's viewers must not
+/// read it on a stream.
+fn copy_for_channel(whisper: &ChatMessage) -> ChatMessage {
+    let mut copy = whisper.clone();
+    copy.flags.is_private = true;
+    copy
+}
+
 fn publish_message_visibility_commit_held(
     _commit: &crate::backend::blocked_users::VisibilityCommit,
     mut message: ChatMessage,
@@ -517,7 +525,7 @@ fn publish_message_visibility_commit_held(
     let mut deliveries = Vec::with_capacity(channels.len() + 1);
     for channel in channels {
         if let Some(mut buffer) = crate::backend::irc::CHAT_MESSAGES.get_mut(&channel) {
-            let mut copy = message.clone();
+            let mut copy = copy_for_channel(&message);
             buffer.push_stamped(&mut copy);
             deliveries.push((channel, copy));
         }
@@ -731,4 +739,22 @@ pub(crate) fn remove_blocked_users_with_policy(
         crate::backend::activity_persistence::mark_dirty();
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_whispers_copy_in_a_channel_is_private() {
+        let whisper = ChatMessage {
+            channel: Arc::from(WHISPERS_CHANNEL),
+            content: Arc::from("between us"),
+            ..ChatMessage::default()
+        };
+        let copy = copy_for_channel(&whisper);
+        assert!(copy.flags.is_private);
+        assert_eq!(copy.content, whisper.content);
+    }
 }
