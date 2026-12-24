@@ -4,6 +4,9 @@
 //! Only shows notifications when the window is not focused to avoid interruption.
 //! Called from irc.rs when mentions/whispers are received.
 
+#[cfg(target_os = "windows")]
+mod windows_toast;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 
@@ -16,6 +19,7 @@ use super::lock_utils::MutexExt;
 use super::sound_events::sound_for_twitch_event_type;
 use super::sounds::SOUND_STORE;
 use super::sounds::SoundEventType;
+use super::ui_actions::NotificationTarget;
 use echo_core::notification_text::truncate_message;
 
 /// Track if the window is currently focused
@@ -44,20 +48,36 @@ struct NotificationRequest {
     channel: Option<String>,
     title: String,
     body: String,
+    target: NotificationTarget,
 }
 
-static NOTIFICATION_TX: OnceLock<mpsc::Sender<NotificationRequest>> = OnceLock::new();
+/// Work for the notification thread, which may wait on the platform.
+enum NotificationJob {
+    Show(NotificationRequest),
+    #[cfg(target_os = "windows")]
+    ForgetIdentity,
+}
+
+static NOTIFICATION_TX: OnceLock<mpsc::Sender<NotificationJob>> = OnceLock::new();
 static DELIVERY_STATE: OnceLock<Mutex<NotificationDeliveryState>> = OnceLock::new();
 
 fn delivery_state() -> &'static Mutex<NotificationDeliveryState> {
     DELIVERY_STATE.get_or_init(|| Mutex::new(NotificationDeliveryState::default()))
 }
 
-fn notification_tx() -> &'static mpsc::Sender<NotificationRequest> {
+fn notification_tx() -> &'static mpsc::Sender<NotificationJob> {
     NOTIFICATION_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<NotificationRequest>();
+        let (tx, rx) = mpsc::channel::<NotificationJob>();
         std::thread::spawn(move || {
-            while let Ok(req) = rx.recv() {
+            while let Ok(job) = rx.recv() {
+                let req = match job {
+                    NotificationJob::Show(req) => req,
+                    #[cfg(target_os = "windows")]
+                    NotificationJob::ForgetIdentity => {
+                        windows_toast::forget_identity();
+                        continue;
+                    }
+                };
                 if req
                     .channel
                     .as_deref()
@@ -65,7 +85,7 @@ fn notification_tx() -> &'static mpsc::Sender<NotificationRequest> {
                 {
                     continue;
                 }
-                let _ = show_notification_blocking(&req.title, &req.body);
+                let _ = show_notification_blocking(&req);
             }
         });
         tx
@@ -110,6 +130,7 @@ pub struct MentionNotification {
     pub channel: String,
     pub author: String,
     pub message: String,
+    pub message_id: String,
 }
 
 /// Custom highlight desktop notification data.
@@ -118,6 +139,7 @@ pub struct HighlightNotification {
     pub channel: String,
     pub author: String,
     pub message: String,
+    pub message_id: String,
 }
 
 pub(crate) fn desktop_notifications_enabled_for_event(event_type: Option<SoundEventType>) -> bool {
@@ -172,7 +194,15 @@ pub fn test_desktop_notification() {
     send_notification(
         "Echo desktop notifications",
         "Desktop notifications are configured and can be delivered while Echo is unfocused.",
+        NotificationTarget::App,
     );
+}
+
+/// Remove the entry that names Echo in the system's notification settings.
+/// Windows only, where the next notification adds it again.
+pub fn forget_desktop_identity() {
+    #[cfg(target_os = "windows")]
+    let _ = notification_tx().send(NotificationJob::ForgetIdentity);
 }
 
 /// Whether an enabled notification may show now: Echo is in the background,
@@ -215,7 +245,11 @@ pub fn notify_mention(mention: MentionNotification) {
         )
     };
 
-    send_channel_notification(&mention.channel, &title, &body);
+    let target = NotificationTarget::Message {
+        channel: mention.channel.clone(),
+        message_id: mention.message_id,
+    };
+    send_channel_notification(&mention.channel, &title, &body, target);
 }
 
 /// Send a desktop notification for a custom highlight rule.
@@ -244,7 +278,11 @@ pub fn notify_highlight(highlight: HighlightNotification, event_type: SoundEvent
         )
     };
 
-    send_channel_notification(&highlight.channel, &title, &body);
+    let target = NotificationTarget::Message {
+        channel: highlight.channel.clone(),
+        message_id: highlight.message_id,
+    };
+    send_channel_notification(&highlight.channel, &title, &body, target);
 }
 
 /// Send a desktop notification for a whisper
@@ -269,7 +307,7 @@ pub fn notify_whisper(from: &str, message: &str) {
         )
     };
 
-    send_notification(&title, &body);
+    send_notification(&title, &body, NotificationTarget::Whispers);
 }
 
 /// The sound event whose switch also turns an event's desktop notification on
@@ -306,7 +344,10 @@ pub fn notify_twitch_event(event: &TwitchEvent) {
     );
     let body = truncate_message(&twitch_event_notification_body(event), 100);
 
-    send_channel_notification(&event.channel, &title, &body);
+    let target = NotificationTarget::Channel {
+        channel: event.channel.clone(),
+    };
+    send_channel_notification(&event.channel, &title, &body, target);
 }
 
 /// Send a desktop notification for a channel on the live alert list.
@@ -321,7 +362,10 @@ pub fn notify_live_alert(channel: &str, stream_title: Option<&str>) {
             || "Stream is now live.".to_string(),
             |title| truncate_message(title, 100),
         );
-    send_channel_notification(channel, &format!("{channel} is live"), &body);
+    let target = NotificationTarget::Channel {
+        channel: channel.to_string(),
+    };
+    send_channel_notification(channel, &format!("{channel} is live"), &body, target);
 }
 
 fn format_live_channel_display(login: &str, display_name: Option<&str>) -> String {
@@ -485,46 +529,46 @@ fn shared_privacy_event_text(event: &TwitchEvent) -> String {
 }
 
 /// Internal function to send a notification
-fn send_notification(title: &str, body: &str) {
-    queue_notification(None, title, body);
+fn send_notification(title: &str, body: &str, target: NotificationTarget) {
+    queue_notification(None, title, body, target);
 }
 
-fn send_channel_notification(channel: &str, title: &str, body: &str) {
+fn send_channel_notification(channel: &str, title: &str, body: &str, target: NotificationTarget) {
     if !SOUND_STORE.is_channel_desktop_muted(channel) {
-        queue_notification(Some(channel.to_string()), title, body);
+        queue_notification(Some(channel.to_string()), title, body, target);
     }
 }
 
-fn queue_notification(channel: Option<String>, title: &str, body: &str) {
+fn queue_notification(
+    channel: Option<String>,
+    title: &str,
+    body: &str,
+    target: NotificationTarget,
+) {
     if crate::backend::streamer_mode::should_suppress_notifications() {
         return;
     }
 
-    let _ = notification_tx().send(NotificationRequest {
+    let _ = notification_tx().send(NotificationJob::Show(NotificationRequest {
         channel,
         title: title.to_string(),
         body: body.to_string(),
-    });
+        target,
+    }));
 }
 
-fn show_notification_blocking(title: &str, body: &str) -> bool {
+fn show_notification_blocking(request: &NotificationRequest) -> bool {
     if crate::backend::streamer_mode::should_suppress_notifications() {
         return false;
     }
 
-    deliver_notification(title, body)
+    deliver_notification(&request.title, &request.body, &request.target)
 }
 
 #[cfg(target_os = "windows")]
-fn deliver_notification(title: &str, body: &str) -> bool {
-    use notify_rust::Notification;
-    match Notification::new()
-        .summary(title)
-        .body(body)
-        .appname("Echo")
-        .show()
-    {
-        Ok(_) => {
+fn deliver_notification(title: &str, body: &str, target: &NotificationTarget) -> bool {
+    match windows_toast::show(title, body, target.clone()) {
+        Ok(()) => {
             update_delivery_state(Some("Windows toast notifications"), None);
             true
         }
@@ -538,7 +582,7 @@ fn deliver_notification(title: &str, body: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn deliver_notification(title: &str, body: &str) -> bool {
+fn deliver_notification(title: &str, body: &str, _target: &NotificationTarget) -> bool {
     match std::process::Command::new("osascript")
         .args([
             "-e",
@@ -564,7 +608,7 @@ fn deliver_notification(title: &str, body: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn deliver_notification(title: &str, body: &str) -> bool {
+fn deliver_notification(title: &str, body: &str, _target: &NotificationTarget) -> bool {
     use notify_rust::{Hint, Notification};
     // The summary is plain text, but the body is markup. The desktop-entry
     // hint files the notification under Echo's launcher entry, which gives
@@ -619,7 +663,7 @@ fn deliver_notification(title: &str, body: &str) -> bool {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-fn deliver_notification(_title: &str, _body: &str) -> bool {
+fn deliver_notification(_title: &str, _body: &str, _target: &NotificationTarget) -> bool {
     update_delivery_state(
         None,
         Some("Unsupported desktop notification platform".to_string()),

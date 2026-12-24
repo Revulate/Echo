@@ -96,6 +96,21 @@ pub enum ChannelToolsRequest {
     CreatePrediction { channel: String },
 }
 
+/// What a click on a desktop notification opens, besides Echo itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationTarget {
+    App,
+    Channel {
+        channel: String,
+    },
+    /// The message, or its channel when that is no longer open.
+    Message {
+        channel: String,
+        message_id: String,
+    },
+    Whispers,
+}
+
 /// UI action types that can be triggered from various components
 #[derive(Clone, Debug)]
 pub enum UiAction {
@@ -314,6 +329,9 @@ pub enum UiAction {
     ShowUpdateAvailableToast {
         version: String,
     },
+    /// Bring Echo forward and open what a clicked desktop notification was
+    /// about.
+    OpenNotificationTarget(NotificationTarget),
     /// Say that a channel on the live alert list went live. A click opens it.
     ShowLiveAlertToast {
         channel: String,

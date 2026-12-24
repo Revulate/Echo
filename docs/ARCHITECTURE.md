@@ -52,6 +52,11 @@ flowchart TD
     the surfacing policy in `eventsub/notification.rs`.
     `live_alerts.rs` polls Helix for the channels on the go-live alert list,
     open or not, only while that list has entries.
+    `notifications.rs` shows desktop notifications from its own thread. On
+    Windows a release build outside a benchmark profile registers Echo's name
+    and icon for them with the first toast, under
+    `HKCU\Software\Classes\AppUserModelId\com.echo.chat`; turning Desktop
+    notifications off removes the key and the icon file again.
   - `emotes/`: the providers (`twitch.rs`, `bttv.rs`, `ffz.rs`, and 7TV REST
     in `seventv.rs`), the 7TV EventAPI (`seventv_eventapi.rs`), personal
     emotes (`personal.rs`), refresh scheduling (`refresh.rs`), the disk

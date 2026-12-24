@@ -549,6 +549,9 @@ fn dispatch_ui_action(
                 });
             push_toast(overlay_manager, toast, cx);
         }
+        backend::UiAction::OpenNotificationTarget(target) => {
+            open_notification_target(target, app_state, cx);
+        }
         backend::UiAction::ShowLiveAlertToast { channel, title } => {
             let toast = crate::components::overlays::Toast::info(format!("{channel} is live"))
                 .with_detail(title.unwrap_or_else(|| "Click to open the chat".to_string()))
@@ -579,6 +582,36 @@ fn dispatch_ui_action(
         }
         backend::UiAction::EditHighlightRule { highlight_type } => {
             edit_highlight_rule(&highlight_type, overlay_manager, cx);
+        }
+    }
+}
+
+fn open_notification_target(
+    target: backend::ui_actions::NotificationTarget,
+    app_state: &Entity<AppState>,
+    cx: &mut AsyncApp,
+) {
+    use backend::ui_actions::{NotificationTarget, push_pending_followed_channel_open};
+
+    cx.update(crate::components::ui::bring_main_window_forward);
+    match target {
+        NotificationTarget::App => {}
+        NotificationTarget::Whispers => backend::push_pending_open_whispers_split(),
+        NotificationTarget::Channel { channel } => {
+            push_pending_followed_channel_open(channel, None);
+        }
+        NotificationTarget::Message {
+            channel,
+            message_id,
+        } => {
+            let is_open = app_state.update(cx, |state, _| {
+                crate::app::find_open_tab_channel_target(state, &channel).is_some()
+            });
+            if is_open {
+                backend::push_pending_search_jump(channel, message_id);
+            } else {
+                push_pending_followed_channel_open(channel, None);
+            }
         }
     }
 }

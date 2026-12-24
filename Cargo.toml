@@ -108,10 +108,6 @@ rustls-native-certs = "0.8"
 # Audio (sounds for mentions)
 rodio = { version = "0.23", default-features = false, features = ["playback", "vorbis", "mp3", "wav"] }
 
-# Desktop notifications. Held below 4.19, which moves to zbus 6 while GPUI's
-# Linux stack still uses zbus 5 (docs/DEPENDENCY_POLICY.md, RUSTSEC-2026-0370).
-notify-rust = "~4.18"
-
 # Retry logic
 backon = "1.6"
 
@@ -217,6 +213,9 @@ rustls.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Foundation", "Media_Control", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_WinRT", "Win32_Security", "Win32_Security_Cryptography", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Wdk_System_SystemInformation"] }
 windows-native-keyring-store = "1"
+# Desktop notifications and the registry entry that names Echo in them.
+tauri-winrt-notification = "0.8"
+windows-registry = "0.6"
 # The global allocator only with the `windows-mimalloc` feature.
 mimalloc = { version = "0.1.48", optional = true }
 
@@ -235,6 +234,9 @@ tokio = { workspace = true, features = ["signal"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Desktop notifications. Held below 4.19, which moves to zbus 6 while GPUI's
+# Linux stack still uses zbus 5 (docs/DEPENDENCY_POLICY.md, RUSTSEC-2026-0370).
+notify-rust = "~4.18"
 # KWin scripting over D-Bus for always-on-top and taskbar attention
 # (src/utils/kwin.rs). notify-rust and GPUI already build this zbus.
 zbus = { version = "5", default-features = false, features = ["async-io"] }

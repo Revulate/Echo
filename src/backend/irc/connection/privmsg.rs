@@ -554,6 +554,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
                 channel: msg.channel_login.clone(),
                 author: chat_msg.display_name.to_string(),
                 message: chat_msg.content.to_string(),
+                message_id: chat_msg.id.to_string(),
             });
         }
         PrivmsgHighlightAlert::Rule if alerts => {
@@ -563,6 +564,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
                     channel: msg.channel_login.clone(),
                     author: chat_msg.display_name.to_string(),
                     message: chat_msg.content.to_string(),
+                    message_id: chat_msg.id.to_string(),
                 },
                 SoundEventType::Phrase,
             );
