@@ -29,7 +29,11 @@ const MAX_PACKAGE_BYTES: u64 = echo_update_core::MAX_PACKAGE_BYTES;
 const MANIFEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MANIFEST_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const PACKAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const PACKAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a download may go without receiving anything. This, not the total
+/// below, is what ends a dead download.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Backstop for the whole package, so a slow connection can still finish one.
+const PACKAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 #[cfg(target_os = "windows")]
 const STAGED_INSTALLER_NAME: &str = echo_update_core::STAGED_HELPER_NAME;
 
@@ -965,6 +969,7 @@ fn update_client(
 ) -> Result<reqwest::Client, String> {
     crate::backend::http::client_builder()
         .connect_timeout(connect_timeout)
+        .read_timeout(READ_TIMEOUT)
         .timeout(request_timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -1045,4 +1050,73 @@ fn update_cache_directory() -> Result<PathBuf, String> {
 
 fn platform_id() -> &'static str {
     echo_update_core::platform_id()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PACKAGE: &[u8] = b"MZ echo package MZ echo package MZ echo package MZ echo package ";
+    const PACKAGE_SHA256: &str = "c39ffa909a57de061257a693d074bcde8f134924445d5ae43fe2841c5fbb7d6d";
+    /// `PACKAGE` compressed with `gzip -9`.
+    const PACKAGE_GZIP: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 10, 243, 141, 82, 72, 77, 206, 200, 87, 40, 72, 76, 206, 78,
+        76, 79, 85, 240, 37, 145, 15, 0, 151, 240, 53, 58, 64, 0, 0, 0,
+    ];
+
+    /// Answer one request with `PACKAGE_GZIP`, as the update host does for a
+    /// client that accepts gzip. Returns the request that arrived.
+    fn serve_compressed_package() -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+        let url = format!("http://{}/echo.exe", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the updater connects");
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).expect("read the request");
+                assert_ne!(read, 0, "the request ended early");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                PACKAGE_GZIP.len()
+            )
+            .expect("send the headers");
+            stream.write_all(PACKAGE_GZIP).expect("send the package");
+            String::from_utf8_lossy(&request).to_lowercase()
+        });
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn a_compressed_package_is_checked_against_the_signed_raw_package() {
+        let (url, server) = serve_compressed_package();
+        let release = VerifiedRelease {
+            version: semver::Version::new(9, 9, 9),
+            published_at: "2026-12-24T00:00:00Z".to_string(),
+            changelog: "test".to_string(),
+            package: VerifiedPackage {
+                url,
+                bytes: PACKAGE.len() as u64,
+                sha256: PACKAGE_SHA256.to_string(),
+            },
+            envelope: Arc::from([]),
+        };
+
+        let path = download_verified_package(&release)
+            .await
+            .expect("the compressed package verifies");
+        assert_eq!(std::fs::read(path).unwrap(), PACKAGE);
+        let request = server.join().unwrap();
+        assert!(
+            request
+                .lines()
+                .any(|line| line.starts_with("accept-encoding:") && line.contains("gzip")),
+            "{request}"
+        );
+    }
 }
