@@ -1467,8 +1467,7 @@ fn render_sound_volume_slider<T: 'static, F: Fn(f32, &mut Context<T>) + Clone + 
                         .top(px(6.0))
                         .h(px(6.0))
                         .rounded_full()
-                        .bg(colors::bg_elevated())
-                        .group_hover(group_id.clone(), |style| style.bg(colors::border())),
+                        .bg(colors::settings_rule(colors::settings_group_surface())),
                 )
                 .child(
                     div()
