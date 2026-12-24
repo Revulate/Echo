@@ -429,6 +429,44 @@ fn push_text_segment(builder: &mut LayoutBuilder<'_>, text: &str, color: Hsla) {
     push_wrapped_text_preserving_breaks(builder, display_text, color);
 }
 
+/// Finds a message's emoji in its text, in order, to tell which of them stand
+/// apart from what is beside them: slots do not keep the whitespace between.
+struct EmojiSpacing<'a> {
+    content: &'a str,
+    /// End of the last emoji found, or `None` when it was not in the text.
+    end: Option<usize>,
+    from: usize,
+}
+
+impl<'a> EmojiSpacing<'a> {
+    fn new(content: &'a str) -> Self {
+        Self {
+            content,
+            end: None,
+            from: 0,
+        }
+    }
+
+    /// Move to the next `emoji` and tell whether a space precedes it. One that
+    /// is not in the text counts as standing apart, as emotes do.
+    fn space_before(&mut self, emoji: &str) -> bool {
+        let Some(at) = self.content[self.from..].find(emoji) else {
+            self.end = None;
+            return true;
+        };
+        let start = self.from + at;
+        self.from = start + emoji.len();
+        self.end = Some(self.from);
+        self.content[..start].ends_with(char::is_whitespace)
+    }
+
+    /// Whether a space follows the emoji `space_before` last moved to.
+    fn space_after(&self) -> bool {
+        self.end
+            .is_none_or(|end| self.content[end..].starts_with(char::is_whitespace))
+    }
+}
+
 /// Build a complete layout for a message
 ///
 /// When `window` is provided, uses accurate GPUI text measurement (pixel-perfect).
@@ -842,6 +880,7 @@ pub fn build_message_layout(
     // Walks `msg.slots` beside the render units so a text-shown emote can use
     // the text that was typed. Only the rule path advances it.
     let mut emote_slot_cursor = 0usize;
+    let mut emoji_spacing = EmojiSpacing::new(&msg.content);
     if let Some(lines) = content_line_limit(
         settings::get_message_line_limit(),
         msg,
@@ -905,7 +944,10 @@ pub fn build_message_layout(
                     continue;
                 }
 
-                if after_emote {
+                let glued_to_emoji = unit_index > 0
+                    && matches!(render_units[unit_index - 1], SlotRenderUnit::Emoji { .. })
+                    && !emoji_spacing.space_after();
+                if after_emote && !glued_to_emoji {
                     builder.ensure_source_separator();
                 }
 
@@ -1145,6 +1187,9 @@ pub fn build_message_layout(
 
                 builder.wrap_unless_fits(emoji_width);
 
+                if emoji_spacing.space_before(emoji) {
+                    builder.ensure_source_separator();
+                }
                 let source_range = builder.append_source_text_at_current_x(emoji);
 
                 let emoji_label = SharedString::from(emoji.as_ref());
@@ -1947,6 +1992,36 @@ mod tests {
             text_after_x > emoji_x + emoji_width,
             "authored whitespace after emoji should not reduce the media boundary gap"
         );
+    }
+
+    #[test]
+    fn copied_text_keeps_the_spaces_around_emoji() {
+        for (content, slots) in [
+            ("charlie 😂 delta", ["charlie", "😂", "delta"].as_slice()),
+            ("wow😂😂 ok", ["wow", "😂", "😂", "ok"].as_slice()),
+            ("so 😂 😂good", ["so", "😂", "😂", "good"].as_slice()),
+        ] {
+            let slots: Vec<_> = slots
+                .iter()
+                .map(|part| match *part {
+                    "😂" => MessageSlot::Emoji {
+                        emoji: Arc::from("😂"),
+                    },
+                    text => MessageSlot::text(text),
+                })
+                .collect();
+            let msg = ChatMessage {
+                id: Arc::from("emoji-copy"),
+                channel: Arc::from("test-channel"),
+                sender: Arc::from("tester"),
+                display_name: Arc::from("Tester"),
+                content: Arc::from(content),
+                slots: slots.into(),
+                ..ChatMessage::default()
+            };
+            let layout = build_message_layout(&msg, "test-channel", 900.0, false, None);
+            assert_eq!(layout.source_text, format!("Tester: {content}"));
+        }
     }
 
     #[test]

@@ -378,23 +378,26 @@ fn message_contains_text<M: SearchMessage + ?Sized>(
     needle: &str,
     case_sensitive: bool,
 ) -> bool {
-    let searchable_text = msg.searchable_text();
-    let content = searchable_text.as_deref().unwrap_or_else(|| msg.content());
-    if case_sensitive {
-        content.contains(needle)
-            || msg.sender().contains(needle)
-            || msg.display_name().contains(needle)
+    let contains: fn(&str, &str) -> bool = if case_sensitive {
+        |text, needle| text.contains(needle)
     } else {
-        contains_ignore_ascii_case(content, needle)
-            || contains_ignore_ascii_case(msg.sender(), needle)
-            || contains_ignore_ascii_case(msg.display_name(), needle)
-    }
+        contains_ignore_ascii_case
+    };
+    any_searched_text(msg, |text| contains(text, needle))
+}
+
+/// Whether `matches` holds for a message's text or its sender. The text is
+/// tried as shown, a space between every two parts, and as it was sent, where
+/// emoji can stand side by side or touch a word.
+fn any_searched_text<M: SearchMessage + ?Sized>(msg: &M, matches: impl Fn(&str) -> bool) -> bool {
+    msg.searchable_text().is_some_and(|text| matches(&text))
+        || matches(msg.content())
+        || matches(msg.sender())
+        || matches(msg.display_name())
 }
 
 fn regex_matches_message<M: SearchMessage + ?Sized>(regex: &Regex, msg: &M) -> bool {
-    let searchable_text = msg.searchable_text();
-    let content = searchable_text.as_deref().unwrap_or_else(|| msg.content());
-    regex.is_match(content) || regex.is_match(msg.sender()) || regex.is_match(msg.display_name())
+    any_searched_text(msg, |text| regex.is_match(text))
 }
 
 #[inline]
@@ -551,6 +554,35 @@ mod tests {
         let query = compile_search_query(r#"regex:"^gachi\w+$""#, false).unwrap();
 
         assert!(query.matches(&msg));
+    }
+
+    #[test]
+    fn text_matches_as_shown_and_as_it_was_sent() {
+        use crate::message::ChatMessage;
+        use crate::slot::MessageSlot;
+
+        let msg = ChatMessage {
+            content: "wow😂😂 ok".into(),
+            slots: vec![
+                MessageSlot::text("wow"),
+                MessageSlot::emoji("😂"),
+                MessageSlot::emoji("😂"),
+                MessageSlot::text("ok"),
+            ]
+            .into(),
+            ..ChatMessage::default()
+        };
+        for (needle, found) in [
+            ("wow😂😂 ok", true),
+            ("wow 😂 😂 ok", true),
+            ("😂ok", false),
+        ] {
+            assert_eq!(
+                compile_search_query(needle, false).unwrap().matches(&msg),
+                found,
+                "{needle}"
+            );
+        }
     }
 
     #[test]
