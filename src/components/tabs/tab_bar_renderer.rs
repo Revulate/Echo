@@ -12,10 +12,11 @@ use crate::components::ui::input::{InputEvent, InputState, SelectAll};
 use crate::components::ui::menu::MenuRow;
 use crate::components::ui::{ButtonExt, PressToClick};
 use crate::config;
+use crate::managers::split_layout_manager::TabBarDrop;
 use crate::managers::tab_manager::{
     ScrollDirection, TAB_CONTEXT_MENU_ITEMS, TabDropTarget, TabManager, TabMenuItem,
 };
-use crate::state::{AppState, SplitNode, TabState};
+use crate::state::{AppState, SplitMoveTarget, SplitNode, TabState};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
@@ -1094,24 +1095,65 @@ impl TabBarRenderer {
         self.tab_manager.hovered_idx
     }
 
+    /// The tab painted under `position`, with its bounds.
+    fn tab_at(&self, position: Point<Pixels>) -> Option<(usize, Bounds<Pixels>)> {
+        let manager = &self.tab_manager;
+        if manager
+            .scroll_viewport_bounds
+            .is_some_and(|viewport| !viewport.contains(&position))
+        {
+            return None;
+        }
+        manager
+            .hit_areas
+            .iter()
+            .find(|(_, bounds)| bounds.contains(&position))
+            .map(|(idx, bounds)| (*idx, *bounds))
+    }
+
+    /// Where a split dragged out of the active tab lands when it is dropped
+    /// at `position` in the tab bar. `None` over the active tab, a locked tab
+    /// and anything that is not a tab. `only_split` rules out the new-tab
+    /// button, which would just give the split the same tab again.
+    pub(crate) fn split_drop_at(
+        &self,
+        position: Point<Pixels>,
+        only_split: bool,
+        cx: &App,
+    ) -> Option<TabBarDrop> {
+        if !self.is_visible {
+            return None;
+        }
+        if let Some(bounds) = self
+            .tab_manager
+            .add_button_bounds
+            .filter(|bounds| !only_split && bounds.contains(&position))
+        {
+            return Some(TabBarDrop {
+                target: SplitMoveTarget::NewTab,
+                bounds,
+            });
+        }
+        let (idx, bounds) = self.tab_at(position)?;
+        // A tab cut off by the scrolling strip is marked only where it shows.
+        let bounds = self
+            .tab_manager
+            .scroll_viewport_bounds
+            .map_or(bounds, |viewport| bounds.intersect(&viewport));
+        let state = self.app_state.read(cx);
+        let tab = state.tabs.get(idx)?;
+        (idx != state.active_tab_idx && !tab.is_locked).then(|| TabBarDrop {
+            target: SplitMoveTarget::Tab(tab.id.clone()),
+            bounds,
+        })
+    }
+
     pub(crate) fn update_hovered_tab_from_position(
         &mut self,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let in_viewport = self
-            .tab_manager
-            .scroll_viewport_bounds
-            .as_ref()
-            .is_none_or(|bounds| bounds.contains(&position));
-        let hovered_idx = in_viewport
-            .then(|| {
-                self.tab_manager
-                    .hit_areas
-                    .iter()
-                    .find_map(|(idx, bounds)| bounds.contains(&position).then_some(*idx))
-            })
-            .flatten();
+        let hovered_idx = self.tab_at(position).map(|(idx, _)| idx);
         if self.tab_manager.hovered_idx != hovered_idx {
             self.tab_manager.hovered_idx = hovered_idx;
             cx.notify();
@@ -1945,10 +1987,12 @@ impl TabBarRenderer {
     /// Add new tab button
     fn render_add_tab_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let minimal_style = Self::effective_tab_theme() == backend::TabTheme::Minimal;
+        let entity = cx.entity();
 
         div()
             .id("add-tab")
             .block_right_press()
+            .relative()
             .role(Role::Button)
             .aria_label("New tab")
             .w(px(if minimal_style {
@@ -1972,6 +2016,18 @@ impl TabBarRenderer {
                 crate::backend::push_pending_open_new_tab();
                 cx.notify();
             }))
+            .child(
+                canvas(
+                    move |bounds, _window, cx| {
+                        entity.update(cx, |renderer, _| {
+                            renderer.tab_manager.add_button_bounds = Some(bounds);
+                        });
+                    },
+                    |_, _: (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 svg()
                     .path("icons/plus.svg")

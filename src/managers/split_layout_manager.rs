@@ -9,7 +9,9 @@
 //! - Active split tracking
 //! - Hit testing and bounds tracking
 
-use crate::state::{AddSplitDirection, DragDropState, DropZone, SplitNode, SplitOrientation};
+use crate::state::{
+    AddSplitDirection, DragDropState, DropZone, SplitMoveTarget, SplitNode, SplitOrientation,
+};
 use crate::theme::tokens::FontSize;
 use gpui::*;
 use smallvec::SmallVec;
@@ -166,6 +168,14 @@ pub struct SplitDropTarget {
     /// The drop spans the whole container at `target_path` along `zone` (an
     /// edge band drop) instead of landing beside one split.
     pub container_edge: bool,
+}
+
+/// A tab bar position a dragged split can be dropped on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabBarDrop {
+    pub target: SplitMoveTarget,
+    /// Window-space rect of the tab or new-tab button.
+    pub bounds: Bounds<Pixels>,
 }
 
 /// One "+" band along an edge of a split container (or of a tab holding a
@@ -570,6 +580,9 @@ pub struct SplitLayoutManager {
 
     pub pane_drag: Option<SplitPaneDrag>,
     pub pending_pane_drag: Option<PendingPaneDrag>,
+    /// Where in the tab bar the pane drag hovers, instead of a `drop_target`
+    /// among the splits.
+    tab_drop: Option<TabBarDrop>,
     pub drop_target: Option<SplitDropTarget>,
 
     pub drag_drop: DragDropState,
@@ -624,6 +637,7 @@ impl SplitLayoutManager {
             resize_drag: None,
             pane_drag: None,
             pending_pane_drag: None,
+            tab_drop: None,
             drop_target: None,
             drag_drop: DragDropState::default(),
             drag_mode_active: false,
@@ -822,6 +836,7 @@ impl SplitLayoutManager {
         ctrl: bool,
     ) {
         self.pending_pane_drag = None;
+        self.tab_drop = None;
         self.pane_drag = Some(SplitPaneDrag {
             tab_id,
             source_path: source_path.clone(),
@@ -1006,8 +1021,30 @@ impl SplitLayoutManager {
         Some((drag, target))
     }
 
+    /// Aim the pane drag at the tab bar, or back at the splits.
+    pub fn set_tab_drop(&mut self, drop: Option<TabBarDrop>) {
+        if drop.is_some() {
+            self.drop_target = None;
+        }
+        self.tab_drop = drop;
+    }
+
+    /// The painted bounds of the tab or new-tab button the drag hovers.
+    pub fn tab_drop_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.tab_drop.as_ref().map(|drop| drop.bounds)
+    }
+
+    /// End the pane drag when it hovers the tab bar; `None` leaves it running.
+    pub fn take_tab_drop(&mut self) -> Option<(SplitPaneDrag, SplitMoveTarget)> {
+        let drop = self.tab_drop.take()?;
+        let drag = self.pane_drag.take()?;
+        self.drag_drop = DragDropState::default();
+        Some((drag, drop.target))
+    }
+
     pub fn cancel_pane_drag(&mut self) {
         self.pane_drag = None;
+        self.tab_drop = None;
         self.pending_pane_drag = None;
         self.drop_target = None;
         self.drag_drop = DragDropState::default();
@@ -2193,5 +2230,36 @@ mod tests {
                 .is_some_and(|target| target.container_edge && target.target_path.is_empty()),
             "coming back to the tab's top band is a deliberate edge drop"
         );
+    }
+
+    #[test]
+    fn a_drop_on_the_tab_bar_replaces_the_split_target() {
+        let root = row(vec![leaf("a"), leaf("b")]);
+        let mut manager = SplitLayoutManager::new();
+        for (path, bounds) in painted(&root, 800.0, 600.0) {
+            manager.register_split_bounds(PathKey::from_path(&path), bounds);
+        }
+        let drop = TabBarDrop {
+            target: SplitMoveTarget::Tab("other".to_string()),
+            bounds: Bounds::new(point(px(0.0), px(-30.0)), size(px(80.0), px(30.0))),
+        };
+        manager.start_pane_drag("tab".to_string(), vec![0], "a".to_string(), false);
+        manager.update_pane_drop_target(point(px(600.0), px(300.0)));
+        assert!(manager.drop_target().is_some());
+
+        manager.set_tab_drop(Some(drop.clone()));
+        assert!(manager.drop_target().is_none());
+        assert_eq!(manager.tab_drop_bounds(), Some(drop.bounds));
+
+        // Moving back over the splits aims at them again.
+        manager.set_tab_drop(None);
+        assert!(manager.take_tab_drop().is_none());
+        assert!(manager.is_dragging_pane());
+
+        manager.set_tab_drop(Some(drop.clone()));
+        let (drag, target) = manager.take_tab_drop().expect("tab drop");
+        assert_eq!(drag.source_path, vec![0]);
+        assert_eq!(target, drop.target);
+        assert!(!manager.is_dragging_pane());
     }
 }

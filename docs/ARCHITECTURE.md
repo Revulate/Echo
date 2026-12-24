@@ -356,6 +356,15 @@ flowchart TD
   ancestors' bands, never overlap, and thin out or disappear in small
   containers. They paint as one absolute layer over the split tree, so the
   chord never changes a pane's size, and a locked tab shows none.
+- **Moving a split to another tab.** The split menu's "Move to tab…" and a
+  drop on a tab or the new-tab button both end in
+  `AppState::move_split_to_tab`, which takes the layout leaf with its
+  `SplitId` (`move_split_between_tabs` in `crates/echo-core/src/tab_state.rs`)
+  so everything keyed by the id or saved on the leaf goes with it. The tab
+  bar gets no pointer events under the drag shield, so the drop target comes
+  from the painted tab bounds (`TabBarRenderer::split_drop_at`) and the shield
+  paints it. The drag never switches tabs itself: `cancel_stale_pointer_drags`
+  ends a drag whose tab is no longer the active one.
 
 ## Native windows
 

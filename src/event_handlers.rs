@@ -695,9 +695,7 @@ pub fn register_event_handlers(element: Stateful<Div>, cx: &mut Context<EchoApp>
             if is_pane_dragging {
                 frame_rate_controller::record_interaction();
 
-                this.split_layout.update(cx, |layout, _| {
-                    layout.update_pane_drop_target(event.position);
-                });
+                this.aim_pane_drag(event.position, cx);
                 cx.notify();
             }
         }))

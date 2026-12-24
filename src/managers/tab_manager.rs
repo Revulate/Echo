@@ -188,6 +188,7 @@ pub struct TabManager {
 
     pub overflow_dropdown_open: bool,
     pub overflow_button_bounds: Option<Bounds<Pixels>>,
+    pub add_button_bounds: Option<Bounds<Pixels>>,
 }
 
 /// Double-click threshold in milliseconds
@@ -213,6 +214,7 @@ impl TabManager {
             total_tabs_width: 0.0,
             overflow_dropdown_open: false,
             overflow_button_bounds: None,
+            add_button_bounds: None,
         }
     }
 

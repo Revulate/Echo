@@ -3745,8 +3745,8 @@ impl EchoApp {
     /// the pointer so chat rows, usernames, links and tooltips underneath do not
     /// react to a pointer that is only passing through. Because it also hides
     /// the root's mouse handlers, it tracks the drop target and finishes the
-    /// drop itself, and it paints the container-edge drop targets and the
-    /// preview of a hovered one.
+    /// drop itself, and it paints the container-edge drop targets, the preview
+    /// of a hovered one, and the tab bar target under the pointer.
     fn render_pane_drag_shield(
         &self,
         cursor: Option<CursorStyle>,
@@ -3811,7 +3811,8 @@ impl EchoApp {
                                 };
                                 window.paint_quad(fill(line, accent.opacity(0.35)));
                             }
-                            if let Some(preview) = edge_preview {
+                            let preview = edge_preview.or_else(|| layout.tab_drop_bounds());
+                            if let Some(preview) = preview {
                                 window.paint_quad(fill(preview, colors::split_preview_fill()));
                                 window.paint_quad(outline(
                                     preview,
@@ -3839,28 +3840,43 @@ impl EchoApp {
                 layout.cancel_pane_drag();
                 return true;
             }
-            if !layout.is_dragging_pane() {
-                return false;
-            }
-            layout.update_pane_drop_target(position);
-            true
+            layout.is_dragging_pane()
         });
+        self.aim_pane_drag(position, cx);
         if changed {
             crate::managers::frame_rate_controller::record_interaction();
             cx.notify();
         }
     }
 
+    /// Point a running pane drag at what lies under the pointer: a tab or the
+    /// new-tab button, or a place among the splits.
+    pub(crate) fn aim_pane_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(only_split) = self
+            .split_layout
+            .read(cx)
+            .pane_drag()
+            .map(|drag| drag.source_path.is_empty())
+        else {
+            return;
+        };
+        let tab_drop = self
+            .tab_bar_renderer
+            .read(cx)
+            .split_drop_at(position, only_split, cx);
+        self.split_layout.update(cx, |layout, _| {
+            layout.update_pane_drop_target(position);
+            layout.set_tab_drop(tab_drop);
+        });
+    }
+
     /// Finish whichever pointer drag a left-button release ends.
     pub(crate) fn finish_pointer_drags(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         crate::managers::frame_rate_controller::record_interaction();
         self.cancel_stale_pointer_drags(cx);
-        self.split_layout.update(cx, |layout, _| {
-            layout.clear_pending_pane_drag();
-            if layout.is_dragging_pane() {
-                layout.update_pane_drop_target(position);
-            }
-        });
+        self.split_layout
+            .update(cx, |layout, _| layout.clear_pending_pane_drag());
+        self.aim_pane_drag(position, cx);
         self.end_split_drag(cx);
         self.end_pane_drag(cx);
         self.end_tab_drag(cx);
@@ -6928,6 +6944,14 @@ impl EchoApp {
     /// End pane drag and execute the drop operation
     pub fn end_pane_drag(&mut self, cx: &mut Context<Self>) {
         self.cancel_stale_pointer_drags(cx);
+        let tab_drop = self
+            .split_layout
+            .update(cx, |layout, _| layout.take_tab_drop());
+        if let Some((drag, target)) = tab_drop {
+            self.move_split_to_tab(drag.source_path, &target, cx);
+            cx.notify();
+            return;
+        }
         let result = self
             .split_layout
             .update(cx, |layout, _| layout.end_pane_drag());
