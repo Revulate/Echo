@@ -381,11 +381,10 @@ pub(super) async fn load_channel_history_async(channel: &str) {
             return;
         }
         // The file read and decode are synchronous, so they run on the
-        // blocking pool. The merge reparses every row against the current
-        // catalogs, so the rows are built without slots.
+        // blocking pool.
         let load_channel = channel.to_string();
         let local = tokio::task::spawn_blocking(move || {
-            crate::backend::history_cache::load_channel_history(&load_channel, false)
+            crate::backend::history::load_shown_cached_history(&load_channel)
         })
         .await
         .unwrap_or_default();

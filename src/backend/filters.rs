@@ -132,6 +132,18 @@ impl FilterStore {
         evaluate_rules(&self.compiled_rules().rules, ctx)
     }
 
+    /// Test a message of which only the variables `known` accepts are filled
+    /// in. A Hide or Highlight rule that reads any other does not match. An
+    /// Allow rule that does might have matched, so evaluation ends there and no
+    /// later rule can hide the message.
+    pub fn test_message_knowing(
+        &self,
+        ctx: &TestContext,
+        known: impl Fn(&str) -> bool,
+    ) -> Vec<FilterTestResult> {
+        evaluate_known_rules(&self.compiled_rules().rules, ctx, &known)
+    }
+
     /// The rules to evaluate, compiled once per filter-set version instead
     /// of cloning every rule and expression for each message. Shared
     /// expressions also keep their regexes' match caches warm.
@@ -197,19 +209,41 @@ impl FilterStore {
 /// One result per rule: a rule whose expression did not parse, or failed to
 /// evaluate, is unmatched but keeps its action.
 fn evaluate_rules(rules: &[CompiledRule], ctx: &TestContext) -> Vec<FilterTestResult> {
-    rules
-        .iter()
-        .map(|(action, expression)| {
-            let evaluation = expression
-                .as_ref()
-                .and_then(|expression| expression.evaluate(ctx).ok());
-            FilterTestResult {
-                matched: evaluation.as_ref().is_some_and(|e| e.matched),
-                action: *action,
-                matched_text: evaluation.and_then(|e| e.matched_text),
+    rules.iter().map(|rule| evaluate_rule(rule, ctx)).collect()
+}
+
+fn evaluate_rule((action, expression): &CompiledRule, ctx: &TestContext) -> FilterTestResult {
+    let evaluation = expression
+        .as_ref()
+        .and_then(|expression| expression.evaluate(ctx).ok());
+    FilterTestResult {
+        matched: evaluation.as_ref().is_some_and(|e| e.matched),
+        action: *action,
+        matched_text: evaluation.and_then(|e| e.matched_text),
+    }
+}
+
+/// See [`FilterStore::test_message_knowing`].
+fn evaluate_known_rules(
+    rules: &[CompiledRule],
+    ctx: &TestContext,
+    known: &dyn Fn(&str) -> bool,
+) -> Vec<FilterTestResult> {
+    let mut results = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let (action, expression) = rule;
+        if expression
+            .as_ref()
+            .is_some_and(|expression| !expression.reads_only(known))
+        {
+            if *action == FilterAction::Allow {
+                break;
             }
-        })
-        .collect()
+            continue;
+        }
+        results.push(evaluate_rule(rule, ctx));
+    }
+    results
 }
 
 pub fn validate_filter_expression(expr: &str) -> Result<(), String> {
@@ -280,6 +314,40 @@ mod tests {
         );
         assert!(results[0].matched_text.is_none());
     }
+
+    #[test]
+    fn a_rule_reading_an_unknown_variable_never_hides() {
+        let store = FilterStore::new();
+        let ctx = TestContext {
+            content: "hi chat".to_string(),
+            ..Default::default()
+        };
+        let hides = |rules: &[(&str, FilterAction)]| {
+            let rules = rules
+                .iter()
+                .map(|(expression, action)| rule(expression, expression, *action, true))
+                .collect();
+            crate::backend::highlight_decision::fold_privmsg_filter_results(&evaluate_known_rules(
+                &store.compile_rules(rules).rules,
+                &ctx,
+                &|name| name == "message.content",
+            ))
+            .hide
+        };
+        let hi = (r#"message.content contains "hi""#, FilterAction::Hide);
+        assert!(hides(&[hi]));
+        // The message was not filled in as a subscriber's, but might be one's.
+        assert!(!hides(&[("author.sub_length < 3", FilterAction::Hide)]));
+        assert!(hides(&[("author.sub_length < 3", FilterAction::Hide), hi]));
+        // An Allow rule that might have matched keeps the message.
+        assert!(!hides(&[("author.subbed", FilterAction::Allow), hi]));
+        assert!(!hides(&[
+            (r#"message.content contains "chat""#, FilterAction::Allow),
+            hi
+        ]));
+        assert!(hides(&[hi, ("author.subbed", FilterAction::Allow)]));
+    }
+
     #[test]
     fn only_enabled_rules_ask_for_costly_variables() {
         let store = FilterStore::new();

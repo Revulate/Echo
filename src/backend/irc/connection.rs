@@ -13,15 +13,17 @@ use crate::backend::emotes::EMOTE_CACHE;
 use crate::backend::filters::{FILTER_STORE, FilterAction, TestContext};
 use crate::backend::highlight_decision::{
     CUSTOM_BADGE_TARGETS, CUSTOM_RULE_TARGETS, PrivmsgFilterOutcome, PrivmsgHighlightAlert,
-    PrivmsgHighlightSignals, PrivmsgHighlightSound, custom_rule_highlights,
-    decide_privmsg_highlight, fold_privmsg_filter_results, is_mention_highlight,
-    privmsg_shows_in_mentions,
+    PrivmsgHighlightDecision, PrivmsgHighlightSignals, PrivmsgHighlightSound,
+    custom_rule_highlights, decide_privmsg_highlight, fold_privmsg_filter_results,
+    is_mention_highlight, privmsg_shows_in_mentions,
 };
 use crate::backend::models::{ChatMessage, HighlightType, ReplyInfo, SystemMessageType};
 use crate::backend::notifications::{
     HighlightNotification, MentionNotification, notify_highlight, notify_mention, notify_whisper,
 };
-use crate::backend::settings::{get_token, get_username, get_username_lowercase};
+use crate::backend::settings::{
+    HighlightRuleTarget, get_token, get_username, get_username_lowercase,
+};
 use crate::backend::similarity::{SimilarityCandidate, detect_similarity, get_similarity_settings};
 use crate::backend::slots::MessageSlot;
 use crate::backend::slots::parser::{parse_emotes_tag_with_offset, parse_to_slots};
@@ -57,6 +59,7 @@ mod blocked_visibility;
 mod chatters;
 mod emote_loading;
 mod history_load;
+mod message_rules;
 mod moderation;
 mod privmsg;
 mod replay;
@@ -73,6 +76,7 @@ pub(crate) use blocked_visibility::*;
 pub use chatters::*;
 pub(crate) use emote_loading::*;
 pub use history_load::*;
+pub(crate) use message_rules::*;
 use moderation::*;
 pub(crate) use privmsg::*;
 pub(crate) use replay::ReplayLine;

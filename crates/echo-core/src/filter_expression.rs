@@ -102,6 +102,12 @@ impl FilterExpression {
         self.expr.costly_variables()
     }
 
+    /// Whether `known` accepts every variable the expression reads, for a
+    /// caller that cannot fill in the whole [`FilterContext`].
+    pub fn reads_only(&self, known: &dyn Fn(&str) -> bool) -> bool {
+        self.expr.reads_only(known)
+    }
+
     pub fn evaluate(&self, context: &FilterContext) -> Result<FilterEvaluation, String> {
         let mut evaluator = Evaluator::new(context);
         let value = evaluator.eval(&self.expr)?;
@@ -157,6 +163,18 @@ impl Expr {
             Self::Not(value) => value.costly_variables(),
             Self::Chain { terms, .. } => all(terms),
             Self::Binary { lhs, rhs, .. } => lhs.costly_variables().union(rhs.costly_variables()),
+        }
+    }
+
+    fn reads_only(&self, known: &dyn Fn(&str) -> bool) -> bool {
+        let all = |exprs: &[Expr]| exprs.iter().all(|expr| expr.reads_only(known));
+        match self {
+            Self::Literal(_) => true,
+            Self::Variable(name) => known(name),
+            Self::List(values) => all(values),
+            Self::Not(value) => value.reads_only(known),
+            Self::Chain { terms, .. } => all(terms),
+            Self::Binary { lhs, rhs, .. } => lhs.reads_only(known) && rhs.reads_only(known),
         }
     }
 }
@@ -1335,6 +1353,22 @@ mod tests {
                 external_badges: true,
             }
         );
+    }
+
+    #[test]
+    fn reads_only_looks_at_every_variable_of_the_expression() {
+        let known = |name: &str| matches!(name, "message.content" | "channel.name");
+        let reads_only = |source: &str| {
+            FilterExpression::parse(source)
+                .expect("valid expression")
+                .reads_only(&known)
+        };
+        assert!(reads_only(
+            r#"!(message.content contains "bits") && {channel.name, "a"} contains "a""#
+        ));
+        assert!(!reads_only(r#"message.content contains "x" || bits > 1"#));
+        assert!(!reads_only(r#"!(channel.name == "a" && author.subbed)"#));
+        assert!(!reads_only(r#"{channel.name, reward.id} contains "x""#));
     }
 
     #[test]

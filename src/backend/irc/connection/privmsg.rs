@@ -75,6 +75,21 @@ pub(crate) fn strip_reply_mention(
     strip_chars
 }
 
+/// The reply metadata of a PRIVMSG.
+pub(crate) fn reply_info_from_tags(tags: &twitch_irc::message::IRCTags) -> Option<ReplyInfo> {
+    let tag = |key: &str| tags.0.get(key).map(String::as_str);
+    let parent_user_login = tag("reply-parent-user-login")?;
+    Some(ReplyInfo {
+        parent_msg_id: Arc::from(tag("reply-parent-msg-id")?),
+        parent_user_login: Arc::from(parent_user_login),
+        parent_display_name: Arc::from(
+            tag("reply-parent-display-name").unwrap_or(parent_user_login),
+        ),
+        parent_user_id: tag("reply-parent-user-id").map(Arc::from),
+        parent_msg_body: tag("reply-parent-msg-body").map(Arc::from),
+    })
+}
+
 /// Process a PRIVMSG (chat message)
 pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMessage) {
     let channel_lower = msg.channel_login.to_lowercase();
@@ -177,42 +192,23 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     let (mut clean_text, has_me_prefix) = normalize_message_text(&msg.message_text);
     let is_action = msg.is_action || has_me_prefix;
 
-    let reply_parent_msg_id = privmsg_tag_owned(&msg, "reply-parent-msg-id");
-    let reply_parent_user_login = privmsg_tag_owned(&msg, "reply-parent-user-login");
-
-    let reply_mention_strip_len = reply_parent_user_login
-        .as_deref()
-        .map_or(0, |parent_login| {
-            strip_reply_mention(
-                &mut clean_text,
-                parent_login,
-                privmsg_tag(&msg, "reply-parent-display-name"),
-            )
-        });
+    let reply = reply_info_from_tags(&msg.source.tags);
+    let reply_mention_strip_len = reply.as_ref().map_or(0, |reply| {
+        strip_reply_mention(
+            &mut clean_text,
+            &reply.parent_user_login,
+            Some(&reply.parent_display_name),
+        )
+    });
 
     let username = get_username_lowercase();
-    let contains_account_name = contains_account_mention(&clean_text, &username);
-    let is_reply_to_current_user = !username.is_empty()
-        && reply_parent_user_login
-            .as_deref()
-            .map(|parent_login| parent_login.eq_ignore_ascii_case(&username))
-            .unwrap_or(false);
-    let is_own_sender =
-        !username.is_empty() && msg.sender.login.as_str().eq_ignore_ascii_case(&username);
-    let is_reply_to_participated_thread = !is_own_sender
-        && !is_reply_to_current_user
-        && reply_parent_msg_id
-            .as_deref()
-            .map(|parent_id| {
-                reply_thread_has_current_user_participation(&channel_lower, parent_id, &username)
-            })
-            .unwrap_or(false);
-    let highlight_blacklisted_sender =
-        crate::backend::settings::is_highlight_blacklisted_user(&msg.sender.login);
-    // Your own messages never mention you.
-    let mentions_current_user =
-        !is_own_sender && (contains_account_name || is_reply_to_current_user);
-    let highlighted = is_mention_highlight(highlight_blacklisted_sender, mentions_current_user);
+    let relation = AccountRelation::read(
+        &channel_lower,
+        &clean_text,
+        &msg.sender.login,
+        reply.as_ref(),
+        &username,
+    );
 
     let twitch_emotes: FxHashMap<usize, (String, usize)> = msg
         .emotes
@@ -310,72 +306,15 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
 
     let color: Option<Arc<str>> = msg.name_color.map(|c| format_color_rgb(c.r, c.g, c.b));
 
-    let is_first_msg = privmsg_tag(&msg, "first-msg") == Some("1");
+    let tag_facts = PrivmsgTagFacts::read(&msg.source.tags);
     let client_origin =
         echo_core::message::ClientOrigin::detect_from_nonce(privmsg_tag(&msg, "client-nonce"));
     let is_gigantified_emote = privmsg_tag(&msg, "msg-id") == Some("gigantified-emote-message");
-    let is_returning_chatter = privmsg_tag(&msg, "returning-chatter") == Some("1");
-    let is_elevated_message = privmsg_tag(&msg, "elevated-msg")
-        .or_else(|| privmsg_tag(&msg, "elevated-message"))
-        .or_else(|| privmsg_tag(&msg, "elevated"))
-        .is_some_and(|v| matches!(v, "1" | "true" | "TRUE"));
-    let is_hype_chat = msg
-        .source
-        .tags
-        .0
-        .keys()
-        .any(|key| key.starts_with("pinned-chat-paid-"));
-
-    let is_shared_chat = source_room_id
-        .as_deref()
-        .is_some_and(|source_id| source_id != msg.channel_id);
-
-    let reply_parent_display_name = privmsg_tag_owned(&msg, "reply-parent-display-name");
-    let reply_parent_user_id = privmsg_tag_owned(&msg, "reply-parent-user-id");
-    let reply_parent_msg_body = privmsg_tag_owned(&msg, "reply-parent-msg-body");
-    let is_reply = reply_parent_msg_id.is_some();
-
-    let sub_length = subscriber_months(&msg.badge_info);
-    let bits_amount = privmsg_tag(&msg, "bits")
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(0);
-    let is_cheer = bits_amount > 0;
-    let badges: smallvec::SmallVec<[Arc<str>; 4]> = msg
-        .badges
-        .iter()
-        .map(|badge| format_badge(&badge.name, &badge.version))
-        .collect();
-    let source_badge_pairs: smallvec::SmallVec<[(&str, &str); 4]> =
-        privmsg_tag(&msg, "source-badges")
-            .map(|raw| {
-                raw.split(',')
-                    .filter_map(|entry| {
-                        let (name, version) = entry.split_once('/')?;
-                        let name = name.trim();
-                        let version = version.trim();
-                        (!name.is_empty()).then_some((name, version))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-    let badge_keys_for_highlights: Vec<String> = if highlight_blacklisted_sender {
-        Vec::new()
-    } else {
-        let mut keys: Vec<String> = badges.iter().map(|badge| badge.to_string()).collect();
-        for &(name, version) in &source_badge_pairs {
-            let formatted = format_badge(name, version).to_string();
-            if !keys.contains(&formatted) {
-                keys.push(formatted);
-            }
-        }
-        keys
-    };
-    let reward_id = privmsg_tag_owned(&msg, "custom-reward-id").unwrap_or_default();
-    let is_reward_message = !reward_id.is_empty();
+    let reward_id = tag_facts.reward_id;
     let is_ffz_giant_emote = !is_gigantified_emote
-        && is_reward_message
+        && !reward_id.is_empty()
         && (reward_id.to_ascii_lowercase().contains("ffzge")
-            || crate::backend::eventsub::is_ffz_giant_emote_reward(&reward_id));
+            || crate::backend::eventsub::is_ffz_giant_emote_reward(reward_id));
 
     let timestamp = privmsg_tag(&msg, "tmi-sent-ts")
         .and_then(|ts| ts.parse::<i64>().ok())
@@ -412,176 +351,33 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     // by its EventSub notice row, and only event rows set `flags.restricted`.
     let is_monitored = take_pending_monitored_notice(&msg.channel_login, &msg.message_id);
 
-    let exclude_self_from_filters =
-        crate::backend::settings::get_exclude_user_messages_from_filter()
-            && sender_login.eq_ignore_ascii_case(&username);
-    let need_filter_store = !exclude_self_from_filters && FILTER_STORE.has_enabled_rules();
-    let filter_highlight_variables = (!highlight_blacklisted_sender)
-        .then(crate::backend::settings::filter_highlight_variables)
-        .flatten();
-    let filter_ctx = if need_filter_store || filter_highlight_variables.is_some() {
-        let mut costly = filter_highlight_variables.unwrap_or_default();
-        if need_filter_store {
-            costly = costly.union(FILTER_STORE.costly_variables());
-        }
-        let is_highlighted = highlighted
-            || (costly.highlighted
-                && !highlight_blacklisted_sender
-                && ((is_reply_to_participated_thread
-                    && crate::backend::settings::is_builtin_highlight_enabled("thread"))
-                    || custom_rule_highlights(|targets| {
-                        crate::backend::settings::match_highlight_rule_for_targets(
-                            &content,
-                            &sender_login,
-                            &badge_keys_for_highlights,
-                            targets,
-                        )
-                        .is_some()
-                    })));
-        let external_badges = if costly.external_badges {
-            TWITCH_BADGE_CACHE.external_badges_for_filter(
-                &msg.channel_login,
-                &sender_login,
-                Some(&msg.sender.id),
-            )
-        } else {
-            Vec::new()
-        };
-        Some(TestContext {
-            content: content.clone(),
-            author: sender_login.clone(),
-            author_login: sender_login.clone(),
-            author_user_id: msg.sender.id.clone(),
-            author_color: color.as_ref().map(|c| c.to_string()),
-            badges: badge_names_for_filter(
-                msg.badges
-                    .iter()
-                    .map(|b| b.name.as_str())
-                    .chain(source_badge_pairs.iter().map(|&(name, _)| name)),
-            ),
-            channel_name: msg.channel_login.clone(),
-            bits_amount,
-            reward_id: reward_id.clone(),
-            sub_length,
-            is_sub: msg
-                .badges
-                .iter()
-                .map(|b| b.name.as_str())
-                .chain(source_badge_pairs.iter().map(|&(name, _)| name))
-                .any(is_subscriber_badge_name),
-            is_first_msg,
-            is_returning_chatter,
-            is_action,
-            is_reply,
-            is_whisper: false,
-            is_announcement: false,
-            is_system: false,
-            external_badges,
-            is_highlighted,
-            is_cheer,
-            is_shared_chat,
-            is_similar,
-            is_points_redeemed: is_reward_message,
-            is_reward_message,
-            is_elevated_message,
-            is_hype_chat,
-            is_monitored,
-            channel_watching: crate::backend::browser_watching::is_current_channel(
-                &msg.channel_login,
-            ),
-            channel_live: crate::backend::bridge::get_cached_channel_live_status(
-                &msg.channel_login,
-            ),
-            ..Default::default()
-        })
-    } else {
-        None
-    };
-    let filter_results = match (need_filter_store, filter_ctx.as_ref()) {
-        (true, Some(ctx)) => FILTER_STORE.test_message(ctx),
-        _ => Vec::new(),
-    };
-
-    let PrivmsgFilterOutcome {
-        hide: should_hide,
-        highlighted: filter_highlighted,
-        matched_text: filter_highlight_match,
-    } = fold_privmsg_filter_results(&filter_results);
-
-    if !should_hide && is_similar && similarity_settings.hide_similar {
+    if is_similar && similarity_settings.hide_similar {
         crate::log_irc!(debug, "Similarity: Hiding message from {}", sender_login);
         return;
     }
-
-    if should_hide {
+    let rules = PrivmsgRules::run_filters(PrivmsgFacts {
+        source: MessageSource::Live,
+        tags: &tag_facts,
+        channel: &msg.channel_login,
+        sender_login: &sender_login,
+        sender_user_id: &msg.sender.id,
+        content: &content,
+        color: color.as_deref(),
+        username: &username,
+        relation,
+        is_action,
+        is_reply: reply.is_some(),
+        is_similar,
+        is_monitored,
+    });
+    if rules.hidden() {
         crate::log_irc!(debug, "Filter: Hiding message from {}", sender_login);
         return;
     }
-
-    let matched_configured_highlight = if highlight_blacklisted_sender {
-        None
-    } else {
-        crate::backend::settings::match_highlight_rule_for_targets_with_context(
-            &content,
-            &sender_login,
-            &badge_keys_for_highlights,
-            &CUSTOM_RULE_TARGETS,
-            filter_ctx.as_ref(),
-        )
-    };
-    let matched_configured_badge_highlight = if highlight_blacklisted_sender {
-        None
-    } else {
-        crate::backend::settings::match_highlight_rule_for_targets_with_context(
-            &content,
-            &sender_login,
-            &badge_keys_for_highlights,
-            &CUSTOM_BADGE_TARGETS,
-            filter_ctx.as_ref(),
-        )
-    };
-
-    let mut highlight_decision = decide_privmsg_highlight(
-        PrivmsgHighlightSignals {
-            blacklisted_sender: highlight_blacklisted_sender,
-            account_name_mention: mentions_current_user,
-            own_sender: is_own_sender,
-            participated_thread_username: is_reply_to_participated_thread
-                .then_some(username.as_str()),
-            filter_matched_text: filter_highlight_match,
-            filter_highlighted,
-            cheer: is_cheer,
-            first_message: is_first_msg,
-            returning_chatter: is_returning_chatter,
-            elevated: is_elevated_message || is_hype_chat,
-            redeem_reward_id: is_reward_message.then_some(reward_id.as_str()),
-            similar_dim_candidate: is_similar && similarity_settings.color_similar,
-        },
-        matched_configured_highlight.as_ref(),
-        matched_configured_badge_highlight.as_ref(),
-        |targets| {
-            crate::backend::settings::match_highlight_rule_effects_for_targets_with_context(
-                &content,
-                &sender_login,
-                &badge_keys_for_highlights,
-                targets,
-                filter_ctx.as_ref(),
-            )
-        },
-    );
+    let (mut highlight_decision, is_mention_activity) =
+        rules.decide_highlight(similarity_settings.color_similar);
     let highlight_type = highlight_decision.highlight_type.take();
     let is_similar_dim = highlight_decision.is_similar_dim;
-
-    let reply = match (reply_parent_msg_id, reply_parent_user_login) {
-        (Some(parent_id), Some(parent_user)) => Some(ReplyInfo {
-            parent_msg_id: Arc::from(parent_id),
-            parent_user_login: Arc::from(parent_user.clone()),
-            parent_display_name: Arc::from(reply_parent_display_name.unwrap_or(parent_user)),
-            parent_user_id: reply_parent_user_id.map(Arc::from),
-            parent_msg_body: reply_parent_msg_body.map(Arc::from),
-        }),
-        _ => None,
-    };
 
     let twitch_emotes_tag = privmsg_tag_owned(&msg, "emotes");
 
@@ -602,7 +398,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         display_name: display_name_arc,
         content: content.into(),
         color: color.clone(),
-        badges,
+        badges: tag_facts.badges.keys(),
         timestamp,
         slots,
         structure_hash,
@@ -610,11 +406,11 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         flags: crate::backend::models::MessageFlags {
             is_action,
             highlight_type,
-            is_first_message: is_first_msg,
-            is_shared_chat,
-            is_elevated_message,
-            is_hype_chat,
-            is_cheer,
+            is_first_message: tag_facts.is_first_msg,
+            is_shared_chat: tag_facts.is_shared_chat,
+            is_elevated_message: tag_facts.is_elevated_message,
+            is_hype_chat: tag_facts.is_hype_chat,
+            is_cheer: tag_facts.bits_amount > 0,
             is_similar: is_similar_dim,
             client_origin,
             is_gigantified_emote,
@@ -715,12 +511,6 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     bump_chat_version();
     crate::backend::history_cache::record_live_chat_message(&msg.channel_login, &chat_msg);
 
-    let is_mention_activity = privmsg_shows_in_mentions(
-        highlighted,
-        chat_msg.flags.highlight_type.as_ref(),
-        highlight_decision.rule_effects.as_ref(),
-    );
-
     let mut tab_activity = TAB_ACTIVITY_MESSAGE;
     if is_mention_activity {
         tab_activity |= TAB_ACTIVITY_MENTION;
@@ -813,14 +603,6 @@ pub(crate) fn is_subscriber_badge_name(name: &str) -> bool {
     matches!(name, "subscriber" | "founder")
 }
 
-/// Months subscribed, from the `badge-info` tag.
-pub(super) fn subscriber_months(badge_info: &[twitch_irc::message::Badge]) -> Option<u32> {
-    ["subscriber", "founder"]
-        .iter()
-        .find_map(|name| badge_info.iter().find(|badge| badge.name == *name))
-        .and_then(|badge| badge.version.parse().ok())
-}
-
 pub(crate) fn badge_names_for_filter<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut badges: Vec<String> = Vec::new();
     let mut has_moderator = false;
@@ -853,40 +635,8 @@ pub(crate) fn badge_names_for_filter<'a>(names: impl IntoIterator<Item = &'a str
 
 #[cfg(test)]
 mod tests {
-    use super::{is_subscriber_badge_name, strip_reply_mention, subscriber_months};
+    use super::strip_reply_mention;
     use core::prelude::v1::test;
-    use twitch_irc::message::{IRCMessage, PrivmsgMessage};
-
-    fn privmsg(badge_info: &str, badges: &str) -> PrivmsgMessage {
-        let raw = format!(
-            "@badge-info={badge_info};badges={badges};color=;display-name=Viewer;emotes=;\
-             id=7a1f6b1e-0000-4000-8000-000000000001;room-id=1;tmi-sent-ts=1700000000000;\
-             user-id=2 :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #channel :hi"
-        );
-        PrivmsgMessage::try_from(IRCMessage::parse(&raw).expect("valid IRC line"))
-            .expect("valid PRIVMSG")
-    }
-
-    #[test]
-    fn founders_count_as_subscribers_with_their_months() {
-        let is_sub = |message: &PrivmsgMessage| {
-            message
-                .badges
-                .iter()
-                .any(|badge| is_subscriber_badge_name(&badge.name))
-        };
-        let founder = privmsg("founder/14", "founder/0,premium/1");
-        assert_eq!(subscriber_months(&founder.badge_info), Some(14));
-        assert!(is_sub(&founder));
-
-        let subscriber = privmsg("subscriber/7", "moderator/1,subscriber/6");
-        assert_eq!(subscriber_months(&subscriber.badge_info), Some(7));
-        assert!(is_sub(&subscriber));
-
-        let viewer = privmsg("", "vip/1");
-        assert_eq!(subscriber_months(&viewer.badge_info), None);
-        assert!(!is_sub(&viewer));
-    }
 
     #[test]
     fn strips_only_the_parent_mention_from_a_reply() {

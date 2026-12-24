@@ -40,113 +40,29 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         .message_text
         .as_deref()
         .filter(|text| !text.trim().is_empty());
-    let system_text = if msg_id == "announcement" && msg.system_message.trim().is_empty() {
-        Some("Announcement")
-    } else {
-        (!msg.system_message.trim().is_empty()).then_some(msg.system_message.as_str())
-    };
+    let system_text = usernotice_system_text(&msg.source.tags);
     if authored_text.is_none() && system_text.is_none() {
         return;
     }
 
-    let filter_text = match (system_text, authored_text) {
-        (Some(system), Some(content)) => format!("{system} {content}"),
-        (Some(system), None) => system.to_string(),
-        (None, Some(content)) => content.to_string(),
-        (None, None) => unreachable!("empty USERNOTICE returned above"),
-    };
-    let sub_length = subscriber_months(&msg.badge_info);
-    let bits_amount = tag_value("msg-param-threshold")
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(0);
     let color = msg
         .name_color
         .map(|color| format_color_rgb(color.r, color.g, color.b).to_string());
-    let source_badge_names: smallvec::SmallVec<[&str; 4]> = msg
-        .source
-        .tags
-        .0
-        .get("source-badges")
-        .map(|raw| {
-            raw.split(',')
-                .filter_map(|entry| entry.split_once('/').map(|(name, _)| name.trim()))
-                .filter(|name| !name.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let external_badges = if FILTER_STORE.costly_variables().external_badges {
-        TWITCH_BADGE_CACHE.external_badges_for_filter(
-            &msg.channel_login,
-            &msg.sender.login,
-            Some(&msg.sender.id),
-        )
-    } else {
-        Vec::new()
-    };
-    let filter_ctx = TestContext {
-        content: filter_text.clone(),
-        author: msg.sender.login.clone(),
-        author_login: msg.sender.login.clone(),
-        author_user_id: msg.sender.id.clone(),
-        author_color: color.clone(),
-        badges: badge_names_for_filter(
-            msg.badges
-                .iter()
-                .map(|badge| badge.name.as_str())
-                .chain(source_badge_names.iter().copied()),
-        ),
-        external_badges,
-        channel_name: msg.channel_login.clone(),
-        bits_amount,
-        sub_length,
-        is_sub: msg
-            .badges
-            .iter()
-            .map(|badge| badge.name.as_str())
-            .chain(source_badge_names.iter().copied())
-            .any(is_subscriber_badge_name),
-        is_announcement: matches!(
-            highlight_type.as_ref(),
-            Some(HighlightType::Announcement { .. })
-        ),
-        is_system: authored_text.is_none(),
-        is_highlighted: highlight_type.is_some(),
-        is_cheer: matches!(highlight_type.as_ref(), Some(HighlightType::BitsBadge)),
-        is_sub_message: matches!(highlight_type.as_ref(), Some(HighlightType::Subscription)),
-        is_watch_streak: matches!(highlight_type.as_ref(), Some(HighlightType::WatchStreak)),
-        channel_watching: crate::backend::browser_watching::is_current_channel(&msg.channel_login),
-        channel_live: crate::backend::bridge::get_cached_channel_live_status(&msg.channel_login),
-        ..Default::default()
-    };
-
-    let mut should_hide = false;
-    let mut filter_highlight_match: Option<String> = None;
-    let mut filter_highlighted = false;
-    for result in FILTER_STORE.test_message(&filter_ctx) {
-        if !result.matched {
-            continue;
-        }
-        match result.action {
-            FilterAction::Hide => {
-                should_hide = true;
-                break;
-            }
-            FilterAction::Highlight => {
-                filter_highlighted = true;
-                if filter_highlight_match.is_none() {
-                    filter_highlight_match =
-                        result.matched_text.filter(|text| !text.trim().is_empty());
-                }
-            }
-            FilterAction::Allow => {
-                should_hide = false;
-                filter_highlighted = false;
-                filter_highlight_match = None;
-                break;
-            }
-            FilterAction::Replace => {}
-        }
-    }
+    let PrivmsgFilterOutcome {
+        hide: should_hide,
+        highlighted: filter_highlighted,
+        matched_text: filter_highlight_match,
+    } = run_usernotice_filters(&UsernoticeFacts {
+        source: MessageSource::Live,
+        tags: &msg.source.tags,
+        channel: &msg.channel_login,
+        sender_login: &msg.sender.login,
+        sender_user_id: &msg.sender.id,
+        color: color.as_deref(),
+        system_text,
+        authored_text,
+        highlight_type: highlight_type.as_ref(),
+    });
     if should_hide {
         crate::log_irc!(
             debug,
@@ -267,13 +183,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         return;
     }
 
-    crate::log_irc!(
-        info,
-        "Event: {} in {}: {}",
-        event_type,
-        msg.channel_login,
-        filter_text
-    );
+    crate::log_irc!(info, "Event: {} in {}", event_type, msg.channel_login);
     if let Some(sound) = sound_for_highlight_type(highlight_type.as_ref())
         && !crate::backend::chat_replay::suppresses_alerts()
     {

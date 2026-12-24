@@ -3,6 +3,10 @@
 //! the fallback.
 
 use super::irc::format::{CTCP_ACTION_PREFIX_CHARS, strip_ctcp_action};
+use super::irc::{
+    AccountRelation, MessageSource, PrivmsgFacts, PrivmsgRules, PrivmsgTagFacts, UsernoticeFacts,
+    run_usernotice_filters, usernotice_system_text,
+};
 use super::models::{ChatMessage, HighlightType, MessageFlags, SystemMessageType};
 use super::slots::compute_structure_hash;
 use super::slots::parser::{parse_emotes_tag_with_offset, parse_to_slots};
@@ -148,6 +152,14 @@ pub(crate) fn apply_blocked_visibility(
     messages
 }
 
+/// The channel's cached rows that no filter hides, without slots: the merge
+/// parses every row against the current catalogs. Blocking file work.
+pub(crate) fn load_shown_cached_history(channel: &str) -> Vec<ChatMessage> {
+    let mut messages = super::history_cache::load_channel_history(channel, false);
+    super::irc::retain_cached_rows_filters_show(&mut messages, channel);
+    messages
+}
+
 /// Most messages requested from the recent-messages service per channel.
 const HISTORY_FETCH_LIMIT: u32 = 800;
 
@@ -178,10 +190,7 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
         Ok(_empty) => {
             let load_channel = channel.to_string();
             let cached = tokio::task::spawn_blocking(move || {
-                apply_blocked_visibility(
-                    super::history_cache::load_channel_history(&load_channel, false),
-                    &load_channel,
-                )
+                apply_blocked_visibility(load_shown_cached_history(&load_channel), &load_channel)
             })
             .await
             .unwrap_or_default();
@@ -212,10 +221,7 @@ pub async fn fetch_recent_messages_streaming(channel: &str) -> Result<HistoryFet
         Err(e) => {
             let load_channel = channel.to_string();
             let cached = tokio::task::spawn_blocking(move || {
-                apply_blocked_visibility(
-                    super::history_cache::load_channel_history(&load_channel, false),
-                    &load_channel,
-                )
+                apply_blocked_visibility(load_shown_cached_history(&load_channel), &load_channel)
             })
             .await
             .unwrap_or_default();
@@ -462,7 +468,14 @@ pub async fn parse_raw_irc_message_for_channel(raw: &str, channel: &str) -> Opti
     let msg = twitch_irc::message::IRCMessage::parse(raw).ok()?;
     let username_lower = super::settings::get_username_lowercase();
     let channel_arc: std::sync::Arc<str> = std::sync::Arc::from(channel);
-    let message = convert_irc_message(msg, channel, &channel_arc, &username_lower, true)?;
+    let message = convert_irc_message(
+        msg,
+        channel,
+        &channel_arc,
+        &username_lower,
+        true,
+        MessageSource::Fake,
+    )?;
     apply_blocked_visibility(vec![message], channel).pop()
 }
 
@@ -477,7 +490,14 @@ fn convert_history_irc_message(
         return None;
     }
 
-    convert_irc_message(msg, channel, channel_arc, username_lower, tokenize)
+    convert_irc_message(
+        msg,
+        channel,
+        channel_arc,
+        username_lower,
+        tokenize,
+        MessageSource::History,
+    )
 }
 
 fn convert_irc_message(
@@ -486,19 +506,21 @@ fn convert_irc_message(
     channel_arc: &std::sync::Arc<str>,
     username_lower: &str,
     tokenize: bool,
+    source: MessageSource,
 ) -> Option<ChatMessage> {
     match msg.command.as_str() {
         "PRIVMSG" => {
-            let display_name = msg.tags.0.get("display-name").cloned();
-
-            let sender_login = match msg.prefix.as_ref() {
-                Some(twitch_irc::message::IRCPrefix::Full { nick, .. }) => Some(nick.clone()),
-                Some(twitch_irc::message::IRCPrefix::HostOnly { host }) => Some(host.clone()),
-                _ => None,
+            // The login, as live rows have it: a localized display name is not one.
+            let (sender_login, host) = match msg.prefix.as_ref() {
+                Some(twitch_irc::message::IRCPrefix::Full { nick, .. }) => (Some(nick), None),
+                Some(twitch_irc::message::IRCPrefix::HostOnly { host }) => (None, Some(host)),
+                _ => (None, None),
             };
-
-            let sender = display_name
-                .or_else(|| sender_login.clone())
+            let display_name = msg.tags.0.get("display-name");
+            let sender = sender_login
+                .or(display_name)
+                .or(host)
+                .cloned()
                 .unwrap_or_else(|| "unknown".to_string());
 
             let content = msg.params.last().cloned().unwrap_or_default();
@@ -508,46 +530,26 @@ fn convert_irc_message(
                 None => (content, false),
             };
 
-            let reply_parent_msg_id = msg.tags.0.get("reply-parent-msg-id").cloned();
-            let reply_parent_user_login = msg.tags.0.get("reply-parent-user-login").cloned();
-            let reply_parent_display_name = msg.tags.0.get("reply-parent-display-name").cloned();
-            let reply_parent_user_id = msg.tags.0.get("reply-parent-user-id").cloned();
-            let reply_parent_msg_body = msg.tags.0.get("reply-parent-msg-body").cloned();
-
-            let reply_mention_strip_len =
-                reply_parent_user_login
-                    .as_deref()
-                    .map_or(0, |parent_login| {
-                        super::irc::strip_reply_mention(
-                            &mut clean_content,
-                            parent_login,
-                            reply_parent_display_name.as_deref(),
-                        )
-                    });
-
-            let reply = match (reply_parent_msg_id, reply_parent_user_login) {
-                (Some(parent_id), Some(parent_user)) => Some(super::models::ReplyInfo {
-                    parent_msg_id: std::sync::Arc::from(parent_id),
-                    parent_user_login: std::sync::Arc::from(parent_user.clone()),
-                    parent_display_name: std::sync::Arc::from(
-                        reply_parent_display_name.unwrap_or(parent_user),
-                    ),
-                    parent_user_id: reply_parent_user_id.map(std::sync::Arc::from),
-                    parent_msg_body: reply_parent_msg_body.map(std::sync::Arc::from),
-                }),
-                _ => None,
-            };
+            let reply = super::irc::reply_info_from_tags(&msg.tags);
+            let reply_mention_strip_len = reply.as_ref().map_or(0, |reply| {
+                super::irc::strip_reply_mention(
+                    &mut clean_content,
+                    &reply.parent_user_login,
+                    Some(&reply.parent_display_name),
+                )
+            });
+            let tag_facts = PrivmsgTagFacts::read(&msg.tags);
+            let relation = AccountRelation::read(
+                channel,
+                &clean_content,
+                &sender,
+                reply.as_ref(),
+                username_lower,
+            );
 
             let color = msg.tags.0.get("color").cloned();
 
             let user_id = msg.tags.0.get("user-id").cloned();
-
-            let badges: smallvec::SmallVec<[std::sync::Arc<str>; 4]> = msg
-                .tags
-                .0
-                .get("badges")
-                .map(|s| s.split(',').map(std::sync::Arc::from).collect())
-                .unwrap_or_default();
 
             let timestamp = msg
                 .tags
@@ -583,6 +585,25 @@ fn convert_irc_message(
                 };
             let replacement_applied = replaced_emote_tag.is_some();
 
+            let rules = PrivmsgRules::run_filters(PrivmsgFacts {
+                source,
+                tags: &tag_facts,
+                channel,
+                sender_login: &sender,
+                sender_user_id: user_id.as_deref().unwrap_or_default(),
+                content: &clean_content,
+                color: color.as_deref().filter(|color| !color.is_empty()),
+                username: username_lower,
+                relation,
+                is_action,
+                is_reply: reply.is_some(),
+                is_similar: false,
+                is_monitored: false,
+            });
+            if rules.hidden() {
+                return None;
+            }
+
             let source_room_id = tag_value(&msg, "source-room-id");
             let source_broadcaster_login = tag_value(&msg, "source-broadcaster-user-login");
             let host_room_id = tag_value(&msg, "room-id").unwrap_or_default();
@@ -615,10 +636,7 @@ fn convert_irc_message(
                 let parsed = crate::backend::slots::parser::parse_to_slots_with_gifs(
                     &clean_content,
                     &emote_lookup_channel,
-                    crate::backend::emotes::EmoteSender::new(
-                        user_id.as_deref(),
-                        sender_login.as_deref().unwrap_or_default(),
-                    ),
+                    crate::backend::emotes::EmoteSender::new(user_id.as_deref(), &sender),
                     &twitch_emotes,
                     twitch_gifs_tag.as_deref(),
                     reply_mention_strip_len,
@@ -653,24 +671,8 @@ fn convert_irc_message(
                 .unwrap_or_else(|| sender.clone());
 
             let twitch_emotes_tag = msg.tags.0.get("emotes").cloned();
-            let is_elevated_message = msg
-                .tags
-                .0
-                .get("elevated-msg")
-                .or_else(|| msg.tags.0.get("elevated-message"))
-                .or_else(|| msg.tags.0.get("elevated"))
-                .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE"))
-                .unwrap_or(false);
-            let is_hype_chat = msg
-                .tags
-                .0
-                .keys()
-                .any(|key| key.starts_with("pinned-chat-paid-"));
-
             let is_mention = !username_lower.is_empty()
-                && !sender_login
-                    .as_deref()
-                    .is_some_and(|login| login.eq_ignore_ascii_case(username_lower))
+                && !sender.eq_ignore_ascii_case(username_lower)
                 && super::models::contains_ascii_case_insensitive(&clean_content, username_lower);
             let highlight_type = if is_mention {
                 Some(super::models::HighlightType::Mention)
@@ -697,7 +699,7 @@ fn convert_irc_message(
                 display_name: display_name_arc,
                 content: clean_content.into(),
                 color: color.map(|c| std::sync::Arc::from(c.as_str())),
-                badges,
+                badges: tag_facts.badges.keys(),
                 timestamp,
                 slots,
                 structure_hash,
@@ -705,16 +707,14 @@ fn convert_irc_message(
                 flags: super::models::MessageFlags {
                     is_action,
                     highlight_type,
-                    is_first_message: tag_value(&msg, "first-msg").as_deref() == Some("1"),
+                    is_first_message: tag_facts.is_first_msg,
                     is_shared_chat: source_broadcaster_login.is_some()
                         || source_room_id
                             .as_deref()
                             .is_some_and(|source_id| source_id != host_room_id),
-                    is_elevated_message,
-                    is_hype_chat,
-                    is_cheer: tag_value(&msg, "bits")
-                        .and_then(|bits| bits.parse::<u32>().ok())
-                        .is_some_and(|bits| bits > 0),
+                    is_elevated_message: tag_facts.is_elevated_message,
+                    is_hype_chat: tag_facts.is_hype_chat,
+                    is_cheer: tag_facts.bits_amount > 0,
                     ..Default::default()
                 },
                 twitch_gifs_tag,
@@ -730,7 +730,7 @@ fn convert_irc_message(
                 },
             })
         }
-        "USERNOTICE" => convert_history_usernotice(&msg, channel, channel_arc, tokenize),
+        "USERNOTICE" => convert_history_usernotice(&msg, channel, channel_arc, tokenize, source),
         _ => convert_fake_system_event(&msg, channel),
     }
 }
@@ -740,6 +740,7 @@ fn convert_history_usernotice(
     channel: &str,
     channel_arc: &std::sync::Arc<str>,
     tokenize: bool,
+    source: MessageSource,
 ) -> Option<ChatMessage> {
     let sender_login = tag_value(msg, "login")
         .filter(|login| !login.trim().is_empty())
@@ -749,16 +750,35 @@ fn convert_history_usernotice(
     let user_id = tag_value(msg, "user-id");
     let event = crate::backend::fakemsg_core::fake_irc_system_event(msg, channel)?;
     let highlight_type = fake_highlight_to_model(event.highlight);
+    let authored_text = msg
+        .params
+        .get(1)
+        .filter(|content| !content.trim().is_empty());
+    let filters = run_usernotice_filters(&UsernoticeFacts {
+        source,
+        tags: &msg.tags,
+        channel,
+        sender_login: &sender_login,
+        sender_user_id: user_id.as_deref().unwrap_or_default(),
+        color: msg
+            .tags
+            .0
+            .get("color")
+            .map(String::as_str)
+            .filter(|color| !color.is_empty()),
+        system_text: usernotice_system_text(&msg.tags),
+        authored_text: authored_text.map(String::as_str),
+        highlight_type: highlight_type.as_ref(),
+    });
+    if filters.hide && source != MessageSource::Fake {
+        return None;
+    }
     let base_id = tag_value(msg, "id").unwrap_or_else(|| Uuid::new_v4().to_string());
     let timestamp = tag_value(msg, "tmi-sent-ts")
         .and_then(|ts| ts.parse::<i64>().ok())
         .unwrap_or_else(|| Utc::now().timestamp_millis());
 
-    if let Some(raw_content) = msg
-        .params
-        .get(1)
-        .filter(|content| !content.trim().is_empty())
-    {
+    if let Some(raw_content) = authored_text {
         let (content, is_action, action_offset) = if let Some(text) = strip_ctcp_action(raw_content)
         {
             (text.to_string(), true, CTCP_ACTION_PREFIX_CHARS)
@@ -932,4 +952,167 @@ fn system_chat_message(
 
 fn tag_value(msg: &twitch_irc::message::IRCMessage, key: &str) -> Option<String> {
     msg.tags.0.get(key).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::settings;
+    use core::prelude::v1::test;
+
+    const CHANNEL: &str = "history_rules";
+
+    fn parse(raw: &str, source: MessageSource) -> Option<ChatMessage> {
+        convert_irc_message(
+            twitch_irc::message::IRCMessage::parse(raw).expect("valid IRC line"),
+            CHANNEL,
+            &std::sync::Arc::from(CHANNEL),
+            "me_login",
+            false,
+            source,
+        )
+    }
+
+    /// A PRIVMSG line from `login`, whose display name is localized.
+    fn privmsg(login: &str, tags: &str, text: &str) -> String {
+        let id = text.replace(' ', "-");
+        format!(
+            "@badge-info=subscriber/24;badges=subscriber/24,vip/1;color=#FF0000;\
+             display-name=ルナ;emotes=;id={id}-{login};room-id=1;\
+             tmi-sent-ts=1700000000000;user-id=2;{tags} \
+             :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{CHANNEL} :{text}"
+        )
+    }
+
+    fn with_filters<T>(rules: &[(&str, settings::FilterAction)], check: impl FnOnce() -> T) -> T {
+        let ids: Vec<String> = rules
+            .iter()
+            .enumerate()
+            .map(|(index, (expression, action))| {
+                let id = format!("history-test-{index}-{expression}");
+                settings::add_filter(settings::FilterRule {
+                    id: id.clone(),
+                    expression: expression.to_string(),
+                    action: action.clone(),
+                    enabled: true,
+                    replacement: None,
+                    pattern_is_regex: false,
+                });
+                id
+            })
+            .collect();
+        let result = check();
+        for id in ids {
+            settings::remove_filter(&id);
+        }
+        result
+    }
+
+    #[test]
+    fn hide_filters_drop_history_rows() {
+        use settings::FilterAction::{Allow, Hide};
+
+        let history = |login: &str, text: &str| {
+            parse(&privmsg(login, "first-msg=0", text), MessageSource::History).is_some()
+        };
+        with_filters(
+            &[
+                (r#"message.content == "histkeep""#, Allow),
+                (r#"message.content startswith "histkeep""#, Hide),
+                (r#"message.content contains "histspam""#, Hide),
+                // The tags carry the months and badges, so these are exact.
+                (
+                    r#"message.content == "histsub" && author.sub_length < 3"#,
+                    Hide,
+                ),
+                (
+                    r#"message.content == "histlogin" && author.login == "luna""#,
+                    Hide,
+                ),
+                // Only live chat knows this.
+                (r#"message.content == "histlive" && !channel.live"#, Hide),
+            ],
+            || {
+                assert!(!history("luna", "histspam now"));
+                assert!(history("luna", "histkeep"), "an earlier Allow rule wins");
+                assert!(!history("luna", "histkeep more"));
+                assert!(history("luna", "histsub"));
+                assert!(!history("luna", "histlogin"), "the login, not the name");
+                assert!(history("stella", "histlogin"));
+                assert!(history("luna", "histlive"));
+
+                let line = privmsg("luna", "first-msg=0", "histspam now");
+                assert!(parse(&line, MessageSource::Fake).is_some());
+                let notice = "@badge-info=;badges=;color=;display-name=Luna;emotes=;id=n1;\
+                     login=luna;msg-id=resub;room-id=1;system-msg=Luna\\ssubscribed;\
+                     tmi-sent-ts=1700000000000;user-id=2 \
+                     :tmi.twitch.tv USERNOTICE #history_rules :histspam hello";
+                assert!(parse(notice, MessageSource::History).is_none());
+                assert!(parse(notice, MessageSource::Fake).is_some());
+
+                settings::set_exclude_user_messages_from_filter(false);
+                assert!(!history("me_login", "histspam mine"));
+                settings::set_exclude_user_messages_from_filter(true);
+                assert!(history("me_login", "histspam mine"));
+                settings::set_exclude_user_messages_from_filter(false);
+            },
+        );
+        assert!(history("luna", "histspam now"));
+    }
+
+    #[test]
+    fn hide_filters_drop_cached_rows_only_by_what_the_cache_keeps() {
+        use settings::FilterAction::Hide;
+
+        let row = |text: &str| ChatMessage {
+            id: text.into(),
+            sender: "luna".into(),
+            content: text.into(),
+            badges: smallvec::smallvec!["vip/1".into()],
+            ..Default::default()
+        };
+        with_filters(
+            &[
+                (r#"message.content == "diskspam""#, Hide),
+                (r#"message.content == "disksub" && !author.subbed"#, Hide),
+                (r#"message.content == "diskbits" && bits < 5"#, Hide),
+                (
+                    r#"message.content == "diskbadge" && !(author.badges contains "moderator")"#,
+                    Hide,
+                ),
+            ],
+            || {
+                let mut shared = row("diskbadge");
+                shared.id = "shared".into();
+                shared.emote_lookup_channel = Some("source".into());
+                let mut rows = vec![
+                    row("diskspam"),
+                    row("disksub"),
+                    row("diskbits"),
+                    row("diskbadge"),
+                    shared,
+                    row("plain"),
+                ];
+                crate::backend::irc::retain_cached_rows_filters_show(&mut rows, CHANNEL);
+                let kept: Vec<&str> = rows.iter().map(|row| row.id.as_ref()).collect();
+                assert_eq!(kept, ["disksub", "diskbits", "shared", "plain"]);
+            },
+        );
+    }
+
+    #[test]
+    fn history_rows_carry_the_login_as_their_sender() {
+        let row = parse(
+            &privmsg("luna", "first-msg=1", "hello"),
+            MessageSource::History,
+        )
+        .expect("a visible row");
+        assert_eq!(row.sender.as_ref(), "luna");
+        assert_eq!(row.display_name.as_ref(), "ルナ");
+        assert_eq!(
+            row.badges.as_slice(),
+            ["subscriber/24".into(), "vip/1".into()]
+        );
+        assert!(row.flags.is_first_message);
+    }
 }
