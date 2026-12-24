@@ -265,6 +265,8 @@ struct ComposerPointerSelection {
 
 struct ComposerInputHandler {
     split_id: SplitId,
+    /// The focus the composer was last painted with.
+    focus: FocusHandle,
     renderer: Entity<ChatInputRenderer>,
 }
 
@@ -2076,12 +2078,15 @@ impl ChatInputRenderer {
                 self.ime_marked_ranges.remove(&previous);
             }
             self.ime_targets.insert(split_id, target.clone());
-            if let std::collections::hash_map::Entry::Vacant(entry) =
-                self.ime_handlers.entry(split_id)
-            {
-                let renderer = cx.entity().clone();
-                let handler = cx.new(move |_| ComposerInputHandler { split_id, renderer });
-                entry.insert(handler);
+            if let Some(handler) = self.ime_handlers.get(&split_id) {
+                handler.update(cx, |handler, _| handler.focus = input_focus.clone());
+            } else {
+                let handler = ComposerInputHandler {
+                    split_id,
+                    focus: input_focus.clone(),
+                    renderer: cx.entity(),
+                };
+                self.ime_handlers.insert(split_id, cx.new(|_| handler));
             }
         }
         let mut input_text = std::mem::take(&mut self.composer_draft_scratch);
@@ -5329,9 +5334,12 @@ impl EntityInputHandler for ComposerInputHandler {
         &mut self,
         range_utf16: Option<Range<usize>>,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.accepts_text_input(window, cx) {
+            return;
+        }
         self.renderer.update(cx, |renderer, cx| {
             renderer.native_replace_text_in_range(self.split_id, range_utf16, text, cx);
         });
@@ -5342,9 +5350,12 @@ impl EntityInputHandler for ComposerInputHandler {
         range_utf16: Option<Range<usize>>,
         new_text: &str,
         new_selected_range_utf16: Option<Range<usize>>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.accepts_text_input(window, cx) {
+            return;
+        }
         self.renderer.update(cx, |renderer, cx| {
             renderer.native_replace_and_mark_text_in_range(
                 self.split_id,
@@ -5396,9 +5407,11 @@ impl EntityInputHandler for ComposerInputHandler {
         })
     }
 
-    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.renderer.update(_cx, |renderer, _cx| {
-            renderer.native_input_is_active(self.split_id)
-        })
+    /// GPUI keeps a painted input handler until its element is painted again,
+    /// so a dialog that takes the focus as it is drawn leaves the composer's in
+    /// place. Text that arrives then belongs to the dialog.
+    fn accepts_text_input(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.focus.is_focused(window)
+            && self.renderer.read(cx).native_input_is_active(self.split_id)
     }
 }
