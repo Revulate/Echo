@@ -1248,7 +1248,8 @@ pub enum TabOverflowMode {
     Scroll,
 }
 
-/// Tab placement options - whether single-row tabs share the title bar.
+/// Tab placement options: a row of its own, inside the title bar, or a column
+/// down one side of the window.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub enum TabPlacement {
     #[default]
@@ -1256,6 +1257,17 @@ pub enum TabPlacement {
     Dedicated,
     #[serde(rename = "inline")]
     Inline,
+    #[serde(rename = "left")]
+    Left,
+    #[serde(rename = "right")]
+    Right,
+}
+
+impl TabPlacement {
+    /// Whether the tabs are listed down a side of the window.
+    pub fn is_side_column(&self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
 }
 
 /// Height options for the main custom titlebar. The serde default preserves
@@ -2070,6 +2082,9 @@ pub struct AppSettings {
     pub tab_theme: TabTheme,
     pub tab_overflow_mode: TabOverflowMode,
     pub tab_placement: TabPlacement,
+    /// Width of the side tab column while it is expanded.
+    pub tab_column_width: f32,
+    pub tab_column_collapsed: bool,
     pub titlebar_density: TitlebarDensity,
 
     pub badge_display_mode: BadgeDisplayMode,
@@ -2959,6 +2974,8 @@ impl Default for AppSettings {
             tab_theme: TabTheme::Chrome,
             tab_overflow_mode: TabOverflowMode::Scroll,
             tab_placement: TabPlacement::Dedicated,
+            tab_column_width: crate::config::TAB_COLUMN_DEFAULT_WIDTH_PX,
+            tab_column_collapsed: false,
             titlebar_density: TitlebarDensity::Compact,
             badge_display_mode: BadgeDisplayMode::Number,
             tab_complete_usernames: true,
@@ -4522,6 +4539,17 @@ pub fn get_tab_placement() -> TabPlacement {
     SETTINGS.lock_or_recover().tab_placement.clone()
 }
 
+/// Where the tabs sit, with the expanded width and collapsed state of the side
+/// column, read together because the tab bar needs all three every frame.
+pub fn get_tab_bar_position() -> (TabPlacement, f32, bool) {
+    let settings = SETTINGS.lock_or_recover();
+    (
+        settings.tab_placement.clone(),
+        settings.tab_column_width,
+        settings.tab_column_collapsed,
+    )
+}
+
 pub fn get_titlebar_density() -> TitlebarDensity {
     SETTINGS.lock_or_recover().titlebar_density
 }
@@ -5093,6 +5121,20 @@ pub fn set_tab_placement(placement: TabPlacement) {
     }
     save_settings();
     broadcast_settings_event(SettingsEvent::TabPlacementChanged);
+}
+
+/// Persist the side tab column's expanded width and whether it is collapsed.
+/// Both are layout state the user changes on the column itself.
+pub fn set_tab_column_layout(width: f32, collapsed: bool) {
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings.tab_column_width == width && settings.tab_column_collapsed == collapsed {
+            return;
+        }
+        settings.tab_column_width = width;
+        settings.tab_column_collapsed = collapsed;
+    }
+    save_settings_debounced();
 }
 
 pub fn set_titlebar_density(density: TitlebarDensity) {

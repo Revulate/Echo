@@ -1,6 +1,7 @@
 //! A single tab: its theme styling, indicators, title or rename field, close
 //! button, and the pointer handlers that switch, drag, close and open menus.
 
+use super::column::TabColumnSide;
 use super::{
     MINIMAL_TAB_HEIGHT_PX, MINIMAL_TAB_MAX_WIDTH_PX, MINIMAL_TAB_MIN_WIDTH_PX,
     NATURAL_TAB_MIN_WIDTH_PX, TAB_LOCK_GLYPH_WIDTH_PX, TAB_TITLE_FONT_SIZE_PX,
@@ -54,7 +55,7 @@ pub(super) struct TabThemeStyle {
     /// Accent line along the active tab's bottom edge.
     active_border_bottom: bool,
     /// The flat minimal appearance: a state line instead of browser chrome.
-    minimal: bool,
+    pub(super) minimal: bool,
 }
 
 impl TabThemeStyle {
@@ -153,6 +154,10 @@ impl TabThemeStyle {
         }
     }
 
+    pub(super) fn is_rounded(&self) -> bool {
+        self.radius > 0.0
+    }
+
     fn height(&self) -> f32 {
         let base = if self.minimal {
             MINIMAL_TAB_HEIGHT_PX
@@ -176,16 +181,7 @@ impl TabThemeStyle {
         if self.radius > 0.0 && (self.active_border_top || self.active_border_bottom) {
             tab = tab.overflow_hidden();
         }
-        if self.bordered && (is_active || self.border_inactive) {
-            let border_color = if is_active && self.accent_border_active {
-                colors::accent().opacity(0.55)
-            } else if is_active {
-                colors::border()
-            } else {
-                colors::border_subtle()
-            };
-            tab = tab.border_1().border_color(border_color);
-        }
+        tab = self.apply_border(tab, is_active);
         if is_active && self.active_border_top {
             tab = tab.child(
                 div()
@@ -209,6 +205,54 @@ impl TabThemeStyle {
             );
         }
         tab
+    }
+
+    fn apply_border(&self, tab: Stateful<Div>, is_active: bool) -> Stateful<Div> {
+        if !self.bordered || !(is_active || self.border_inactive) {
+            return tab;
+        }
+        tab.border_1()
+            .border_color(if is_active && self.accent_border_active {
+                colors::accent().opacity(0.55)
+            } else if is_active {
+                colors::border()
+            } else {
+                colors::border_subtle()
+            })
+    }
+
+    /// [`Self::apply_shape`] for a row of the side column: every corner is
+    /// rounded alike, and the accent or state line runs down the window side.
+    pub(super) fn apply_column_shape(
+        &self,
+        tab: Stateful<Div>,
+        is_active: bool,
+        state_line_color: Hsla,
+        side: TabColumnSide,
+    ) -> Stateful<Div> {
+        let line_color = if self.minimal {
+            Some(state_line_color)
+        } else {
+            (is_active && (self.active_border_top || self.active_border_bottom))
+                .then(colors::accent)
+        };
+        // Clear of the rounded corners.
+        let inset = if self.is_rounded() { 5.0 } else { 0.0 };
+        self.apply_border(tab.rounded(px(self.radius)), is_active)
+            .when_some(line_color, |tab, color| {
+                tab.child(
+                    div()
+                        .absolute()
+                        .top(px(inset))
+                        .bottom(px(inset))
+                        .map(|line| match side {
+                            TabColumnSide::Left => line.left_0(),
+                            TabColumnSide::Right => line.right_0(),
+                        })
+                        .w(px(if self.minimal && is_active { 3.0 } else { 2.0 }))
+                        .bg(color),
+                )
+            })
     }
 }
 
@@ -519,10 +563,12 @@ impl TabBarRenderer {
         ) {
             cx.notify();
         }
-        if self.tab_manager.drag_state.is_dragging
-            && update_drop_target(&mut self.tab_manager, idx, event.position)
-        {
-            cx.notify();
+        if self.tab_manager.drag_state.is_dragging {
+            let axis = self.tab_axis();
+            if update_drop_target(&mut self.tab_manager, idx, event.position, axis) {
+                cx.notify();
+            }
+            self.reveal_column_neighbour(idx, event.position, cx);
         }
     }
 
@@ -772,12 +818,17 @@ impl TabBarRenderer {
 
 /// Retarget an active drag from the pointer position over tab `idx`.
 /// Returns whether the drop target changed.
-fn update_drop_target(manager: &mut TabManager, idx: usize, position: Point<Pixels>) -> bool {
+fn update_drop_target(
+    manager: &mut TabManager,
+    idx: usize,
+    position: Point<Pixels>,
+    axis: Axis,
+) -> bool {
     let Some(bounds) = manager.hit_areas.get(&idx).cloned() else {
         return false;
     };
     let source_idx = manager.drag_state.source_idx;
-    let zone = TabManager::calculate_tab_drop_zone(position, bounds);
+    let zone = TabManager::calculate_tab_drop_zone(position, bounds, axis);
     // Dropping a tab onto itself or into the gap it already occupies is a no-op.
     let is_noop = match zone {
         TabDropZone::InsertBefore => idx == source_idx || idx == source_idx + 1,

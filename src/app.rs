@@ -21,7 +21,7 @@ use crate::components::chat::{
     ChatHeaderRenderer, ChatInputRenderer, ChatViewDirtyReason, ComposerHost,
 };
 use crate::components::settings::SettingsSectionId;
-use crate::components::tabs::TabBarRenderer;
+use crate::components::tabs::{TabBarRenderer, TabColumn, TabColumnSide};
 use crate::components::ui::menu::{MenuAction, MenuHost, MenuKeyboard, menu_item, menu_panel};
 use crate::components::ui::{ButtonExt, PressToClick};
 use crate::config;
@@ -98,7 +98,7 @@ fn layout_has_placeholder(node: &SplitNode) -> bool {
 /// Width the split tree keeps for itself before the activity rail may claim any
 /// space. Without this the fixed 320px rail subtracts the whole viewport at the
 /// 300px window minimum and the chat pane renders at zero width.
-const MIN_SPLIT_TREE_WIDTH_PX: f32 = 220.0;
+pub(crate) const MIN_SPLIT_TREE_WIDTH_PX: f32 = 220.0;
 
 /// Narrowest the activity rail is allowed to shrink to before it starts taking
 /// space back from the split tree; below this its own header and tab row stop
@@ -1235,9 +1235,14 @@ impl EchoApp {
             .input_surface_metrics_for_split(split_id, reply_visible);
         if self.split_layout.read(cx).is_unified_input_mode() {
             let height = metrics.total_height.min(viewport.height.as_f32());
+            let (left, right) = match self.tab_bar_renderer.read(cx).column() {
+                Some(column) if column.side == TabColumnSide::Left => (column.width, 0.0),
+                Some(column) => (0.0, column.width),
+                None => (0.0, 0.0),
+            };
             return Some(Bounds::new(
-                point(px(0.0), viewport.height - px(height)),
-                size(viewport.width, px(height)),
+                point(px(left), viewport.height - px(height)),
+                size(viewport.width - px(left + right), px(height)),
             ));
         }
         let leaf = self
@@ -2724,7 +2729,10 @@ impl EchoApp {
             return Some(CursorStyle::ClosedHand);
         }
 
-        None
+        self.tab_bar_renderer
+            .read(cx)
+            .is_resizing_column()
+            .then_some(CursorStyle::ResizeLeftRight)
     }
 
     pub(crate) fn cancel_pointer_drags(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2736,7 +2744,10 @@ impl EchoApp {
             let renderer = self.tab_bar_renderer.read(cx);
             renderer.is_tab_drag_pending() || renderer.is_tab_dragging()
         };
-        if !split_dragging && !tab_dragging {
+        let column_resized = self
+            .tab_bar_renderer
+            .update(cx, |renderer, _| renderer.finish_column_resize());
+        if !split_dragging && !tab_dragging && !column_resized {
             return false;
         }
         self.end_split_drag(cx);
@@ -2934,6 +2945,7 @@ impl EchoApp {
             && layout.pending_pane_drag.is_none()
             && !renderer.is_tab_drag_pending()
             && !renderer.is_tab_dragging()
+            && !renderer.is_resizing_column()
         {
             return None;
         }
@@ -2955,13 +2967,17 @@ impl EchoApp {
                             }
                             crate::managers::frame_rate_controller::record_interaction();
                             this.update_split_drag(event.position, cx);
+                            this.update_tab_column_resize(event.position, cx);
                         });
                     });
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
                         if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                             return;
                         }
-                        let _ = app.update(cx, |this, cx| this.end_split_drag_from_pointer(cx));
+                        let _ = app.update(cx, |this, cx| {
+                            this.end_split_drag_from_pointer(cx);
+                            this.end_tab_column_resize(cx);
+                        });
                         // Let an in-window drop finish in bubble phase; swallowed or
                         // off-window releases cancel instead of applying a stale target.
                         let app = app.clone();
@@ -3016,6 +3032,23 @@ fn released_channels(
     channels
 }
 
+/// The row under the title bar when the tabs sit in a side column.
+fn render_beside_tab_column(column: TabColumn, tabs: AnyElement, content: AnyElement) -> Div {
+    let [first, second] = match column.side {
+        TabColumnSide::Left => [tabs, content],
+        TabColumnSide::Right => [content, tabs],
+    };
+    div()
+        .w_full()
+        .h(px(column.height))
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .overflow_hidden()
+        .child(first)
+        .child(second)
+}
+
 impl Render for EchoApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::utils::drain_render_image_drops_coalesced(window, cx);
@@ -3045,21 +3078,18 @@ impl Render for EchoApp {
         crate::diagnostics::fps_profiler::record_phase_since("setup", setup_start);
 
         let tabbar_start = crate::diagnostics::fps_profiler::phase_timer();
-        let (tab_bar_stale, tab_bar_height, requires_dedicated_tab_row, inline_tab_demand) =
+        let (tab_bar_stale, tab_bar_height, inline_tabs, inline_tab_demand, tab_column) =
             self.tab_bar_renderer.update(cx, |renderer, cx| {
                 let stale = renderer.prepare(window, cx);
                 (
                     stale,
                     renderer.effective_tab_bar_height(),
-                    renderer.requires_dedicated_tab_row(),
+                    renderer.wants_title_bar() && !renderer.requires_dedicated_tab_row(),
                     renderer.inline_tab_demand(),
+                    renderer.column(),
                 )
             });
         crate::diagnostics::fps_profiler::record_phase_since("tabbar", tabbar_start);
-
-        let inline_tabs = backend::settings::get_tab_placement()
-            == backend::settings::TabPlacement::Inline
-            && !requires_dedicated_tab_row;
         let titlebar_height = backend::settings::titlebar_height_px();
         let chrome_height = titlebar_height + if inline_tabs { 0.0 } else { tab_bar_height };
 
@@ -3079,9 +3109,12 @@ impl Render for EchoApp {
             titlebar_height,
             top_bar_stale,
         );
-        let dedicated_tab_bar = (!inline_tabs).then(|| {
+        let dedicated_tab_bar = (!inline_tabs && tab_column.is_none()).then(|| {
             TabBarRenderer::view_element(&self.tab_bar_renderer, tab_bar_height, tab_bar_stale)
         });
+        // Everything between the title bar and the window's other edges that
+        // the side column does not take.
+        let content_width = (window_width - tab_column.map_or(0.0, |column| column.width)).max(0.0);
         crate::diagnostics::fps_profiler::record_phase_since("topbar", topbar_start);
 
         let content_start = crate::diagnostics::fps_profiler::phase_timer();
@@ -3089,7 +3122,7 @@ impl Render for EchoApp {
             &layout,
             highlights_enabled,
             PaneExtent {
-                width: window_width,
+                width: content_width,
                 height: window_height,
             },
             chrome_height,
@@ -3107,7 +3140,11 @@ impl Render for EchoApp {
         crate::diagnostics::fps_profiler::record_phase_since("input", input_start);
 
         let overlay_start = crate::diagnostics::fps_profiler::phase_timer();
-        let chatterino_welcome = self.render_chatterino_welcome(chrome_height, cx);
+        let welcome_right = match tab_column {
+            Some(column) if column.side == TabColumnSide::Right => column.width,
+            _ => 0.0,
+        };
+        let chatterino_welcome = self.render_chatterino_welcome(chrome_height, welcome_right, cx);
         let overlays = self.render_all_overlays(window, chrome_height, cx);
         crate::diagnostics::fps_profiler::record_phase_since("overlays", overlay_start);
         let drag_tracker = self.render_drag_tracker(cx);
@@ -3133,8 +3170,23 @@ impl Render for EchoApp {
         )
         .child(top_bar)
         .children(dedicated_tab_bar)
-        .child(main_content)
-        .children(input)
+        .map(|root| match tab_column {
+            None => root.child(main_content).children(input),
+            Some(column) => {
+                let tabs =
+                    TabBarRenderer::column_element(&self.tab_bar_renderer, column, tab_bar_stale);
+                let content = div()
+                    .w(px(content_width))
+                    .h(px(column.height))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .child(main_content)
+                    .children(input)
+                    .into_any_element();
+                root.child(render_beside_tab_column(column, tabs, content))
+            }
+        })
         .children(chatterino_welcome)
         .children(overlays)
         .children(drag_shield)
@@ -3642,13 +3694,14 @@ impl EchoApp {
         &mut self,
         layout: &SplitNode,
         highlights_enabled: bool,
+        // The full window height, and the width beside a side tab column.
         window_extent: PaneExtent,
         chrome_height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let PaneExtent {
-            width: window_width,
+            width: content_width,
             height: window_height,
         } = window_extent;
         let unified_input_height = if self.split_layout.read(cx).is_unified_input_mode() {
@@ -3667,7 +3720,7 @@ impl EchoApp {
             .overflow_hidden()
             .child(self.render_main_content(
                 layout,
-                window_width,
+                content_width,
                 content_height,
                 highlights_enabled,
                 window,
@@ -5620,6 +5673,24 @@ impl EchoApp {
             .update(cx, |layout, _| layout.resize_drag.take().is_some());
         if had_drag {
             self.save_workspace_layout(cx);
+            cx.notify();
+        }
+    }
+
+    fn update_tab_column_resize(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let changed = self.tab_bar_renderer.update(cx, |renderer, _| {
+            renderer.drag_column_edge_to(position.x.into())
+        });
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn end_tab_column_resize(&mut self, cx: &mut Context<Self>) {
+        let ended = self
+            .tab_bar_renderer
+            .update(cx, |renderer, _| renderer.finish_column_resize());
+        if ended {
             cx.notify();
         }
     }

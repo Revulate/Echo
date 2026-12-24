@@ -1,9 +1,11 @@
-//! Tab bar entity: renders the tab strip in each overflow mode and owns its
-//! transient interaction state (hover, drag, rename, context and overflow menus).
+//! Tab bar entity: renders the tab strip in each overflow mode, or the tab
+//! column down a side of the window, and owns the transient interaction state
+//! they share (hover, drag, rename, context and overflow menus).
 //!
 //! - Scroll: single row with scroll arrows
 //! - Dropdown: single row with an overflow menu
 //! - MultiLine: tabs wrap to multiple rows
+//! - Column (`column.rs`): tabs listed vertically, in place of the strip
 
 use super::benchmark_hooks;
 use crate::backend;
@@ -26,9 +28,12 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+mod column;
 mod menus;
 mod tab_item;
 
+use column::{ColumnLayout, ColumnResize};
+pub use column::{TabColumn, TabColumnSide};
 use tab_item::TabItem;
 
 /// Minimal tabs are 28 px tall and clamp their content width to 150 px. These
@@ -344,6 +349,11 @@ pub struct TabBarRenderer {
     rendered_fingerprint: Option<u64>,
     /// The menu the shared menu highlight last belonged to.
     open_menu: Option<OpenTabMenu>,
+    placement: backend::settings::TabPlacement,
+    /// The side column of this frame; `None` while the strip is shown.
+    column: Option<TabColumn>,
+    column_scroll: UniformListScrollHandle,
+    column_resize: Option<ColumnResize>,
 }
 
 impl TabBarRenderer {
@@ -364,6 +374,10 @@ impl TabBarRenderer {
             frame_fingerprint: 0,
             rendered_fingerprint: None,
             open_menu: None,
+            placement: backend::settings::TabPlacement::default(),
+            column: None,
+            column_scroll: UniformListScrollHandle::new(),
+            column_resize: None,
         }
     }
 
@@ -765,7 +779,7 @@ impl TabBarRenderer {
         title: &SharedString,
         channels: Option<&SharedString>,
     ) -> Option<String> {
-        if self.tab_manager.clipped_titles.contains(&idx) {
+        if self.column_is_collapsed() || self.tab_manager.clipped_titles.contains(&idx) {
             Some(match channels {
                 Some(channels) => format!("{title}\n\n{channels}"),
                 None => title.to_string(),
@@ -825,8 +839,9 @@ impl TabBarRenderer {
 
     /// Per-frame sync run by the app before layout, whether or not the cached
     /// tab bar view re-renders: it normalizes transient state, refreshes the
-    /// retained tab models and the geometry the app lays out around (height,
-    /// dedicated row, inline demand), then fingerprints every render input.
+    /// retained tab models and the geometry the app lays out around (side
+    /// column, height, dedicated row, inline demand), then fingerprints every
+    /// render input.
     ///
     /// Returns `true` when the retained subtree is stale and the view must be
     /// rendered uncached this frame. Tab state, stream info, settings and theme
@@ -854,8 +869,14 @@ impl TabBarRenderer {
             self.cancel_tab_drag();
         }
 
+        let (placement, column_width, column_collapsed) = backend::settings::get_tab_bar_position();
+        let column_side = TabColumnSide::for_placement(&placement);
+        self.placement = placement;
+
         if tab_bar_hidden {
             self.is_visible = false;
+            self.column = None;
+            self.column_resize = None;
             self.scroll_active_tab_id = None;
             self.scroll_geometry = None;
             self.tab_manager.scroll_viewport_bounds = None;
@@ -878,18 +899,37 @@ impl TabBarRenderer {
             self.commit_rename(cx);
         }
 
+        let column = column_side.map(|side| {
+            let saved = ColumnLayout {
+                width: column_width,
+                collapsed: column_collapsed,
+            };
+            self.resolve_column(side, saved, window)
+        });
+        if column.is_some() && self.column.is_none() {
+            // The strip's geometry and overflow menu mean nothing here; the
+            // cleared overflow mode resets the strip again when it returns.
+            self.reset_layout_state();
+            self.last_overflow_mode = None;
+            self.close_overflow();
+        } else if column.is_none() {
+            self.column_resize = None;
+        }
+        self.column = column;
+
         let overflow_mode = Self::effective_overflow_mode();
         let tab_theme = Self::effective_tab_theme();
-        if self.last_overflow_mode.as_ref() != Some(&overflow_mode) {
-            self.tab_manager.hovered_idx = None;
-            self.tab_manager.hit_areas.clear();
-            self.tab_manager.overflow_button_bounds = None;
-            self.tab_manager.scroll_viewport_bounds = None;
-            self.scroll_active_tab_id = None;
-            self.scroll_geometry = None;
+        if self.column.is_none() && self.last_overflow_mode.as_ref() != Some(&overflow_mode) {
+            self.reset_layout_state();
             self.last_overflow_mode = Some(overflow_mode.clone());
         }
-        if overflow_mode != backend::TabOverflowMode::Scroll {
+        let scrolls_strip =
+            self.column.is_none() && overflow_mode == backend::TabOverflowMode::Scroll;
+        if self.column.is_some() {
+            self.tab_manager.scroll_offset = 0.0;
+            self.tab_manager.max_scroll_offset = 0.0;
+            self.tab_manager.scroll_direction = None;
+        } else if overflow_mode != backend::TabOverflowMode::Scroll {
             self.tab_manager.scroll_offset = 0.0;
             self.tab_manager.max_scroll_offset = 0.0;
             self.tab_manager.scroll_direction = None;
@@ -911,18 +951,24 @@ impl TabBarRenderer {
             self.tab_manager.hovered_idx = None;
         }
         self.sync_tab_models(&visible_tabs, &state.stream_info, window);
-        if overflow_mode == backend::TabOverflowMode::Scroll {
+        if scrolls_strip {
             self.prepare_scroll_tabs(&visible_tabs, active_idx, &tab_theme);
         }
-        self.publish_inline_tab_demand(&visible_tabs, &tab_theme, &overflow_mode);
-        self.multiline_row_count = if overflow_mode == backend::TabOverflowMode::MultiLine {
-            let bar_width = benchmark_hooks::layout_width(self.tab_manager.bar_width);
-            self.calculate_multiline_rows(&visible_tabs, &tab_theme, bar_width)
-                .len()
-                .max(1)
+        if self.column.is_some() {
+            self.reveal_active_row(&visible_tabs, active_idx);
+            self.inline_tab_demand = InlineTabDemand::default();
         } else {
-            1
-        };
+            self.publish_inline_tab_demand(&visible_tabs, &tab_theme, &overflow_mode);
+        }
+        self.multiline_row_count =
+            if self.column.is_none() && overflow_mode == backend::TabOverflowMode::MultiLine {
+                let bar_width = benchmark_hooks::layout_width(self.tab_manager.bar_width);
+                self.calculate_multiline_rows(&visible_tabs, &tab_theme, bar_width)
+                    .len()
+                    .max(1)
+            } else {
+                1
+            };
         self.frame_fingerprint = self.render_fingerprint(
             &visible_tabs,
             active_idx,
@@ -931,6 +977,16 @@ impl TabBarRenderer {
             window,
         );
         self.rendered_fingerprint != Some(self.frame_fingerprint)
+    }
+
+    /// Forget everything measured from the layout that is being replaced.
+    fn reset_layout_state(&mut self) {
+        self.tab_manager.hovered_idx = None;
+        self.tab_manager.hit_areas.clear();
+        self.tab_manager.overflow_button_bounds = None;
+        self.tab_manager.scroll_viewport_bounds = None;
+        self.scroll_active_tab_id = None;
+        self.scroll_geometry = None;
     }
 
     fn render_fingerprint(
@@ -949,6 +1005,8 @@ impl TabBarRenderer {
         f32::from(window.rem_size()).to_bits().hash(&mut hasher);
         window.scale_factor().to_bits().hash(&mut hasher);
         active_idx.hash(&mut hasher);
+        self.column.map(TabColumn::render_key).hash(&mut hasher);
+        self.is_resizing_column().hash(&mut hasher);
 
         let manager = &self.tab_manager;
         manager.bar_width.to_bits().hash(&mut hasher);
@@ -992,19 +1050,31 @@ impl TabBarRenderer {
     /// `prepare` reported its inputs changed. The cached layout box mirrors the
     /// root the view renders, so both paths lay out identically.
     pub fn view_element(entity: &Entity<Self>, height: f32, stale: bool) -> AnyElement {
+        Self::cached_view_element(
+            entity,
+            StyleRefinement::default()
+                .w_full()
+                .h(px(height))
+                .flex_shrink_0(),
+            stale,
+        )
+    }
+
+    fn cached_view_element(
+        entity: &Entity<Self>,
+        layout: StyleRefinement,
+        stale: bool,
+    ) -> AnyElement {
         if stale || benchmark_hooks::bypass_view_cache() {
             entity.clone().into_any_element()
         } else {
-            entity
-                .clone()
-                .cached(
-                    StyleRefinement::default()
-                        .w_full()
-                        .h(px(height))
-                        .flex_shrink_0(),
-                )
-                .into_any_element()
+            entity.clone().cached(layout).into_any_element()
         }
+    }
+
+    /// Whether the tabs ask to share the title bar. Valid after `prepare`.
+    pub fn wants_title_bar(&self) -> bool {
+        self.placement == backend::settings::TabPlacement::Inline
     }
 
     pub fn is_tab_drag_pending(&self) -> bool {
@@ -1164,8 +1234,10 @@ impl TabBarRenderer {
         self.multiline_row_count.max(1)
     }
 
+    /// Height of the strip above the splits; zero while it is hidden or the
+    /// tabs sit in a side column.
     pub fn effective_tab_bar_height(&self) -> f32 {
-        if !self.is_visible {
+        if !self.is_visible || self.column.is_some() {
             return 0.0;
         }
 
@@ -1214,7 +1286,7 @@ impl TabBarRenderer {
         cx.notify();
     }
 
-    pub fn open_active_tab_menu(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_active_tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename(cx);
         self.cancel_tab_drag();
         self.close_overflow();
@@ -1223,8 +1295,16 @@ impl TabBarRenderer {
         let tab_id = state.active_tab().id.clone();
         let (x, y) = self
             .tab_bounds(idx)
-            .map_or((8.0, backend::settings::titlebar_height_px()), |bounds| {
-                (f32::from(bounds.origin.x), f32::from(bounds.bottom()))
+            .map(|bounds| (f32::from(bounds.origin.x), f32::from(bounds.bottom())))
+            .unwrap_or_else(|| {
+                // Hidden, or scrolled out of the column.
+                let x = match self.column {
+                    Some(column) if column.side == TabColumnSide::Right => {
+                        f32::from(window.viewport_size().width) - column.width
+                    }
+                    _ => 0.0,
+                };
+                (x + 8.0, backend::settings::titlebar_height_px())
             });
         self.tab_manager.context_menu = crate::managers::tab_manager::TabContextMenu {
             is_open: true,
@@ -1865,29 +1945,38 @@ impl TabBarRenderer {
             .children(row_elements)
     }
 
-    /// Attach the absolutely positioned canvas that tracks the bar's laid-out
-    /// width, plus the hover tracker shared by every tab bar mode.
+    /// Attach the absolutely positioned canvas that tracks the strip's laid-out
+    /// width, plus the tracking shared with the side column.
     fn with_bar_width_probe(bar: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let entity = cx.entity();
-        bar.role(Role::TabList)
-            .aria_label("Chat tabs")
-            .aria_orientation(accesskit::Orientation::Horizontal)
-            .child(
-                canvas(
-                    move |bounds, _window, cx| {
-                        entity.update(cx, |renderer, cx| {
-                            let width: f32 = bounds.size.width.into();
-                            if (renderer.tab_manager.bar_width - width).abs() > 0.5 {
-                                renderer.tab_manager.bar_width = width;
-                                cx.notify();
-                            }
-                        });
-                    },
-                    |_, _: (), _, _| {},
-                )
-                .absolute()
-                .inset_0(),
+        Self::with_tab_list_tracking(bar, accesskit::Orientation::Horizontal, cx).child(
+            canvas(
+                move |bounds, _window, cx| {
+                    entity.update(cx, |renderer, cx| {
+                        let width: f32 = bounds.size.width.into();
+                        if (renderer.tab_manager.bar_width - width).abs() > 0.5 {
+                            renderer.tab_manager.bar_width = width;
+                            cx.notify();
+                        }
+                    });
+                },
+                |_, _: (), _, _| {},
             )
+            .absolute()
+            .inset_0(),
+        )
+    }
+
+    /// The accessible tab list and the hover tracker of every tab layout.
+    fn with_tab_list_tracking(
+        tab_list: Stateful<Div>,
+        orientation: accesskit::Orientation,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        tab_list
+            .role(Role::TabList)
+            .aria_label("Chat tabs")
+            .aria_orientation(orientation)
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 this.update_hovered_tab_from_position(event.position, cx);
             }))
@@ -2054,12 +2143,15 @@ impl Render for TabBarRenderer {
                 state.visible_tab_indices(),
             )
         };
+        self.tab_manager.hit_areas.clear();
+        self.tab_manager.clipped_titles.clear();
+        if let Some(column) = self.column {
+            return self.render_tab_column(column, tabs, visible_indices, active_idx, cx);
+        }
         let visible_tabs = visible_indices
             .into_iter()
             .filter_map(|idx| tabs.get(idx).map(|tab| (idx, tab)))
             .collect::<Vec<_>>();
-        self.tab_manager.hit_areas.clear();
-        self.tab_manager.clipped_titles.clear();
         self.render_tab_bar_fast(&visible_tabs, active_idx, cx)
     }
 }

@@ -107,11 +107,11 @@ pub struct TabRenameState {
 /// Drop zone for tab reordering
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabDropZone {
-    /// Insert before the target tab (left edge)
+    /// Insert before the target tab (left edge, or top edge in a column)
     InsertBefore,
     /// Swap with the target tab (center)
     SwapWith,
-    /// Insert after the target tab (right edge)
+    /// Insert after the target tab (right edge, or bottom edge in a column)
     InsertAfter,
 }
 
@@ -464,21 +464,28 @@ impl TabManager {
         self.rename_state = TabRenameState::default();
     }
 
-    /// Calculate which drop zone the cursor is in for tab reordering
-    pub fn calculate_tab_drop_zone(cursor: Point<Pixels>, bounds: Bounds<Pixels>) -> TabDropZone {
-        let w: f32 = bounds.size.width.into();
-        let x: f32 = cursor.x.into();
-        let origin_x: f32 = bounds.origin.x.into();
-
-        if w <= 0.0 {
+    /// Calculate which drop zone the cursor is in for tab reordering, along
+    /// the axis the tabs run in.
+    pub fn calculate_tab_drop_zone(
+        cursor: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        axis: Axis,
+    ) -> TabDropZone {
+        // A row of a column is far shorter than a tab is wide, so its insert
+        // edges take a larger share to stay easy to hit.
+        let edge_share = match axis {
+            Axis::Horizontal => 0.25,
+            Axis::Vertical => 1.0 / 3.0,
+        };
+        let extent = f32::from(bounds.size.along(axis));
+        if extent <= 0.0 {
             return TabDropZone::SwapWith;
         }
 
-        let rel_x = (x - origin_x) / w;
-
-        if rel_x < 0.25 {
+        let position = f32::from(cursor.along(axis) - bounds.origin.along(axis)) / extent;
+        if position < edge_share {
             TabDropZone::InsertBefore
-        } else if rel_x > 0.75 {
+        } else if position > 1.0 - edge_share {
             TabDropZone::InsertAfter
         } else {
             TabDropZone::SwapWith
@@ -549,6 +556,33 @@ mod tests {
                 reordered, expected,
                 "source={source_idx}, target={target:?}"
             );
+        }
+    }
+
+    #[test]
+    fn drop_zones_follow_the_axis_the_tabs_run_in() {
+        let bounds = Bounds::new(point(px(10.0), px(100.0)), size(px(200.0), px(30.0)));
+        let zone = |x: f32, y: f32, axis| {
+            TabManager::calculate_tab_drop_zone(point(px(x), px(y)), bounds, axis)
+        };
+        for (x, expected) in [
+            (20.0, TabDropZone::InsertBefore),
+            (110.0, TabDropZone::SwapWith),
+            (200.0, TabDropZone::InsertAfter),
+        ] {
+            // The other axis never matters.
+            for y in [101.0, 115.0, 129.0] {
+                assert_eq!(zone(x, y, Axis::Horizontal), expected, "{x},{y}");
+            }
+        }
+        for (y, expected) in [
+            (105.0, TabDropZone::InsertBefore),
+            (115.0, TabDropZone::SwapWith),
+            (125.0, TabDropZone::InsertAfter),
+        ] {
+            for x in [11.0, 110.0, 209.0] {
+                assert_eq!(zone(x, y, Axis::Vertical), expected, "{x},{y}");
+            }
         }
     }
 

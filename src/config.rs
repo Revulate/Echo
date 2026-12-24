@@ -19,6 +19,9 @@ pub const TITLE_BAR_STANDARD_HEIGHT_PX: f32 = 36.0;
 /// Height of the tab bar
 pub const TAB_BAR_HEIGHT_PX: f32 = 28.0;
 
+/// Default width of the tab column, when tabs sit on a side of the window.
+pub const TAB_COLUMN_DEFAULT_WIDTH_PX: f32 = 180.0;
+
 /// Standard height of a two-row header in the main split tree.
 pub const MAIN_SPLIT_HEADER_STANDARD_HEIGHT_PX: f32 = 40.0;
 

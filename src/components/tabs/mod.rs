@@ -5,4 +5,6 @@
 mod benchmark_hooks;
 mod tab_bar_renderer;
 
-pub use tab_bar_renderer::{InlineTabDemand, TabBarActiveSplitChanged, TabBarRenderer};
+pub use tab_bar_renderer::{
+    InlineTabDemand, TabBarActiveSplitChanged, TabBarRenderer, TabColumn, TabColumnSide,
+};

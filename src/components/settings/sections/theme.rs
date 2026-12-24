@@ -378,6 +378,10 @@ const TAB_PLACEMENT: SettingDescriptor = SettingDescriptor {
         "dedicated row",
         "inline title bar",
         "titlebar tabs",
+        "tab position",
+        "vertical tabs",
+        "side tabs",
+        "tab column",
     ],
     control_id: "tab-placement",
     disclosures: &[],
@@ -894,6 +898,8 @@ fn get_tab_placement() -> String {
     match backend::settings::get_tab_placement() {
         backend::settings::TabPlacement::Dedicated => "Dedicated".to_string(),
         backend::settings::TabPlacement::Inline => "Inline".to_string(),
+        backend::settings::TabPlacement::Left => "Left".to_string(),
+        backend::settings::TabPlacement::Right => "Right".to_string(),
     }
 }
 
@@ -2305,6 +2311,7 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
     let emote_scale = settings::get_emote_scale();
     let chat_density = settings::get_chat_density();
     let tab_placement_modified = tab_placement != format!("{:?}", defaults.tab_placement);
+    let tab_placement_select = ui.select(TAB_PLACEMENT.control_id, cx);
     let text_size_modified = setting_float_modified(font_scale, defaults.font_scale);
     let emote_size_modified = setting_float_modified(emote_scale, defaults.emote_scale);
     let density_modified = chat_density != defaults.chat_density;
@@ -2325,23 +2332,29 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
                 .gap(px(Spacing::SM))
                 .child(setting_target(
                     TAB_PLACEMENT,
-                    crate::components::settings::widgets::setting_row_with_control_width(
+                    setting_row(
                         TAB_PLACEMENT.id,
                         "Tab placement",
                         Some(
-                            "Use a dedicated row or the title bar; multi-line overflow uses the row.",
+                            "Along the top, or in a column on one side; drag the column's edge to resize it. Multi-line overflow always uses a row of its own.",
                         ),
-                        crate::components::settings::widgets::select_buttons(
+                        settings_select(
                             TAB_PLACEMENT.control_id,
+                            "Tab placement",
                             &[
-                                SelectOption::new("Dedicated", "Dedicated Row"),
-                                SelectOption::new("Inline", "Inline Title Bar"),
+                                SelectOption::new("Dedicated", "Dedicated row"),
+                                SelectOption::new("Inline", "In the title bar"),
+                                SelectOption::new("Left", "Left side"),
+                                SelectOption::new("Right", "Right side"),
                             ],
                             &tab_placement,
+                            &tab_placement_select,
                             cx,
                             |value, cx| {
                                 let placement = match value.as_str() {
                                     "Inline" => backend::settings::TabPlacement::Inline,
+                                    "Left" => backend::settings::TabPlacement::Left,
+                                    "Right" => backend::settings::TabPlacement::Right,
                                     _ => backend::settings::TabPlacement::Dedicated,
                                 };
                                 backend::settings::set_tab_placement(placement);
@@ -2363,7 +2376,6 @@ pub fn render_appearance_tabs_sizing<T: 'static>(
                             )
                         }),
                         ui.stacked,
-                        280.0,
                     ),
                 ))
                 .child(setting_target(TEXT_SIZE, setting_slider_row(
@@ -2885,7 +2897,11 @@ fn render_tab_details<T: 'static>(
             setting_row(
                 TAB_OVERFLOW.id,
                 "Tab overflow",
-                Some("How tabs behave when they do not fit in the window"),
+                Some(if backend::settings::get_tab_placement().is_side_column() {
+                    "Not used while tabs sit on a side; the column scrolls instead"
+                } else {
+                    "How tabs behave when they do not fit in the window"
+                }),
                 settings_select(
                     TAB_OVERFLOW.control_id,
                     "Tab overflow",

@@ -197,6 +197,7 @@ impl EchoApp {
     pub(super) fn render_chatterino_welcome(
         &self,
         top: f32,
+        right: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.chatterino_welcome.as_ref()?;
@@ -206,7 +207,7 @@ impl EchoApp {
             .aria_label("Import from Chatterino")
             .absolute()
             .top(px(top + Spacing::MD))
-            .right(px(Spacing::MD))
+            .right(px(right + Spacing::MD))
             .w(px(WELCOME_CARD_WIDTH_PX))
             .max_w_full()
             .p(px(Spacing::MD))

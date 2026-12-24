@@ -103,6 +103,11 @@ impl TabBarRenderer {
                 menu_items.push(menu_divider().into_any_element());
                 continue;
             };
+            let label = if action == TabMenuAction::CloseRight && self.column.is_some() {
+                "Close tabs below"
+            } else {
+                label
+            };
             let tab_id = tab_id.clone();
             let app_state = app_state.clone();
             let tab_bar = tab_bar.clone();

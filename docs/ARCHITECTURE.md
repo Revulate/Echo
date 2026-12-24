@@ -150,8 +150,8 @@ flowchart TD
     generation per consumer, so every consumer sees every signal.
   - `settings/`: the settings surface, its navigation tree, pages
     (`sections/`) and widget primitives (see Settings UI conventions).
-  - `tabs/`: the tab bar (`tab_bar_renderer.rs`, with tab items and menus in
-    `tab_bar_renderer/`) and its benchmark-fixture adapter
+  - `tabs/`: the tab bar (`tab_bar_renderer.rs`, with tab items, menus and the
+    side column in `tab_bar_renderer/`) and its benchmark-fixture adapter
     (`benchmark_hooks.rs`).
   - `streamer_overlay/`: the borderless streamer overlay window (see Native
     windows).
@@ -371,6 +371,16 @@ flowchart TD
   ancestors' bands, never overlap, and thin out or disappear in small
   containers. They paint as one absolute layer over the split tree, so the
   chord never changes a pane's size, and a locked tab shows none.
+- **Side tab column.** With "Tab placement" on Left or Right the tab bar
+  renders a vertical list (`tab_bar_renderer/column.rs`) from the same tab
+  models, shell and handlers as the strip. `TabBarRenderer::prepare` resolves
+  the column for the frame and `EchoApp::render` lays the splits and the
+  unified composer out in the width left beside it; window-space consumers
+  (edge bands, drop zones, menus) follow because they read painted bounds, and
+  anything that assumes content starts at the window's left edge must read
+  `TabBarRenderer::column`. The width and the collapsed state are layout state
+  saved on release (`set_tab_column_layout`); the window-level drag tracker
+  follows the edge, as it does for split dividers.
 - **Moving a split to another tab.** The split menu's "Move to tab…" and a
   drop on a tab or the new-tab button both end in
   `AppState::move_split_to_tab`, which takes the layout leaf with its
@@ -543,6 +553,11 @@ renderer changes, check the relevant items:
   header heights, beside hide header and never in the split menu; it hides
   and shows the bubble, its accent glyph still marks the pin while hidden,
   and with the header collapsed the capsule's pin segment does the same;
+- tabs on the left and on the right, with more tabs than fit: the list scrolls,
+  a dragged tab reorders and reaches tabs past either end, a dragged split
+  drops on a tab and on the new-tab button, the edge resizes and collapses the
+  column, renaming opens a collapsed one, and edge bands, menus, the emote
+  picker and the unified composer stay beside it;
 - the same busy channel in two splits, one with a split filter: only that one
   narrows, its rows stay after the other has rotated them out, and jumping to
   a message, copying and scrolling back work in both, also after a restart and

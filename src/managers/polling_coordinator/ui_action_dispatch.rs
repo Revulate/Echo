@@ -846,10 +846,15 @@ fn confirm_close_tabs(
     });
     let tabs = if count == 1 { "tab" } else { "tabs" };
     let (title, message) = if to_right {
+        let (place, relation) = if backend::settings::get_tab_placement().is_side_column() {
+            ("below", "below")
+        } else {
+            ("to the right", "to the right of")
+        };
         (
-            format!("Close {count} {tabs} to the right?"),
+            format!("Close {count} {tabs} {place}?"),
             format!(
-                "Echo will close {count} {tabs} to the right of this one. Reopen Closed Tab brings them back."
+                "Echo will close {count} {tabs} {relation} this one. Reopen Closed Tab brings them back."
             ),
         )
     } else {
