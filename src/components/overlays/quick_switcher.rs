@@ -113,6 +113,18 @@ fn unlisted_login(query: &str, is_listed: impl Fn(&str) -> bool) -> Option<Strin
     .then_some(login)
 }
 
+/// What the listed channels are searched for: the login a `#name`, `@name` or
+/// channel link stands for, otherwise the query without its prefix.
+fn channel_search_term(query: &str) -> String {
+    normalize_channel_input(query).unwrap_or_else(|_| {
+        query
+            .trim()
+            .trim_start_matches(['#', '@'])
+            .trim()
+            .to_owned()
+    })
+}
+
 /// Which rows the switcher shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickSwitchMode {
@@ -447,7 +459,7 @@ impl QuickSwitcher {
             })
             .collect();
         self.filtered.extend(rank_channels(
-            &self.query,
+            &channel_search_term(&self.query),
             &candidates,
             &self.recent_channels,
         ));
@@ -463,10 +475,11 @@ impl QuickSwitcher {
             return;
         }
         let skip_open = !self.is_live_only();
-        self.followed_filtered =
-            echo_core::followed_live::matching_streams(&self.followed, &self.query, |login| {
-                skip_open && self.open_logins.contains(login)
-            });
+        self.followed_filtered = echo_core::followed_live::matching_streams(
+            &self.followed,
+            &channel_search_term(&self.query),
+            |login| skip_open && self.open_logins.contains(login),
+        );
         self.followed_more = self
             .followed_filtered
             .len()
@@ -1170,6 +1183,30 @@ mod tests {
         ] {
             assert_eq!(unlisted_login(query, none_listed), None, "{query}");
         }
+    }
+
+    #[test]
+    fn a_name_typed_with_a_prefix_or_as_a_link_finds_its_open_channel() {
+        let open = ["xqc", "forsen"].map(|channel| QuickSwitchCandidate {
+            channel,
+            mention_count: 0,
+            is_live: false,
+        });
+        let ranked = |query: &str| rank_channels(&channel_search_term(query), &open, &[""; 0]);
+        for query in [
+            "xqc",
+            "#xqc",
+            "@XQC",
+            " #xq",
+            "twitch.tv/xqc",
+            "https://www.twitch.tv/xqc",
+            "https://www.twitch.tv/popout/xqc/chat?popout=",
+        ] {
+            assert_eq!(ranked(query), [0], "{query}");
+        }
+        assert_eq!(ranked("#").len(), 2, "a lone prefix filters nothing");
+        assert!(ranked("two words").is_empty());
+        assert_eq!(channel_search_term("#日本 語"), "日本 語");
     }
 
     #[test]
