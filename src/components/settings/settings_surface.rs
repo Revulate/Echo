@@ -2632,7 +2632,6 @@ fn render_content<T: SettingsSurfaceHost>(
     let query = host.surface().query.clone();
     let modified_only = host.surface().modified_only;
     let active_section = canonical_section(host.surface().location.section);
-    let active_subsection = host.surface().location.subsection;
     let developer_visible = host.surface().developer_visible();
     let supports_preview = matches!(
         active_section,
@@ -2668,6 +2667,8 @@ fn render_content<T: SettingsSurfaceHost>(
         )
     } else {
         let scroll = render_page(host, window, cx);
+        // `render_page` runs scroll-spy, so the section is only settled now.
+        let active_subsection = host.surface().location.subsection;
         let subsections = section_descriptor(active_section)
             .map(|descriptor| {
                 descriptor
