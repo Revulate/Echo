@@ -493,7 +493,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     if is_mention_activity {
         tab_activity |= TAB_ACTIVITY_MENTION;
     }
-    mark_channel_tab_activity(&msg.channel_login, tab_activity);
+    mark_channel_tab_activity(&msg.channel_login, tab_activity, &chat_msg);
 
     if is_mention_activity {
         let evicted = {

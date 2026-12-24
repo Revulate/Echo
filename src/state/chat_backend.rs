@@ -6,7 +6,7 @@
 use crate::backend;
 use crate::backend::observers::ChannelEvent;
 use crate::state::{
-    ChatState, ChatStateObserver, VersionRegistry,
+    ChatState, ChatStateEvent, ChatStateObserver, VersionRegistry,
     chat_observer_recovery::{ObserverDrainAction, observer_drain_action},
 };
 use gpui::*;
@@ -371,6 +371,9 @@ impl ChatBackend {
                         user_login,
                         user_id,
                     } => state.user_decorations_changed(user_login, user_id, cx),
+                    ChannelEvent::RowsRemoved(removed) => {
+                        cx.emit(ChatStateEvent::RowsRemoved(removed));
+                    }
                     ChannelEvent::BadgeDecorationsChanged if !badges_invalidated => {
                         state.badge_decorations_changed(cx);
                         badges_invalidated = true;
@@ -418,6 +421,9 @@ impl ChatBackend {
                         retokenized_refresh_applied = true;
                         result.refreshed_from_backend = true;
                     }
+                }
+                ChannelEvent::RowsRemoved(removed) => {
+                    cx.emit(ChatStateEvent::RowsRemoved(removed));
                 }
                 ChannelEvent::UserDecorationsChanged {
                     user_login,

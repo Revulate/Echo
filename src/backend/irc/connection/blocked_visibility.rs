@@ -21,6 +21,18 @@ impl BlockedChannelVisibilitySnapshot {
                 .is_some_and(|policy| policy.contains(user_id, user_login))
     }
 
+    /// Whether a row the channel's buffer no longer holds, and so was not
+    /// pruned with it, may still be shown.
+    pub(crate) fn allows_kept_row(&self, message: &ChatMessage) -> bool {
+        let from_blocked = is_user_attributed_message(message)
+            && self.should_hide_sender(message.user_id.as_deref(), &message.sender);
+        let quotes_blocked = message
+            .reply
+            .as_ref()
+            .is_some_and(|reply| self.should_redact_reply_parent(&reply.parent_user_login));
+        !from_blocked && !quotes_blocked
+    }
+
     #[inline]
     pub(crate) fn should_redact_reply_parent(&self, parent_login: &str) -> bool {
         self.policy

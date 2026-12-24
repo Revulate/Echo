@@ -329,6 +329,15 @@ pub fn scroll_menu_row_into_view(
     }
 }
 
+/// Checkmark of a toggled or current menu row.
+pub fn menu_check_icon() -> Svg {
+    svg()
+        .path("icons/check.svg")
+        .size(px(MenuMetrics::ICON_SIZE))
+        .flex_shrink_0()
+        .text_color(colors::signal_green())
+}
+
 /// Height for a menu that opens downward from `anchor_y`, given the height
 /// `fitted` to the window. When the space below the anchor holds a useful
 /// menu, the menu is limited to it and scrolls in place under its trigger

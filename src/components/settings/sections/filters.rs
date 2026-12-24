@@ -5,9 +5,10 @@ use crate::backend::{self, FilterAction, FilterRule};
 use crate::components::settings::draft_input::{self, DraftField, DraftInput};
 use crate::components::settings::editor_state::{EditorSnapshot, EditorState};
 use crate::components::settings::settings_navigation::{
-    SettingDescriptor, SettingsSectionId, SettingsSubsectionId,
+    SettingDescriptor, SettingsLocation, SettingsSectionId, SettingsSubsectionId,
 };
 use crate::components::settings::settings_page::SettingsPage;
+use crate::components::settings::settings_surface::SettingsOpenRequest;
 use crate::components::settings::widgets::{
     SelectOption, SettingsPageUi, SettingsSelectState, action_button_keyed,
     button as render_button, empty_state, labelled_toggle, quiet_action_button, setting_reset,
@@ -58,10 +59,22 @@ const FILTER_IMPORT_EXPORT: SettingDescriptor = SettingDescriptor {
     disclosures: &[FILTER_RULES_DISCLOSURE],
 };
 
+const FILTER_NAME: SettingDescriptor = SettingDescriptor {
+    id: "filters.name",
+    label: "Split filter name",
+    aliases: &[
+        "split filter",
+        "filter one split",
+        "show only matching messages",
+    ],
+    control_id: "filters-name-field",
+    disclosures: &[FILTER_RULES_DISCLOSURE],
+};
+
 const FILTER_ACTION: SettingDescriptor = SettingDescriptor {
     id: "filters.action",
     label: "Filter action",
-    aliases: &["highlight", "hide", "allow", "replace"],
+    aliases: &["highlight", "hide", "allow", "replace", "split filter"],
     control_id: "filter-action-highlight",
     disclosures: &[FILTER_RULES_DISCLOSURE],
 };
@@ -89,6 +102,7 @@ pub const FILTERS_RULES_SETTINGS: &[SettingDescriptor] = &[
     FILTER_REPLACEMENT,
     FILTER_IMPORT_EXPORT,
     FILTER_ACTION,
+    FILTER_NAME,
     FILTER_ENABLED,
     FILTER_REPLACEMENT_REGEX,
 ];
@@ -130,6 +144,7 @@ pub const FILTERS_BLOCKED_USERS_SETTINGS: &[SettingDescriptor] = &[
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilterEditorField {
     Expression,
+    Name,
     Replacement,
     ImportExportJson,
 }
@@ -137,6 +152,10 @@ enum FilterEditorField {
 #[derive(Clone)]
 struct FilterEditorState {
     expression: String,
+    /// Name of a split filter; only used while `split_only` is set.
+    name: String,
+    /// The rule is a split filter, whatever `action` was chosen before.
+    split_only: bool,
     replacement: String,
     pattern_is_regex: bool,
     import_export_json: String,
@@ -153,6 +172,8 @@ impl Default for FilterEditorState {
     fn default() -> Self {
         Self {
             expression: String::new(),
+            name: String::new(),
+            split_only: false,
             replacement: String::new(),
             pattern_is_regex: false,
             import_export_json: String::new(),
@@ -198,13 +219,25 @@ pub fn render_filters_section<T: 'static>(
             FILTER_EXPRESSION.control_id,
             FilterEditorField::Expression,
             &editor.draft.expression,
-            if editor.draft.action == FilterAction::Replace {
+            if editor.draft.is_replace() {
                 "Pattern to match (literal text, or a regex when Regex is on)"
+            } else if editor.draft.split_only {
+                r#"Example: author.badges contains "moderator" || flags.highlighted"#
             } else {
                 r#"Example: message.content contains "spoiler" && !author.subbed"#
             },
         )
         .label("Filter expression")
+        .escape_focus(rules_disclosure.clone())
+        .prepare(window, cx),
+        name: filter_input(
+            FILTER_NAME.control_id,
+            FilterEditorField::Name,
+            &editor.draft.name,
+            "Name in the split menu (e.g. Moderators)",
+        )
+        .monospace(false)
+        .label(FILTER_NAME.label)
         .escape_focus(rules_disclosure.clone())
         .prepare(window, cx),
         replacement: filter_input(
@@ -258,6 +291,7 @@ pub fn render_filters_section<T: 'static>(
 /// Text inputs for the rule editor, prepared while the window is available.
 struct FilterTextFields<T> {
     expression: DraftField<T>,
+    name: DraftField<T>,
     replacement: DraftField<T>,
     import_export: DraftField<T>,
 }
@@ -320,7 +354,8 @@ fn render_filter_rules_body<T: 'static>(
                         .text_size(px(FontSize::MD))
                         .text_color(colors::text_secondary())
                         .child(
-                            "Create rules to hide, allow, highlight, or replace matched chat messages.",
+                            "Create rules to hide, allow, highlight, or replace matched chat messages, \
+                             or split filters that narrow single splits.",
                         ),
                 )
                 .child(render_editor(
@@ -328,6 +363,7 @@ fn render_filter_rules_body<T: 'static>(
                     editor_generation,
                     editor_needs_review,
                     fields.expression,
+                    fields.name,
                     fields.replacement,
                     action_select,
                     cx,
@@ -763,6 +799,8 @@ fn filter_rules_summary(rule_count: usize, editor: &EditorSnapshot<FilterEditorS
     };
     let draft = &editor.draft;
     let has_draft = !draft.expression.is_empty()
+        || !draft.name.is_empty()
+        || draft.split_only
         || !draft.replacement.is_empty()
         || draft.import_export_json_dirty
         || draft.pattern_is_regex
@@ -797,6 +835,7 @@ fn render_editor<T: 'static>(
     editor_generation: u64,
     editor_needs_review: bool,
     expression_input: DraftField<T>,
+    name_input: DraftField<T>,
     replacement_input: DraftField<T>,
     action_select: &SettingsSelectState,
     cx: &mut Context<T>,
@@ -819,7 +858,7 @@ fn render_editor<T: 'static>(
             expression_input.render(cx),
         ))
         .when(
-            editor.action != FilterAction::Replace && reads_reward_details(&editor.expression),
+            !editor.is_replace() && !editor.split_only && reads_reward_details(&editor.expression),
             |col| {
                 col.child(
                     div()
@@ -846,13 +885,21 @@ fn render_editor<T: 'static>(
                         SelectOption::new("hide", "Hide"),
                         SelectOption::new("allow", "Allow"),
                         SelectOption::new("replace", "Replace"),
+                        SelectOption::new(SPLIT_FILTER_VALUE, "Show only in chosen splits"),
                     ],
-                    filter_action_value(&editor.action),
+                    if editor.split_only {
+                        SPLIT_FILTER_VALUE
+                    } else {
+                        filter_action_value(&editor.action)
+                    },
                     action_select,
                     cx,
                     |value, cx| {
                         update_editor(|editor| {
-                            editor.action = filter_action_from_value(&value);
+                            editor.split_only = value == SPLIT_FILTER_VALUE;
+                            if !editor.split_only {
+                                editor.action = filter_action_from_value(&value);
+                            }
                             editor.status = None;
                             editor.status_is_error = false;
                         });
@@ -864,32 +911,40 @@ fn render_editor<T: 'static>(
                 true,
             ),
         ))
-        .child(setting_target(
-            FILTER_ENABLED,
-            crate::components::settings::widgets::setting_compact_row(
-                FILTER_ENABLED.id,
-                FILTER_ENABLED.label,
-                Some("Apply this rule while it remains saved."),
-                labelled_toggle(
-                    FILTER_ENABLED.control_id,
+        .when(editor.split_only, |col| {
+            col.child(setting_target(
+                FILTER_NAME,
+                render_split_filter_controls(name_input, cx),
+            ))
+        })
+        .when(!editor.split_only, |col| {
+            col.child(setting_target(
+                FILTER_ENABLED,
+                crate::components::settings::widgets::setting_compact_row(
+                    FILTER_ENABLED.id,
                     FILTER_ENABLED.label,
-                    editor.enabled,
-                    cx,
-                    |enabled, cx| {
-                        update_editor(|editor| {
-                            editor.enabled = enabled;
-                            editor.status = None;
-                            editor.status_is_error = false;
-                        });
-                        cx.notify();
-                    },
+                    Some("Apply this rule while it remains saved."),
+                    labelled_toggle(
+                        FILTER_ENABLED.control_id,
+                        FILTER_ENABLED.label,
+                        editor.enabled,
+                        cx,
+                        |enabled, cx| {
+                            update_editor(|editor| {
+                                editor.enabled = enabled;
+                                editor.status = None;
+                                editor.status_is_error = false;
+                            });
+                            cx.notify();
+                        },
+                    ),
+                    false,
+                    None,
+                    true,
                 ),
-                false,
-                None,
-                true,
-            ),
-        ))
-        .when(editor.action == FilterAction::Replace, |col| {
+            ))
+        })
+        .when(editor.is_replace(), |col| {
             col.child(setting_target(
                 FILTER_REPLACEMENT,
                 render_replace_controls(&editor, replacement_input, cx),
@@ -935,6 +990,16 @@ fn render_editor<T: 'static>(
         )
 }
 
+/// The action select's value for a split filter, which is not a
+/// [`FilterAction`].
+const SPLIT_FILTER_VALUE: &str = "split";
+
+impl FilterEditorState {
+    fn is_replace(&self) -> bool {
+        !self.split_only && self.action == FilterAction::Replace
+    }
+}
+
 fn filter_action_value(action: &FilterAction) -> &'static str {
     match action {
         FilterAction::Highlight => "highlight",
@@ -951,6 +1016,30 @@ fn filter_action_from_value(value: &str) -> FilterAction {
         "replace" => FilterAction::Replace,
         _ => FilterAction::Highlight,
     }
+}
+
+/// Split-filter-only controls: how it is used and its name.
+fn render_split_filter_controls<T: 'static>(
+    name_input: DraftField<T>,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .max_w(px(640.0))
+                .text_size(px(FontSize::SM))
+                .text_color(colors::text_muted())
+                .child(
+                    "Does nothing until you choose it under Filters in a split's menu. That split \
+                     then shows only matching messages; other splits of the channel keep them \
+                     all. Messages restored from an earlier run match Bits, sub months and \
+                     rewards only once chat history has loaded.",
+                ),
+        )
+        .child(name_input.render(cx))
 }
 
 /// Replace-mode-only controls: the replacement text and the regex toggle.
@@ -1027,10 +1116,15 @@ fn render_filter_rule<T: 'static>(
     stacked: bool,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
-    let action_color = action_color(&rule.action);
-    let action_label = action_label(&rule.action);
-    let is_enabled = rule.enabled;
-    let is_replace = rule.action == FilterAction::Replace;
+    let is_split_filter = rule.split_only;
+    let (action_color, action_label) = if is_split_filter {
+        (colors::accent(), "Split filter")
+    } else {
+        (action_color(&rule.action), action_label(&rule.action))
+    };
+    let is_enabled = rule.enabled || is_split_filter;
+    let is_replace = !is_split_filter && rule.action == FilterAction::Replace;
+    let split_filter_name = rule.name.clone().filter(|_| is_split_filter);
     let replacement_preview = rule.replacement.clone().unwrap_or_default();
     let rule_for_toggle = rule.clone();
     let toggle_label = format!("Enable filter {}", rule.expression);
@@ -1047,18 +1141,21 @@ fn render_filter_rule<T: 'static>(
         .flex_wrap()
         .items_center()
         .gap_3()
-        .child(labelled_toggle(
-            format!("filter-rule-toggle-{rule_id_for_delete}"),
-            &toggle_label,
-            is_enabled,
-            cx,
-            move |enabled, cx| {
-                let mut updated_rule = rule_for_toggle.clone();
-                updated_rule.enabled = enabled;
-                backend::update_filter(&updated_rule.id.clone(), updated_rule);
-                cx.notify();
-            },
-        ))
+        // A split filter is turned on in the split menu, per split.
+        .when(!is_split_filter, |row| {
+            row.child(labelled_toggle(
+                format!("filter-rule-toggle-{rule_id_for_delete}"),
+                &toggle_label,
+                is_enabled,
+                cx,
+                move |enabled, cx| {
+                    let mut updated_rule = rule_for_toggle.clone();
+                    updated_rule.enabled = enabled;
+                    backend::update_filter(&updated_rule.id.clone(), updated_rule);
+                    cx.notify();
+                },
+            ))
+        })
         .child(
             div()
                 .min_w_0()
@@ -1067,6 +1164,12 @@ fn render_filter_rule<T: 'static>(
                 .flex()
                 .flex_col()
                 .gap_1()
+                .children(split_filter_name.map(|name| {
+                    div()
+                        .text_size(px(FontSize::MD))
+                        .text_color(colors::text_primary())
+                        .child(name)
+                }))
                 .child(
                     div()
                         .text_size(px(FontSize::MD))
@@ -1241,6 +1344,7 @@ fn filter_input<T: 'static>(
             update_editor(|editor| {
                 match field {
                     FilterEditorField::Expression => editor.expression = text,
+                    FilterEditorField::Name => editor.name = text,
                     FilterEditorField::Replacement => editor.replacement = text,
                     FilterEditorField::ImportExportJson => {
                         editor.import_export_json = text;
@@ -1264,7 +1368,7 @@ fn save_editor_filter(expected_generation: u64) {
         return;
     };
     let expression = editor.expression.trim().to_string();
-    let is_replace = editor.action == FilterAction::Replace;
+    let is_replace = editor.is_replace();
 
     if expression.is_empty() {
         update_editor(|editor| {
@@ -1291,7 +1395,11 @@ fn save_editor_filter(expected_generation: u64) {
             });
             return;
         }
-    } else if let Err(error) = backend::filters::validate_filter_expression(&expression) {
+    } else if let Err(error) = if editor.split_only {
+        backend::split_filters::validate(&expression)
+    } else {
+        backend::filters::validate_filter_expression(&expression)
+    } {
         update_editor(|editor| {
             editor.status = Some(format!("Invalid expression: {error}"));
             editor.status_is_error = true;
@@ -1299,22 +1407,23 @@ fn save_editor_filter(expected_generation: u64) {
         return;
     }
 
-    let rule = FilterRule {
-        id: editor
-            .editing_id
-            .clone()
-            .unwrap_or_else(|| Uuid::new_v4().to_string()),
-        expression,
-        action: editor.action.clone(),
-        enabled: editor.enabled,
-        replacement: if is_replace {
-            Some(editor.replacement.clone())
-        } else {
-            None
-        },
-        pattern_is_regex: is_replace && editor.pattern_is_regex,
-        name: None,
-        split_only: false,
+    let id = editor
+        .editing_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let rule = if editor.split_only {
+        FilterRule::for_splits(id, &editor.name, expression)
+    } else {
+        FilterRule {
+            id,
+            expression,
+            action: editor.action.clone(),
+            enabled: editor.enabled,
+            replacement: is_replace.then(|| editor.replacement.clone()),
+            pattern_is_regex: is_replace && editor.pattern_is_regex,
+            name: None,
+            split_only: false,
+        }
     };
 
     let status = if let Some(editing_id) = editor.editing_id.as_deref() {
@@ -1355,6 +1464,28 @@ fn set_editor_for_filter(rule: FilterRule) {
     draft_input::request_focus(FILTER_EXPRESSION.control_id);
 }
 
+/// Open the rule editor on a new split filter. A draft in progress stays.
+pub(crate) fn split_filter_editor_request() -> SettingsOpenRequest {
+    let draft = filter_editor_snapshot().draft;
+    let is_blank = draft.editing_id.is_none()
+        && draft.expression.is_empty()
+        && draft.name.is_empty()
+        && draft.replacement.is_empty();
+    if is_blank && !draft.split_only {
+        set_filter_editor_state(FilterEditorState {
+            split_only: true,
+            import_export_json: draft.import_export_json,
+            import_export_json_dirty: draft.import_export_json_dirty,
+            ..FilterEditorState::default()
+        });
+    }
+    SettingsOpenRequest::at(SettingsLocation::anchor(
+        SettingsSectionId::Moderation,
+        SettingsSubsectionId::FilterRules,
+    ))
+    .with_setting(FILTER_EXPRESSION.id)
+}
+
 fn reset_editor() {
     set_filter_editor_state(FilterEditorState::default());
 }
@@ -1370,6 +1501,8 @@ fn filter_editor_from_rule(rule: &FilterRule) -> FilterEditorState {
     let is_replace = rule.action == FilterAction::Replace;
     FilterEditorState {
         expression: rule.expression.clone(),
+        name: rule.name.clone().unwrap_or_default(),
+        split_only: rule.split_only,
         replacement: if is_replace {
             rule.replacement.clone().unwrap_or_default()
         } else {
@@ -1380,7 +1513,8 @@ fn filter_editor_from_rule(rule: &FilterRule) -> FilterEditorState {
         import_export_json_dirty: false,
         editing_id: Some(rule.id.clone()),
         action: rule.action.clone(),
-        enabled: rule.enabled,
+        // Turned into another kind of rule, a split filter should apply.
+        enabled: rule.enabled || rule.split_only,
         status: None,
         status_is_error: false,
         focused: None,
@@ -1505,6 +1639,22 @@ mod tests {
         assert!(recovered.expression.is_empty());
         assert_eq!(recovered.action, FilterAction::Highlight);
         assert!(recovered.status_is_error);
+    }
+
+    #[test]
+    fn a_split_filter_reopens_in_the_editor_as_one() {
+        let saved = FilterRule::for_splits(
+            "mods".to_string(),
+            " Moderators ",
+            "flags.highlighted".to_string(),
+        );
+        assert_eq!(saved.label(), "Moderators");
+        assert!(!saved.enabled, "other builds must not apply it");
+
+        let editor = filter_editor_from_rule(&saved);
+        assert!(editor.split_only && editor.enabled);
+        assert_eq!(editor.name, "Moderators");
+        assert!(!editor.is_replace());
     }
 
     #[test]

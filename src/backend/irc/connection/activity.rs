@@ -507,20 +507,37 @@ pub const TAB_ACTIVITY_MESSAGE: u8 = 0b01;
 /// Tab-activity flag: a mention/highlight arrived in the channel.
 pub const TAB_ACTIVITY_MENTION: u8 = 0b10;
 
-pub(super) static CHANNEL_TAB_ACTIVITY: LazyLock<Mutex<FxHashMap<String, u8>>> =
-    LazyLock::new(|| Mutex::new(FxHashMap::default()));
-
-/// Record that a channel saw activity (message and/or mention) for tab coloring.
-pub fn mark_channel_tab_activity(channel: &str, flags: u8) {
-    if flags == 0 {
-        return;
-    }
-    let mut map = CHANNEL_TAB_ACTIVITY.lock();
-    *map.entry(channel.to_string()).or_insert(0) |= flags;
+/// What arrived in a channel since tabs last took it in.
+#[derive(Default)]
+pub struct ChannelTabActivity {
+    /// `TAB_ACTIVITY_*` flags of every message together.
+    pub flags: u8,
+    /// The messages, each with its own flags, for tabs that show the channel
+    /// only through split filters. Empty while no split filter is saved.
+    pub messages: Vec<(u8, ChatMessage)>,
 }
 
-/// Take and clear all pending per-channel tab-activity flags.
-pub fn drain_channel_tab_activity() -> Vec<(String, u8)> {
+/// Messages kept per channel between two drains, which are a fraction of a
+/// second apart.
+const MAX_TAB_ACTIVITY_MESSAGES: usize = 256;
+
+pub(super) static CHANNEL_TAB_ACTIVITY: LazyLock<Mutex<FxHashMap<String, ChannelTabActivity>>> =
+    LazyLock::new(|| Mutex::new(FxHashMap::default()));
+
+/// Record a message a channel received (`flags` tells whether it is also a
+/// mention) for tab coloring.
+pub(super) fn mark_channel_tab_activity(channel: &str, flags: u8, message: &ChatMessage) {
+    let keep_message = crate::backend::split_filters::any_saved();
+    let mut map = CHANNEL_TAB_ACTIVITY.lock();
+    let activity = map.entry(channel.to_string()).or_default();
+    activity.flags |= flags;
+    if keep_message && activity.messages.len() < MAX_TAB_ACTIVITY_MESSAGES {
+        activity.messages.push((flags, message.clone()));
+    }
+}
+
+/// Take and clear all pending per-channel tab activity.
+pub fn drain_channel_tab_activity() -> Vec<(String, ChannelTabActivity)> {
     let mut map = CHANNEL_TAB_ACTIVITY.lock();
     if map.is_empty() {
         return Vec::new();

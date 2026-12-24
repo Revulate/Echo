@@ -68,7 +68,7 @@ impl backend::observers::ChannelObserver for UserCardObserver {
             ChannelEvent::HistoryLoaded(_)
             | ChannelEvent::MessagesRetokenized
             | ChannelEvent::BadgeDecorationsChanged => true,
-            ChannelEvent::RoomStateChanged => false,
+            ChannelEvent::RowsRemoved(_) | ChannelEvent::RoomStateChanged => false,
         };
         if relevant {
             self.updates.send_replace(());

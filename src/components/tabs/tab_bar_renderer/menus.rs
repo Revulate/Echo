@@ -9,8 +9,8 @@ use crate::backend;
 use crate::components::overlays::clear_global_tooltip;
 use crate::components::overlays::traits::OverlayPointerIsolation;
 use crate::components::ui::menu::{
-    MenuAction, MenuHost, MenuKeyboard, MenuNav, MenuRow, menu_content_height, menu_divider,
-    menu_header, menu_height_below, menu_item, menu_panel,
+    MenuAction, MenuHost, MenuKeyboard, MenuNav, MenuRow, menu_check_icon, menu_content_height,
+    menu_divider, menu_header, menu_height_below, menu_item, menu_panel,
 };
 use crate::config;
 use crate::icons::{MenuMetrics, modal_backdrop_style};
@@ -564,15 +564,6 @@ impl TabBarRenderer {
         let state = app_state.read(cx);
         Self::save_tabs_if_allowed(state, "context action");
     }
-}
-
-/// Checkmark of a toggled or current menu row.
-fn menu_check_icon() -> Svg {
-    svg()
-        .path("icons/check.svg")
-        .size(px(MenuMetrics::ICON_SIZE))
-        .flex_shrink_0()
-        .text_color(colors::signal_green())
 }
 
 /// Label of a menu row: one line, ellipsized, so every row keeps the fixed

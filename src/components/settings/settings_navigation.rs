@@ -555,8 +555,15 @@ const EMOTES_DISPLAY_KEYWORDS: &[&str] = &[
     "overlay emote",
 ];
 
-const FILTER_RULES_KEYWORDS: &[&str] =
-    &["filter", "rule", "expression", "regex", "hide", "replace"];
+const FILTER_RULES_KEYWORDS: &[&str] = &[
+    "filter",
+    "rule",
+    "expression",
+    "regex",
+    "hide",
+    "replace",
+    "split filter",
+];
 
 const BLOCKED_USERS_KEYWORDS: &[&str] = &["block", "blocked user", "unblock", "allow"];
 
@@ -3847,7 +3854,7 @@ mod exact_target_tests {
                 );
             }
         }
-        assert_eq!(actions, 95);
+        assert_eq!(actions, 96);
         for descriptor in COMMANDS_CUSTOM_SETTINGS {
             assert_eq!(
                 setting_target_by_id(descriptor.id)
@@ -4735,7 +4742,7 @@ mod exact_target_tests {
         let targets: Vec<_> = setting_targets()
             .filter(|target| target.location.section == SettingsSectionId::Moderation)
             .collect();
-        assert_eq!(targets.len(), 33);
+        assert_eq!(targets.len(), 34);
         for (id, anchor, chain) in [
             (
                 "moderation.show-pronouns",
@@ -4754,6 +4761,11 @@ mod exact_target_tests {
             ),
             (
                 "filters.expression",
+                SettingsSubsectionId::FilterRules,
+                &["filters-rules-editor"][..],
+            ),
+            (
+                "filters.name",
                 SettingsSubsectionId::FilterRules,
                 &["filters-rules-editor"][..],
             ),
@@ -4995,7 +5007,7 @@ mod exact_target_tests {
             38,
         );
         assert_eq!(PAGE_ORDER.len(), 8);
-        let expected_setting_count = 421 + usize::from(cfg!(target_os = "windows")) * 2;
+        let expected_setting_count = 423 + usize::from(cfg!(target_os = "windows")) * 2;
         assert_eq!(setting_targets().count(), expected_setting_count);
     }
 

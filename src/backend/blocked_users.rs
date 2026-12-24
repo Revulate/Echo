@@ -390,6 +390,11 @@ impl BlockedVisibilityPolicy {
     pub(crate) fn contains(&self, user_id: Option<&str>, user_login: &str) -> bool {
         membership_contains(&self.membership, user_id, user_login)
     }
+
+    /// Whether both were taken from the same published membership and setting.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.membership, &other.membership) && self.visibility == other.visibility
+    }
 }
 
 struct LocalMutation {

@@ -245,6 +245,27 @@ fn migrated_or_default_tabs() -> Vec<TabState> {
     }
 }
 
+/// The `TAB_ACTIVITY_*` flags of what a tab's splits of a channel show, given
+/// the filters attached to each of them. Splits without filters show it all.
+fn shown_tab_activity(
+    splits: &[&[String]],
+    activity: &backend::irc::ChannelTabActivity,
+    resolve: &dyn Fn(&[String]) -> Option<std::sync::Arc<backend::split_filters::SplitFilter>>,
+) -> u8 {
+    let mut filters = Vec::with_capacity(splits.len());
+    for split in splits {
+        let Some(filter) = resolve(split) else {
+            return activity.flags;
+        };
+        filters.push(filter);
+    }
+    activity
+        .messages
+        .iter()
+        .filter(|(_, message)| filters.iter().any(|filter| filter.shows(message)))
+        .fold(0, |shown, (flags, _)| shown | flags)
+}
+
 impl AppState {
     pub fn new(cx: &mut Context<Self>) -> Self {
         if crate::bench::ui_fixture::disposable_workspace_enabled() {
@@ -785,18 +806,16 @@ impl AppState {
         let active_idx = self.active_tab_idx;
         let mut changed = false;
         let tabs = self.tabs_mut();
-        for (channel, flags) in activity {
+        for (channel, activity) in activity {
             for (idx, tab) in tabs.iter_mut().enumerate() {
                 if idx == active_idx {
                     continue;
                 }
-                let matches_channel = tab
-                    .channels()
-                    .iter()
-                    .any(|tab_channel| tab_channel.eq_ignore_ascii_case(&channel));
-                if !matches_channel {
-                    continue;
-                }
+                let flags = shown_tab_activity(
+                    &tab.layout.filters_of_channel(&channel),
+                    &activity,
+                    &backend::split_filters::resolve,
+                );
 
                 let target = if flags & crate::backend::irc::TAB_ACTIVITY_MENTION != 0
                     && tab.highlights_enabled
@@ -1389,5 +1408,57 @@ impl AppState {
         }
 
         backend::bridge::cleanup_emote_category_cache(&active_channels);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::irc::{ChannelTabActivity, TAB_ACTIVITY_MENTION, TAB_ACTIVITY_MESSAGE};
+    use crate::backend::settings::FilterRule;
+    use crate::backend::split_filters::SplitFilter;
+    use core::prelude::v1::test;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_tab_is_marked_for_what_its_filtered_splits_show() {
+        let message = |badge: &str| crate::backend::ChatMessage {
+            badges: std::iter::once(Arc::from(badge)).collect(),
+            ..Default::default()
+        };
+        let activity = ChannelTabActivity {
+            flags: TAB_ACTIVITY_MESSAGE | TAB_ACTIVITY_MENTION,
+            messages: vec![
+                (TAB_ACTIVITY_MESSAGE, message("moderator/1")),
+                (
+                    TAB_ACTIVITY_MESSAGE | TAB_ACTIVITY_MENTION,
+                    message("subscriber/6"),
+                ),
+            ],
+        };
+        // The id of a test filter is the badge it asks for.
+        let resolve = |ids: &[String]| {
+            let rules: Vec<FilterRule> = ids
+                .iter()
+                .map(|badge| {
+                    let expression = format!("author.badges contains \"{badge}\"");
+                    FilterRule::for_splits(badge.clone(), "", expression)
+                })
+                .collect();
+            SplitFilter::from_rules(rules.iter()).map(Arc::new)
+        };
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let none = ids(&[]);
+        let mods = ids(&["moderator"]);
+        let subs = ids(&["subscriber"]);
+        let vips = ids(&["vip"]);
+        let shown = |splits: &[&[String]]| shown_tab_activity(splits, &activity, &resolve);
+
+        assert_eq!(shown(&[]), 0, "the tab does not have the channel");
+        assert_eq!(shown(&[&none]), activity.flags);
+        assert_eq!(shown(&[&mods]), TAB_ACTIVITY_MESSAGE);
+        assert_eq!(shown(&[&mods, &subs]), activity.flags);
+        assert_eq!(shown(&[&vips]), 0);
+        assert_eq!(shown(&[&vips, &none]), activity.flags);
     }
 }

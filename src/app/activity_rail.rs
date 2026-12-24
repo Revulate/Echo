@@ -323,6 +323,7 @@ impl EchoApp {
             list.is_live_following().hash(&mut hasher);
             list.is_auto_scroll_paused().hash(&mut hasher);
             list.visibility_generation().hash(&mut hasher);
+            view.is_filtered().hash(&mut hasher);
             key ^= hasher.finish();
         }
         if self.activity_read_visibility_key == Some(key) {
@@ -347,7 +348,9 @@ impl EchoApp {
                         .map(|message_id| (view.channel.as_str(), message_id.as_ref())),
                 );
             }
-            if list.is_live_following() && !view.channel.is_empty() {
+            // A filtered split does not show the whole channel, only the rows
+            // counted above.
+            if list.is_live_following() && !view.channel.is_empty() && !view.is_filtered() {
                 live_following_channels.push(view.channel.clone());
                 if window_focused && !list.is_auto_scroll_paused() {
                     caught_up_channels.push(view.channel.clone());

@@ -6,6 +6,7 @@
 //! polling versions.
 #![allow(clippy::large_enum_variant)] // Size difference is acceptable for event enum
 
+use crate::filtered_rows::RemovedRows;
 use crate::message::ChatMessage;
 use crate::sync::RwLockExt;
 use std::collections::HashMap;
@@ -23,6 +24,10 @@ pub enum ChannelEvent {
     HistoryLoaded(Arc<Vec<ChatMessage>>),
     /// Messages were retokenized (emotes loaded, need to refresh from CHAT_MESSAGES)
     MessagesRetokenized,
+    /// A moderator removed rows. `MessagesRetokenized` follows for the rows the
+    /// channel's buffer holds; this one is for a split that shows older rows.
+    /// Sent only while a split filter is saved.
+    RowsRemoved(RemovedRows),
     /// User-level decorations changed without changing message slots.
     UserDecorationsChanged {
         user_login: Arc<str>,

@@ -2,6 +2,7 @@
 
 use crate::backend::ChatMessage;
 use echo_core::chat_snapshot::ChatSnapshot;
+use echo_core::filtered_rows::RemovedRows;
 use gpui::*;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -11,6 +12,8 @@ pub enum ChatStateEvent {
     Added,
     Replaced,
     Retokenized,
+    /// Rows a moderator removed, for splits showing rows the channel dropped.
+    RowsRemoved(RemovedRows),
     UserDecorationsChanged {
         user_login: Arc<str>,
         user_id: Option<Arc<str>>,

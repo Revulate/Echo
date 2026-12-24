@@ -115,6 +115,8 @@ pub struct SplitLeafRenderParams {
     /// The active tab's split layout is locked, so structure controls hide.
     pub layout_locked: bool,
     pub mod_mode: bool,
+    /// Names of the split's own filters, when it has any.
+    pub split_filters: Option<SharedString>,
     pub input_focus: FocusHandle,
     pub reply_state: Option<ReplyState>,
 }
@@ -142,6 +144,7 @@ pub struct SplitLeafParamsGate {
     pub header_collapsed: bool,
     pub layout_locked: bool,
     pub mod_mode: bool,
+    pub split_filters_hash: u64,
     pub room_state_version: u64,
     pub stream_info_hash: u64,
     /// Whole minutes the stream has been live (0 while offline). The header
@@ -173,6 +176,11 @@ fn reply_state_key(state: &ReplyState) -> (&str, &str, &str) {
     (&state.message_id, &state.username, &state.preview)
 }
 
+/// The names of a split's own filters as one line, or `None` without any.
+pub fn split_filters_label(labels: &[String]) -> Option<SharedString> {
+    (!labels.is_empty()).then(|| labels.join(", ").into())
+}
+
 /// Change key for the reply state a leaf renders.
 pub fn reply_state_gate_hash(state: Option<&ReplyState>) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -201,6 +209,7 @@ impl SplitLeafRenderParams {
             && self.header_collapsed == other.header_collapsed
             && self.layout_locked == other.layout_locked
             && self.mod_mode == other.mod_mode
+            && self.split_filters == other.split_filters
             && self.input_focus == other.input_focus
             && reply_state_eq(&self.reply_state, &other.reply_state)
     }
@@ -647,6 +656,7 @@ fn render_split_leaf_contents<T: 'static>(
                             params.is_active_split,
                             params.layout_locked,
                             params.mod_mode,
+                            params.split_filters.clone(),
                             pinned_header_toggle,
                             app_entity.clone(),
                             handles.overlay_manager.clone(),
@@ -1592,6 +1602,9 @@ pub fn render_chat_pane(
                 let app_entity = cx.entity().clone();
                 let layout_locked = app.app_state.read(cx).active_tab().is_locked;
                 let mod_mode = app.split_layout.read(cx).is_mod_mode(split_id);
+                let split_filters = app
+                    .split_chat_view(split_id)
+                    .and_then(|view| split_filters_label(view.read(cx).split_filter_labels()));
 
                 let header = app.chat_header_renderer.update(cx, |renderer, header_cx| {
                     renderer.render_fast(
@@ -1606,6 +1619,7 @@ pub fn render_chat_pane(
                         is_active,
                         layout_locked,
                         mod_mode,
+                        split_filters,
                         pinned_header_toggle,
                         app_entity,
                         overlay_mgr,

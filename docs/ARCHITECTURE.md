@@ -216,6 +216,25 @@ flowchart TD
   stable `SplitId`. Split-specific actions carry the source `SplitId`
   (`find_open_split_target` in `src/app.rs`); channel-only actions resolve to
   the tab's active split.
+- **Split filters.** A saved filter rule with `split_only` set applies only to
+  the splits whose layout leaf lists its id (`SplitNode::Leaf::filters`), and
+  each of those shows only the rows all its filters match. Channel filters run
+  on the message as it arrives; split filters run on the stored rows
+  (`backend/split_filters.rs`), so rows carry the facts they cannot otherwise
+  answer (`MessageFlags::filter_facts`), and a rule that reads something only
+  the arriving event has is refused when saved. `ChatView` filters the shared
+  snapshot before paced reveal and the deleted-message projection
+  (`echo_core::filtered_rows`), so scrolling, markers, copy, the pacer and the
+  unread boundary all work on the rows the split shows; the channel's list and
+  every other split of it stay as they are, and a split without filters passes
+  the snapshot through untouched. A filtered split keeps matching rows after
+  the channel's buffer has dropped them, up to the same number of rows, and
+  marks or drops those itself when a moderator removes them
+  (`ChannelEvent::RowsRemoved`) or their sender is blocked. It does not mark
+  its channel's mentions read, a tab that shows a channel only through filters
+  is marked unread only for rows they match, and a message jump prefers a split
+  that shows the message. `EchoApp::sync_split_filters` applies edited rules
+  and detaches deleted ones.
 - **Wake loops are per canvas** (`canvas_renderer/painter/wake.rs`): an
   animation waker that sleeps until that split's next visible frame change or
   emote-modifier step and skips the notify when the visible-frame signature is
@@ -276,8 +295,9 @@ flowchart TD
 - **Split header actions and the pinned message.** `HeaderActionPlan`
   (`components/chat/chat_header_renderer.rs`) decides the header's actions
   from the split's width: chatters, add split and close move into the
-  ellipsis menu by `HeaderWidthBand`; the MOD chip, `Shared N` and `Edit`
-  stay while the row has room and give way first; the pin toggle stays in
+  ellipsis menu by `HeaderWidthBand`; the mark of a filtered split,
+  the MOD chip, `Shared N` and `Edit` stay while the row has room and give way
+  first; the pin toggle stays in
   every band whenever the channel has a pin and is never in a menu. Its unit
   tests check that the row fits with the pin at every width down to the
   120px minimum split. The pin comes from `backend/pinned_chat.rs`, which
@@ -440,6 +460,10 @@ renderer changes, check the relevant items:
   header heights, beside hide header and never in the split menu; it hides
   and shows the bubble, its accent glyph still marks the pin while hidden,
   and with the header collapsed the capsule's pin segment does the same;
+- the same busy channel in two splits, one with a split filter: only that one
+  narrows, its rows stay after the other has rotated them out, and jumping to
+  a message, copying and scrolling back work in both, also after a restart and
+  after moving the split;
 - in a channel you moderate: pin a message from its menu (your own and the
   broadcaster's too), see the bubble change at once, unpin it from the
   bubble and from the menu, and check that a channel you do not moderate

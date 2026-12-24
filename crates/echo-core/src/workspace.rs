@@ -503,6 +503,26 @@ impl SplitNode {
         true
     }
 
+    /// The filters attached to each pane that shows `channel`; a Watching pane
+    /// shows the channel it follows.
+    pub fn filters_of_channel(&self, channel: &str) -> Vec<&[String]> {
+        match self {
+            SplitNode::Leaf {
+                channel: stored,
+                filters,
+                ..
+            } => crate::channel_identity::resolve_layout_channel(stored)
+                .filter(|shown| shown.eq_ignore_ascii_case(channel))
+                .map(|_| filters.as_slice())
+                .into_iter()
+                .collect(),
+            SplitNode::Split { children, .. } => children
+                .iter()
+                .flat_map(|child| child.filters_of_channel(channel))
+                .collect(),
+        }
+    }
+
     /// Whether every filter attached in this tree is one `known` accepts.
     pub fn filters_all(&self, known: &dyn Fn(&str) -> bool) -> bool {
         match self {

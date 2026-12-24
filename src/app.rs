@@ -13,7 +13,7 @@ use crate::backend::lock_utils::MutexExt;
 use crate::components::chat::chat_header_renderer::main_split_header_height;
 use crate::components::chat::chat_pane::{
     SplitLeafParamsGate, SplitLeafRenderParams, SplitLeafView, SplitLeafViewHandles,
-    reply_state_gate_hash,
+    reply_state_gate_hash, split_filters_label,
 };
 use crate::components::chat::{ChatHeaderRenderer, ChatInputRenderer, ChatViewDirtyReason};
 use crate::components::settings::SettingsSectionId;
@@ -180,6 +180,48 @@ pub(crate) fn find_open_tab_channel_target(
         })
 }
 
+/// [`find_open_tab_channel_target`], but a split whose own filters hide
+/// `message_id` is passed over while another one shows it.
+fn find_open_split_showing(
+    app_state: &AppState,
+    channel: &str,
+    message_id: &str,
+    cx: &App,
+) -> Option<(usize, Vec<usize>, String)> {
+    let default = find_open_tab_channel_target(app_state, channel)?;
+    let shows = |tab_index: usize, path: &[usize]| {
+        let filters = app_state.tabs[tab_index].layout.filters_at_path(path);
+        let Some(filter) = backend::split_filters::resolve(filters) else {
+            return true;
+        };
+        app_state
+            .chat_backend
+            .read(cx)
+            .get_channel(channel)
+            .is_none_or(|chat| {
+                chat.read(cx)
+                    .messages
+                    .iter()
+                    .find(|message| message.id.as_ref() == message_id)
+                    .is_none_or(|message| filter.shows(message))
+            })
+    };
+    if shows(default.0, &default.1) {
+        return Some(default);
+    }
+    let active = app_state.active_tab_idx;
+    let other = std::iter::once(active)
+        .chain((0..app_state.tabs.len()).filter(|index| *index != active))
+        .find_map(|index| {
+            let (path, label) = app_state.tabs[index]
+                .channel_targets()
+                .into_iter()
+                .find(|(path, label)| label.eq_ignore_ascii_case(channel) && shows(index, path))?;
+            Some((index, path, label))
+        });
+    other.or(Some(default))
+}
+
 /// Locate an open split by id, with the channel its layout leaf stores (the
 /// Watching sentinel for a Watching split).
 fn find_open_split_target(
@@ -293,6 +335,8 @@ pub struct EchoApp {
     _subscriptions: Vec<Subscription>,
     /// Most recently closed non-placeholder split available for reopen hotkeys.
     last_closed_split: Option<ClosedSplitHotkeyState>,
+    /// The `filters_version` the splits' own filters were last applied at.
+    last_split_filters_version: u64,
     /// The split the open split settings menu belongs to, with the path it
     /// was opened at.
     split_menu_target: Option<(crate::managers::split_layout_manager::PathKey, SplitId)>,
@@ -410,6 +454,8 @@ struct ClosedSplitHotkeyState {
     /// The tab the split was closed in, by id: its position can change before
     /// the split is reopened.
     tab_id: String,
+    /// The split's own filters.
+    filters: Vec<String>,
     restore_anchor: Option<ClosedSplitRestoreAnchor>,
 }
 
@@ -584,6 +630,7 @@ impl EchoApp {
             _live_ui_smoke_task: live_ui_smoke_task,
             _subscriptions: subscriptions,
             last_closed_split: None,
+            last_split_filters_version: backend::settings::filters_version(),
             split_menu_target: None,
             seen_closed_tab_generation: 0,
             seen_followed_live_version: 0,
@@ -4115,13 +4162,31 @@ impl EchoApp {
             );
             processed = true;
         }
+        processed |= self.sync_split_filters(cx);
 
         processed
     }
 
-    /// Tell the user a jump target is gone. A message still in the channel
+    /// Tell the user a jump target is gone, or hidden by the filters of the
+    /// split it was looked for in. Any other message still in the channel
     /// buffer is only not laid out yet, so that case stays silent.
-    fn report_missing_jump_target(&self, channel: &str, message_id: &str, cx: &mut Context<Self>) {
+    fn report_missing_jump_target(
+        &self,
+        split_id: SplitId,
+        channel: &str,
+        message_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .chat_views
+            .get(&split_id)
+            .is_some_and(|view| view.read(cx).filters_hide(message_id, cx))
+        {
+            self.overlay_manager.update(cx, |overlays, cx| {
+                overlays.toast_info("This split's filters hide that message", cx);
+            });
+            return;
+        }
         let buffered = self
             .app_state
             .read(cx)
@@ -5173,9 +5238,20 @@ impl EchoApp {
         if let Some(mode) = self.split_deleted_mode(split_id, cx) {
             chat_view.update(cx, |view, cx| view.set_deleted_mode(Some(mode), cx));
         }
+        if let Some(filter) = self.split_filter(split_id, cx) {
+            chat_view.update(cx, |view, cx| view.set_split_filter(Some(filter), cx));
+        }
         self.chat_views.insert(split_id, chat_view.clone());
         backend::ui_actions::wake_for_new_chat_view();
         chat_view
+    }
+
+    /// The chat view of a split, once it has been drawn.
+    pub(crate) fn split_chat_view(
+        &self,
+        split_id: SplitId,
+    ) -> Option<&Entity<crate::components::chat::ChatView>> {
+        self.chat_views.get(&split_id)
     }
 
     /// Toggle moderation mode (inline mod buttons) for the active split.
@@ -5483,6 +5559,15 @@ impl EchoApp {
         let layout_locked = self.app_state.read(cx).active_tab().is_locked;
         let mod_mode = self.split_layout.read(cx).is_mod_mode(split_id);
 
+        let split_filter_labels = chat_view
+            .as_ref()
+            .map_or(&[][..], |view| view.read(cx).split_filter_labels());
+        let split_filters_hash = {
+            let mut hasher = FxHasher::default();
+            split_filter_labels.hash(&mut hasher);
+            hasher.finish()
+        };
+
         let gate = SplitLeafParamsGate {
             pane_width,
             pane_height,
@@ -5497,6 +5582,7 @@ impl EchoApp {
             header_collapsed,
             layout_locked,
             mod_mode,
+            split_filters_hash,
             room_state_version: crate::backend::irc::room_state::room_state_version(),
             stream_info_hash,
             uptime_minutes,
@@ -5548,6 +5634,7 @@ impl EchoApp {
                     header_collapsed,
                     layout_locked,
                     mod_mode,
+                    split_filters: split_filters_label(split_filter_labels),
                     input_focus: input_focus.clone(),
                     reply_state,
                 };
@@ -5828,12 +5915,13 @@ impl EchoApp {
         self.split_layout
             .update(cx, |layout, _| layout.forget_split_bounds(&key));
 
-        let (split_id, channel, tab_id, restore_anchor) = {
+        let (split_id, channel, filters, tab_id, restore_anchor) = {
             let app_state = self.app_state.read(cx);
             let active_tab = app_state.active_tab();
             (
                 active_tab.layout.split_id_at_path(&path),
                 active_tab.layout.channel_at_path(&path),
+                active_tab.layout.filters_at_path(&path).to_vec(),
                 active_tab.id.clone(),
                 active_tab
                     .reopen_anchor_for_path(&path)
@@ -5865,6 +5953,7 @@ impl EchoApp {
             self.last_closed_split = Some(ClosedSplitHotkeyState {
                 channel: channel.clone(),
                 tab_id,
+                filters,
                 restore_anchor,
             });
         }
@@ -5909,7 +5998,8 @@ impl EchoApp {
             return false;
         };
 
-        self.set_channel_for_path(path, closed_split.channel, cx);
+        self.set_channel_for_path(path.clone(), closed_split.channel, cx);
+        self.set_split_filters(path, closed_split.filters, cx);
         self.last_closed_split = None;
         true
     }
@@ -6062,6 +6152,92 @@ impl EchoApp {
         }
         self.save_workspace_layout(cx);
         cx.notify();
+    }
+
+    /// The filters attached to a split's leaf, compiled.
+    fn split_filter(
+        &self,
+        split_id: SplitId,
+        cx: &App,
+    ) -> Option<std::sync::Arc<backend::split_filters::SplitFilter>> {
+        self.app_state.read(cx).tabs.iter().find_map(|tab| {
+            let path = tab.split_path_for_id(split_id)?;
+            backend::split_filters::resolve(tab.layout.filters_at_path(&path))
+        })
+    }
+
+    /// Choose the filters one active-tab split shows its channel through.
+    /// Saved on the leaf like the header state.
+    pub fn set_split_filters(
+        &mut self,
+        path: Vec<usize>,
+        filters: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (changed, split_id) = self.app_state.update(cx, |state, _| {
+            let tab = state.active_tab_mut();
+            let split_id = tab.layout.split_id_at_path(&path);
+            let changed =
+                std::sync::Arc::make_mut(&mut tab.layout).set_filters_at_path(&path, filters);
+            (changed, split_id)
+        });
+        if !changed {
+            return;
+        }
+        if let Some(split_id) = split_id
+            && let Some(chat_view) = self.chat_views.get(&split_id).cloned()
+        {
+            let filter = self.split_filter(split_id, cx);
+            chat_view.update(cx, |view, cx| view.set_split_filter(filter, cx));
+        }
+        self.save_workspace_layout(cx);
+        cx.notify();
+    }
+
+    /// Apply changed filter rules to the splits that use them, and detach the
+    /// deleted ones.
+    fn sync_split_filters(&mut self, cx: &mut Context<Self>) -> bool {
+        let version = backend::settings::filters_version();
+        if self.last_split_filters_version == version {
+            return false;
+        }
+        self.last_split_filters_version = version;
+        let saved: std::collections::HashSet<String> = backend::settings::get_split_filters()
+            .into_iter()
+            .map(|filter| filter.id)
+            .collect();
+        let is_saved = |id: &str| saved.contains(id);
+        let detached = self.app_state.update(cx, |state, _| {
+            let mut detached = false;
+            if state
+                .tabs
+                .iter()
+                .any(|tab| !tab.layout.filters_all(&is_saved))
+            {
+                for tab in state.tabs_mut() {
+                    if !tab.layout.filters_all(&is_saved) {
+                        std::sync::Arc::make_mut(&mut tab.layout).retain_filters(&is_saved);
+                        detached = true;
+                    }
+                }
+            }
+            detached
+        });
+        if detached {
+            self.save_workspace_layout(cx);
+        }
+        let chat_views: Vec<_> = self
+            .chat_views
+            .iter()
+            .map(|(split_id, view)| (*split_id, view.clone()))
+            .collect();
+        let mut changed = detached;
+        for (split_id, chat_view) in chat_views {
+            let filter = self.split_filter(split_id, cx);
+            changed |= filter.is_some() || chat_view.read(cx).is_filtered();
+            chat_view.update(cx, |view, cx| view.set_split_filter(filter, cx));
+        }
+        changed
     }
 
     /// Save all tabs to disk.

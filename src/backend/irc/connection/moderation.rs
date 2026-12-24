@@ -1,6 +1,7 @@
 //! CLEARCHAT/CLEARMSG handling: deleted messages and moderation rows.
 
 use super::*;
+use echo_core::filtered_rows::RemovedRows;
 
 /// Process a CLEARCHAT message (ban/timeout/clear)
 pub(super) fn process_clearchat_message(msg: twitch_irc::message::ClearChatMessage) {
@@ -454,6 +455,17 @@ pub(super) fn moderation_row_filter_verdict(
     )
 }
 
+/// Tell splits that show rows this channel's buffer has dropped, which only a
+/// split filter does, that a moderator removed some.
+fn notify_rows_removed(channel_key: &str, removed: impl FnOnce() -> RemovedRows) {
+    if crate::backend::split_filters::any_saved() {
+        crate::backend::observers::get_observer_registry().notify(
+            channel_key,
+            crate::backend::observers::ChannelEvent::RowsRemoved(removed()),
+        );
+    }
+}
+
 /// Mark one row deleted. The row keeps its original text: whether it fades,
 /// collapses or disappears is each split's choice, so a split can reveal it later.
 pub(super) fn apply_deleted_message_display(channel: &str, message_id: &str) {
@@ -463,6 +475,7 @@ pub(super) fn apply_deleted_message_display(channel: &str, message_id: &str) {
     }
 
     let affected_ids: HashSet<String> = std::iter::once(message_id.to_string()).collect();
+    notify_rows_removed(&channel_key, || RemovedRows::Message(message_id.into()));
 
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     let changed = CHAT_MESSAGES
@@ -500,6 +513,10 @@ pub(super) fn apply_deleted_message_display_for_sender(channel: &str, sender: Op
         return;
     }
 
+    notify_rows_removed(&channel_key, || match sender {
+        Some(login) => RemovedRows::Sender(login.into()),
+        None => RemovedRows::All,
+    });
     let mut mutated_ids = HashSet::new();
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     let changed = CHAT_MESSAGES

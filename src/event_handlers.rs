@@ -1023,6 +1023,11 @@ pub fn dispatch_hotkey_action(
             app.toggle_active_split_mod_mode(cx);
             cx.notify();
         }
+        HotkeyAction::PickSplitFilters => {
+            if !app.open_active_split_filters(cx) {
+                warn_no_active_channel(app, cx, "Choose split filters");
+            }
+        }
         HotkeyAction::ToggleModLog => {
             app.overlay_manager.update(cx, |mgr, cx| {
                 mgr.toggle_mod_log(cx);

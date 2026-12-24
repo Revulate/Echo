@@ -85,8 +85,9 @@ impl ChannelHeaderLayout {
 /// The pin toggle is in every band whenever the channel has a pinned message,
 /// and never moves into the menu. It sits just left of hide header, so the
 /// band-gated buttons come and go to its left. The `Edit` and `Shared N`
-/// buttons and the MOD chip are not band-gated: they stay while the row has
-/// room for them and give way before anything else ([`HeaderActionPlan`]).
+/// buttons, the MOD chip and the mark of a filtered split are not band-gated:
+/// they stay while the row has room for them and give way before anything else
+/// ([`HeaderActionPlan`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HeaderWidthBand {
     Micro,
@@ -580,6 +581,7 @@ impl ChatHeaderRenderer {
         is_active_split: bool,
         layout_locked: bool,
         mod_mode: bool,
+        split_filters: Option<SharedString>,
         pinned: Option<PinnedHeaderToggle>,
         app: Entity<crate::app::EchoApp>,
         overlay_manager: Entity<OverlayManager>,
@@ -605,7 +607,7 @@ impl ChatHeaderRenderer {
         let path_for_add_split = std::sync::Arc::clone(&shared_path);
         let path_for_close = std::sync::Arc::clone(&shared_path);
         let path_for_hide = std::sync::Arc::clone(&shared_path);
-        let path_for_context_menu = shared_path;
+        let path_for_context_menu = std::sync::Arc::clone(&shared_path);
         let channel_for_drag = shared_channel;
 
         let app_for_drag = app.clone();
@@ -647,7 +649,11 @@ impl ChatHeaderRenderer {
                 .as_deref()
                 .map(|label| header_text_button_width(label) + Spacing::XS),
             mod_mode,
+            filtered: split_filters.is_some(),
         });
+        let split_filters = split_filters.filter(|_| plan.filter_mark);
+        let app_for_filters = app.clone();
+        let path_for_filters = std::sync::Arc::clone(&shared_path);
         let pinned = pinned.filter(|_| plan.pin);
         let shared_chat = shared_participants
             .zip(shared_label)
@@ -757,6 +763,42 @@ impl ChatHeaderRenderer {
                     .flex()
                     .items_center()
                     .gap(px(Spacing::XS))
+                    .when_some(split_filters, |row, names| {
+                        let tooltip_source = format!("header-filters-{}", path_key.stable_hash());
+                        row.child(
+                            header_icon_button(
+                                ("split-filters-btn", path_key.stable_hash()),
+                                "icons/filter.svg",
+                                "Choose split filters",
+                                compact_one_line,
+                                header_surface,
+                            )
+                            .text_color(colors::accent_text())
+                            .on_accessible_activate(cx.listener(move |_this, _, _, cx| {
+                                clear_global_tooltip();
+                                app_for_filters.update(cx, |app, app_cx| {
+                                    app.set_active_split(path_for_filters.to_vec(), app_cx);
+                                    app.open_active_split_filters(app_cx);
+                                });
+                                cx.stop_propagation();
+                            }))
+                            .on_hover(move |hovered, window, _app| {
+                                if *hovered {
+                                    show_text_tooltip(
+                                        window.window_handle(),
+                                        tooltip_source.clone(),
+                                        format!("Shows only messages matching: {names}"),
+                                        window.mouse_position(),
+                                    );
+                                } else {
+                                    clear_global_tooltip_if_source_in_window(
+                                        window.window_handle(),
+                                        &tooltip_source,
+                                    );
+                                }
+                            }),
+                        )
+                    })
                     .when(plan.mod_chip, |row| row.child(render_mod_mode_chip()))
                     .child(div().flex_1().min_w_0().child(render_split_header_context(
                         channel,
@@ -1157,6 +1199,8 @@ struct HeaderActionInputs {
     /// shared chat.
     shared_width: Option<f32>,
     mod_mode: bool,
+    /// The split shows its channel through filters of its own.
+    filtered: bool,
 }
 
 /// The split header's actions at one width, and the width left for the
@@ -1166,8 +1210,8 @@ struct HeaderActionInputs {
 /// - the pin toggle is shown in every band whenever a channel chat (not a
 ///   placeholder or whispers) has a pinned message, and gives way to nothing;
 /// - chatters, add split and close move into the ellipsis menu by band;
-/// - the MOD chip, `Shared N` and `Edit` are kept while the row has room for
-///   them, claimed in that order, so `Edit` (also in the split menu) is the
+/// - the filter mark, the MOD chip, `Shared N` and `Edit` are kept while the
+///   row has room for them, claimed in that order, so `Edit` (also in the split menu) is the
 ///   first to give way. Only then does the channel context shrink, down to
 ///   nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1179,6 +1223,7 @@ struct HeaderActionPlan {
     edit: bool,
     shared: bool,
     mod_chip: bool,
+    filter_mark: bool,
     /// The width left for the channel context once padding, the MOD chip and
     /// every action are placed. Negative means the row overflows the split.
     info_width: f32,
@@ -1209,6 +1254,10 @@ impl HeaderActionPlan {
             }
             kept
         };
+        let filter_mark = keep(
+            inputs.filtered && !inputs.is_placeholder,
+            header_action_size(inputs.compact).height() + Spacing::XS,
+        );
         let mod_chip = keep(
             inputs.mod_mode && !inputs.is_placeholder,
             MOD_MODE_CHIP_WIDTH_PX,
@@ -1225,6 +1274,7 @@ impl HeaderActionPlan {
             edit,
             shared,
             mod_chip,
+            filter_mark,
             info_width: spare,
         }
     }
@@ -1327,6 +1377,7 @@ mod tests {
             wants_edit: true,
             shared_width: Some(header_text_button_width("Shared 12") + Spacing::XS),
             mod_mode: true,
+            filtered: true,
         }
     }
 
@@ -1364,6 +1415,7 @@ mod tests {
                     wants_edit: false,
                     shared_width: None,
                     mod_mode: false,
+                    filtered: false,
                     ..crowded(width, compact)
                 };
                 for inputs in [crowded(width, compact), sparse] {
@@ -1402,18 +1454,27 @@ mod tests {
     fn optional_header_items_give_way_before_the_pin() {
         let roomy = HeaderActionPlan::new(crowded(1200.0, false));
         assert!(roomy.pin && roomy.mod_chip && roomy.shared && roomy.edit);
+        assert!(roomy.filter_mark);
         assert!(roomy.chatters && roomy.add_split && roomy.close);
 
         let narrowest = HeaderActionPlan::new(crowded(MIN_SPLIT_WIDTH_PX, false));
         assert!(narrowest.pin);
         assert!(!narrowest.mod_chip && !narrowest.shared && !narrowest.edit);
+        assert!(!narrowest.filter_mark);
 
         // Room for the MOD chip alone beside the Micro band's three icons.
         let micro_icons = 3.0 * header_action_size(false).height() + 2.0 * Spacing::XS;
         let width = 3.0 * header_inset(false) + micro_icons + MOD_MODE_CHIP_WIDTH_PX + 1.0;
         assert_eq!(HeaderWidthBand::for_width(width), HeaderWidthBand::Micro);
-        let plan = HeaderActionPlan::new(crowded(width, false));
+        let plan = HeaderActionPlan::new(HeaderActionInputs {
+            filtered: false,
+            ..crowded(width, false)
+        });
         assert!(plan.pin && plan.mod_chip && !plan.shared && !plan.edit);
+
+        // A filtered split says so before it says anything else.
+        let plan = HeaderActionPlan::new(crowded(width, false));
+        assert!(plan.pin && plan.filter_mark && !plan.mod_chip);
     }
 
     #[test]

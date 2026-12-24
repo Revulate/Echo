@@ -2,16 +2,21 @@
 //! `CanvasMessageList` and keeps it in sync with the channel's `ChatState`.
 
 use crate::backend::ChatMessage;
+use crate::backend::split_filters::SplitFilter;
 use crate::components::chat::canvas_renderer::CanvasMessageList;
 use crate::components::chat::scroll_map::{
     SCROLL_MAP_GUTTER_WIDTH, ScrollMapViewport, ScrollMarkerCache, render_scroll_map_from_markers,
 };
 use crate::state::{AppState, ChatState, ChatStateEvent, SplitId};
+use echo_core::filtered_rows::FilteredRows;
 use echo_core::reveal_pacer::RevealPacer;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::Arc;
 
 use crate::log::RENDER_TRACE_VERBOSE;
+use crate::theme::colors;
+use crate::theme::tokens::FontSize;
 
 #[inline]
 fn canvas_message_width(pane_width: f32) -> f32 {
@@ -96,6 +101,64 @@ struct RevealedPrefix {
     prefix: Arc<Vec<Arc<ChatMessage>>>,
 }
 
+/// A split's own filters and the rows it shows through them.
+struct SplitFilterRows {
+    filter: Arc<SplitFilter>,
+    rows: FilteredRows,
+    /// Something the filters read changed without the rows changing.
+    retest: bool,
+    /// The blocked users the rows the channel dropped were last pruned by.
+    blocked: Option<crate::backend::blocked_users::BlockedVisibilityPolicy>,
+}
+
+impl SplitFilterRows {
+    fn new(filter: Arc<SplitFilter>) -> Self {
+        Self {
+            filter,
+            rows: FilteredRows::new(crate::state::message_retention::active_channel_capacity()),
+            retest: false,
+            blocked: None,
+        }
+    }
+
+    fn show(
+        &mut self,
+        channel: &str,
+        messages: &Arc<Vec<Arc<ChatMessage>>>,
+    ) -> Arc<Vec<Arc<ChatMessage>>> {
+        let filter = Arc::clone(&self.filter);
+        let mut shows = |message: &ChatMessage| filter.shows(message);
+        if std::mem::take(&mut self.retest) {
+            self.rows.retest(&mut shows);
+        }
+        let striped = crate::backend::settings::get_alternate_message_backgrounds();
+        let shown = self.rows.sync(messages, striped, &mut shows);
+        if self.rows.keeps_rows() && self.prune_blocked(channel) {
+            return self.rows.sync(messages, striped, &mut shows);
+        }
+        shown
+    }
+
+    /// The channel's buffer is pruned when the blocked users change; rows only
+    /// this split still has are pruned here. Returns whether any were tested.
+    fn prune_blocked(&mut self, channel: &str) -> bool {
+        let policy = crate::backend::blocked_users::visibility_policy_snapshot();
+        let unchanged = match (&policy, &self.blocked) {
+            (Some(policy), Some(blocked)) => policy.is_same(blocked),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return false;
+        }
+        self.blocked = policy;
+        let visibility = crate::backend::irc::blocked_channel_visibility_snapshot(channel);
+        self.rows
+            .retain_kept(&mut |message| visibility.allows_kept_row(message));
+        true
+    }
+}
+
 /// Whether the rows a split shows are exactly `visible`, row for row by
 /// pointer, so a paced sync can keep showing them unchanged.
 pub(crate) fn shown_rows_are_current(
@@ -140,6 +203,9 @@ pub struct ChatView {
     is_active_split: bool,
     /// Diagnostics for why this split requested a cached ChatView refresh.
     dirty_reasons: ChatViewDirtyReasons,
+    /// The split's own filters, if it has any. Without them it shows the
+    /// channel's row list itself.
+    split_filter: Option<SplitFilterRows>,
     /// Holds the newest live rows back and releases them at a steady pace.
     reveal_pacer: RevealPacer,
     /// Last paced prefix, reused while neither the source list nor the
@@ -179,8 +245,14 @@ impl ChatView {
                 ChatStateEvent::Added | ChatStateEvent::Replaced | ChatStateEvent::Retokenized => {
                     // A split in a hidden tab takes the latest snapshot when
                     // it is shown, prewarmed or jumped in
-                    // (`catch_up_hidden_split`), not on every drain.
+                    // (`catch_up_hidden_split`), not on every drain. Its own
+                    // filters still see every row, so none they match is
+                    // dropped by a busy channel in between.
                     if !this.canvas_list.read(cx).is_tab_visible() {
+                        if this.is_filtered() {
+                            let messages = entity.read(cx).messages.clone();
+                            this.filtered_messages(messages);
+                        }
                         return;
                     }
                     let changed = this.sync_latest_messages(&entity, cx);
@@ -192,10 +264,24 @@ impl ChatView {
                         cx.notify();
                     }
                 }
+                ChatStateEvent::RowsRemoved(removed) => {
+                    let marked = this
+                        .split_filter
+                        .as_mut()
+                        .is_some_and(|split| split.rows.mark_removed(removed));
+                    if marked
+                        && this.canvas_list.read(cx).is_tab_visible()
+                        && this.sync_latest_messages(&entity, cx)
+                    {
+                        this.mark_dirty_for(ChatViewDirtyReason::ChatStateEvent);
+                        cx.notify();
+                    }
+                }
                 ChatStateEvent::UserDecorationsChanged {
                     user_login,
                     user_id,
                 } => {
+                    this.retest_external_badges();
                     let is_visible = this.canvas_list.read(cx).is_tab_visible();
                     let changed = this.canvas_list.update(cx, |list, cx| {
                         let affected = list.invalidate_user_decoration_layouts(
@@ -226,6 +312,7 @@ impl ChatView {
                     }
                 }
                 ChatStateEvent::BadgeDecorationsChanged => {
+                    this.retest_external_badges();
                     let is_visible = this.canvas_list.read(cx).is_tab_visible();
                     let changed = this.canvas_list.update(cx, |list, cx| {
                         let affected = list.invalidate_badge_decorations();
@@ -264,6 +351,7 @@ impl ChatView {
                 reasons.insert(ChatViewDirtyReason::Initial);
                 reasons
             },
+            split_filter: None,
             reveal_pacer: RevealPacer::new(),
             reveal_prefix: None,
             reveal_wake_at: None,
@@ -352,6 +440,72 @@ impl ChatView {
             self.mark_dirty_for(ChatViewDirtyReason::RenderParams);
             self.canvas_list.update(cx, |_, cx| cx.notify());
             cx.notify();
+        }
+    }
+
+    /// Show only the rows `filter` matches, or every row without one. A split
+    /// whose filters changed keeps the rows it still has that match them.
+    pub fn set_split_filter(&mut self, filter: Option<Arc<SplitFilter>>, cx: &mut Context<Self>) {
+        match (&mut self.split_filter, filter) {
+            (None, None) => return,
+            (Some(split), Some(filter)) => {
+                if Arc::ptr_eq(&split.filter, &filter) {
+                    return;
+                }
+                split.filter = filter;
+                split.retest = true;
+            }
+            (split, filter) => *split = filter.map(SplitFilterRows::new),
+        }
+        if self.canvas_list.read(cx).is_tab_visible() {
+            let messages = self.get_messages(cx);
+            self.sync_messages(messages, cx);
+        }
+        self.mark_dirty_for(ChatViewDirtyReason::RenderParams);
+        cx.notify();
+    }
+
+    /// Whether this split shows its channel through filters of its own.
+    pub fn is_filtered(&self) -> bool {
+        self.split_filter.is_some()
+    }
+
+    /// Names of the split's own filters; empty without any.
+    pub fn split_filter_labels(&self) -> &[String] {
+        self.split_filter
+            .as_ref()
+            .map_or(&[], |split| split.filter.labels())
+    }
+
+    /// Whether the channel holds a row that the split's own filters hide.
+    pub fn filters_hide(&self, message_id: &str, cx: &App) -> bool {
+        self.split_filter.as_ref().is_some_and(|split| {
+            self.chat_state
+                .read(cx)
+                .messages
+                .iter()
+                .find(|message| message.id.as_ref() == message_id)
+                .is_some_and(|message| !split.filter.shows(message))
+        })
+    }
+
+    /// Third-party badges load after the messages of their wearers. Filters
+    /// that read them look again with the next rows.
+    fn retest_external_badges(&mut self) {
+        if let Some(split) = &mut self.split_filter {
+            split.retest |= split.filter.reads_external_badges();
+        }
+    }
+
+    /// The rows of `messages` this split shows through its own filters, plus
+    /// the ones it showed before that the channel has dropped.
+    fn filtered_messages(
+        &mut self,
+        messages: Arc<Vec<Arc<ChatMessage>>>,
+    ) -> Arc<Vec<Arc<ChatMessage>>> {
+        match &mut self.split_filter {
+            Some(split) => split.show(&self.channel, &messages),
+            None => messages,
         }
     }
 
@@ -566,6 +720,7 @@ impl ChatView {
         is_active_split: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        let messages = self.filtered_messages(messages);
         let messages = self.paced_messages(messages, cx);
         let changed = self.canvas_list.update(cx, |list, cx| {
             let old_q = crate::components::chat::canvas_renderer::layout::quantize_width(
@@ -655,7 +810,7 @@ impl ChatView {
         );
 
         // The rail shares the canvas's index space, which leaves out rows this
-        // split's deleted-message mode hides.
+        // split's filters and deleted-message mode hide.
         let (messages, (top_position, bottom_position), new_message_boundary_position) = {
             let canvas = self.canvas_list.read(cx);
             (
@@ -729,8 +884,13 @@ impl ChatView {
             on_jump,
         );
 
+        let nothing_matches = self.is_filtered()
+            && messages.is_empty()
+            && !self.chat_state.read(cx).messages.is_empty();
+
         div()
             .id("chat-content-row")
+            .relative()
             .flex()
             .flex_row()
             .w(px(message_width))
@@ -740,6 +900,21 @@ impl ChatView {
             .overflow_hidden()
             .child(message_list)
             .child(scroll_map)
+            .when(nothing_matches, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px_4()
+                        .text_size(px(FontSize::MD))
+                        .text_color(colors::text_muted())
+                        .text_center()
+                        .child("No messages match this split's filters"),
+                )
+            })
             .into_any_element()
     }
 

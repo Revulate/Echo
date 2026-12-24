@@ -2,7 +2,10 @@
 //! overlay that renders the open menu beside its split.
 
 use super::*;
-use crate::components::ui::menu::{MenuRow, menu_content_height, menu_divider, menu_height_below};
+use crate::components::ui::menu::{
+    MenuRow, menu_check_icon, menu_content_height, menu_divider, menu_height_below,
+};
+use crate::managers::overlay_manager::SplitMenuPage;
 
 /// Width band the split action menu may ask for before the viewport clamps it.
 ///
@@ -34,9 +37,19 @@ enum SplitMenuAction {
     CreatePrediction,
     CrossBanUser,
     CycleDeletedMode,
+    ShowFilters,
     OpenCustomPlayer,
     OpenStreamlink,
     CloseSplit,
+    // Rows of `SplitMenuPage::Filters`.
+    ShowActions,
+    /// Attach the saved split filter at `index`, or detach it.
+    ToggleFilter {
+        index: usize,
+        attached: bool,
+    },
+    DetachFilters,
+    EditFilters,
 }
 
 impl SplitMenuAction {
@@ -48,7 +61,10 @@ impl SplitMenuAction {
             Self::LiveFollowedChannels | Self::OpenFollowedChannelsWindow | Self::ResetWatching => {
                 1
             }
-            Self::OpenChatters | Self::OpenChannelPopup | Self::CycleDeletedMode => 2,
+            Self::OpenChatters
+            | Self::OpenChannelPopup
+            | Self::CycleDeletedMode
+            | Self::ShowFilters => 2,
             Self::ModLog
             | Self::OpenUnbanRequests
             | Self::EditStreamInfo
@@ -57,6 +73,17 @@ impl SplitMenuAction {
             | Self::CrossBanUser => 3,
             Self::OpenCustomPlayer | Self::OpenStreamlink => 4,
             Self::CloseSplit => 5,
+            Self::ShowActions => 0,
+            Self::ToggleFilter { .. } => 1,
+            Self::DetachFilters | Self::EditFilters => 2,
+        }
+    }
+
+    /// Whether a row that turns something on and off is on.
+    fn checked(self) -> Option<bool> {
+        match self {
+            Self::ToggleFilter { attached, .. } => Some(attached),
+            _ => None,
         }
     }
 }
@@ -103,6 +130,61 @@ fn next_deleted_mode(
     }
 }
 
+/// The split menu's filter row: what the split has attached.
+fn split_filters_label(attached: &[&str]) -> String {
+    match attached {
+        [] => "Filters\u{2026}".to_string(),
+        [name] => format!("Filters: {name}"),
+        names => format!("Filters: {} on", names.len()),
+    }
+}
+
+/// The ids to save after turning the filter at `toggled` on or off, in list
+/// order. Ids of filters that no longer exist drop out.
+fn toggled_filters(saved: &[String], attached: &[String], toggled: usize) -> Vec<String> {
+    saved
+        .iter()
+        .enumerate()
+        .filter(|(index, id)| attached.contains(id) != (*index == toggled))
+        .map(|(_, id)| id.clone())
+        .collect()
+}
+
+/// The rows of [`SplitMenuPage::Filters`].
+fn split_filter_rows(
+    saved: &[backend::settings::FilterRule],
+    attached: &[String],
+) -> Vec<SplitMenuRow> {
+    let row = |action, label: SharedString| SplitMenuRow {
+        action,
+        label,
+        shortcut: None,
+    };
+    let mut rows = vec![row(SplitMenuAction::ShowActions, "Back".into())];
+    rows.extend(saved.iter().enumerate().map(|(index, filter)| {
+        let attached = attached.contains(&filter.id);
+        row(
+            SplitMenuAction::ToggleFilter { index, attached },
+            filter.label().to_string().into(),
+        )
+    }));
+    if saved.iter().any(|filter| attached.contains(&filter.id)) {
+        rows.push(row(
+            SplitMenuAction::DetachFilters,
+            "Show all messages".into(),
+        ));
+    }
+    rows.push(row(
+        SplitMenuAction::EditFilters,
+        if saved.is_empty() {
+            "New split filter\u{2026}".into()
+        } else {
+            "Edit filters\u{2026}".into()
+        },
+    ));
+    rows
+}
+
 /// A split action menu row: an elidable label plus an optional trailing
 /// shortcut.
 struct SplitMenuRow {
@@ -142,7 +224,12 @@ fn measure_split_menu_width(rows: &[SplitMenuRow], window: &Window) -> (f32, f32
     let mut widest_row: f32 = 0.0;
     let mut widest_shortcut: f32 = 0.0;
     for row in rows {
-        let label = measure(&row.label, MenuMetrics::ITEM_TEXT);
+        let label = measure(&row.label, MenuMetrics::ITEM_TEXT)
+            + if row.action.checked().is_some() {
+                MenuMetrics::ITEM_GAP + MenuMetrics::ICON_SIZE
+            } else {
+                0.0
+            };
         let shortcut = row
             .shortcut
             .as_ref()
@@ -166,6 +253,29 @@ fn measure_split_menu_width(rows: &[SplitMenuRow], window: &Window) -> (f32, f32
 }
 
 impl EchoApp {
+    fn show_split_menu_page(&mut self, page: SplitMenuPage, cx: &mut Context<Self>) {
+        self.overlay_manager
+            .update(cx, |overlays, _| overlays.show_split_menu_page(page));
+        cx.notify();
+    }
+
+    /// Open the active split's menu on its filters. Returns false when the
+    /// split has no channel.
+    pub(crate) fn open_active_split_filters(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((channel, path, _)) = self.active_split_target(cx) else {
+            return false;
+        };
+        if crate::state::is_placeholder(&channel) {
+            return false;
+        }
+        let path_key = crate::managers::SplitLayoutManager::path_key(&path);
+        self.overlay_manager.update(cx, |overlays, _| {
+            overlays.open_split_filters(path_key, channel)
+        });
+        cx.notify();
+        true
+    }
+
     /// Render the open split settings menu as an app-level overlay, positioned
     /// from the split hit areas so it follows resizes.
     pub(super) fn render_split_menu(
@@ -263,6 +373,26 @@ impl EchoApp {
             || crate::state::is_placeholder(&channel);
         let channel_rows =
             !backend::whispers::is_whispers_channel(&channel) && !is_placeholder_split;
+        let saved_filters = backend::settings::get_split_filters();
+        let attached_filters = self
+            .app_state
+            .read(cx)
+            .active_tab()
+            .layout
+            .filters_at_path(path_key.as_slice())
+            .to_vec();
+        let filters_row = SplitMenuRow {
+            action: SplitMenuAction::ShowFilters,
+            label: split_filters_label(
+                &saved_filters
+                    .iter()
+                    .filter(|filter| attached_filters.contains(&filter.id))
+                    .map(|filter| filter.label())
+                    .collect::<Vec<_>>(),
+            )
+            .into(),
+            shortcut: shortcut_for(crate::backend::hotkeys::HotkeyAction::PickSplitFilters),
+        };
         let mut rows: Vec<SplitMenuRow> = vec![
             SplitMenuRow {
                 action: SplitMenuAction::ToggleHeader,
@@ -325,6 +455,7 @@ impl EchoApp {
                     },
                     shortcut: None,
                 },
+                filters_row,
                 SplitMenuRow {
                     action: SplitMenuAction::ModLog,
                     label: "Mod log".into(),
@@ -369,6 +500,8 @@ impl EchoApp {
                     shortcut: None,
                 });
             }
+        } else if !is_placeholder_split {
+            rows.push(filters_row);
         }
         if channel_rows && custom_player_path.is_some() {
             rows.push(SplitMenuRow {
@@ -389,6 +522,11 @@ impl EchoApp {
             label: "Close split".into(),
             shortcut: shortcut_for(crate::backend::hotkeys::HotkeyAction::CloseSplit),
         });
+        if self.overlay_manager.read(cx).split_menu_page == SplitMenuPage::Filters {
+            rows = split_filter_rows(&saved_filters, &attached_filters);
+        }
+        let saved_filter_ids: Vec<String> =
+            saved_filters.into_iter().map(|filter| filter.id).collect();
 
         let divider_before = section_dividers(rows.iter().map(|row| row.action.section()));
         let layout: Vec<MenuRow> = divider_before
@@ -482,6 +620,12 @@ impl EchoApp {
                         let ch = channel.clone();
                         let player_path = custom_player_path.clone();
                         let action = row.action;
+                        let filters = match action {
+                            SplitMenuAction::ToggleFilter { index, .. } => {
+                                toggled_filters(&saved_filter_ids, &attached_filters, index)
+                            }
+                            _ => Vec::new(),
+                        };
                         let app = app.clone();
                         Rc::new(move |window: &mut Window, cx: &mut App| {
                             app.update(cx, |this, cx| {
@@ -594,6 +738,30 @@ impl EchoApp {
                                         // Stay open so the label shows the new mode.
                                         return;
                                     }
+                                    SplitMenuAction::ShowFilters => {
+                                        this.show_split_menu_page(SplitMenuPage::Filters, cx);
+                                        return;
+                                    }
+                                    SplitMenuAction::ShowActions => {
+                                        this.show_split_menu_page(SplitMenuPage::Actions, cx);
+                                        return;
+                                    }
+                                    SplitMenuAction::ToggleFilter { .. }
+                                    | SplitMenuAction::DetachFilters => {
+                                        // Stay open: more than one can be chosen.
+                                        this.set_split_filters(
+                                            path.clone(),
+                                            filters.clone(),
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    SplitMenuAction::EditFilters => {
+                                        let request = crate::components::settings::split_filter_editor_request();
+                                        this.overlay_manager.update(cx, |overlays, cx| {
+                                            overlays.open_settings_at(request, cx);
+                                        });
+                                    }
                                     SplitMenuAction::OpenCustomPlayer => {
                                         if let Some(player_path) = player_path.clone() {
                                             backend::commands::launch_stream_player(
@@ -640,9 +808,17 @@ impl EchoApp {
                     if divider_before[row_index] {
                         items.push(menu_divider().into_any_element());
                     }
+                    let checked = row.action.checked();
                     items.push(
                         menu_item(("split-menu-item", row_index), row_index, &nav, action)
                             .aria_label(row.label.clone())
+                            .when_some(checked, |item, checked| {
+                                item.role(Role::MenuItemCheckBox).aria_toggled(if checked {
+                                    accesskit::Toggled::True
+                                } else {
+                                    accesskit::Toggled::False
+                                })
+                            })
                             .child(
                                 div()
                                     .min_w_0()
@@ -663,6 +839,9 @@ impl EchoApp {
                                         .text_color(colors::text_muted())
                                         .child(shortcut),
                                 )
+                            })
+                            .when(checked == Some(true), |item| {
+                                item.child(menu_check_icon())
                             })
                             .into_any_element(),
                     );
@@ -688,6 +867,54 @@ impl EchoApp {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn filters_toggle_in_list_order_and_drop_deleted_ones() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let saved = ids(&["mods", "subs", "vips"]);
+        let attached = ids(&["vips", "deleted"]);
+        assert_eq!(
+            toggled_filters(&saved, &attached, 0),
+            ids(&["mods", "vips"])
+        );
+        assert!(toggled_filters(&saved, &attached, 2).is_empty());
+    }
+
+    #[test]
+    fn the_filter_page_offers_what_applies() {
+        let filter = |id: &str, name: &str| {
+            backend::settings::FilterRule::for_splits(
+                id.to_string(),
+                name,
+                "author.subbed".to_string(),
+            )
+        };
+        let labels = |saved: &[backend::settings::FilterRule], attached: &[&str]| {
+            let attached: Vec<String> = attached.iter().map(|id| id.to_string()).collect();
+            split_filter_rows(saved, &attached)
+                .iter()
+                .map(|row| (row.label.to_string(), row.action.checked()))
+                .collect::<Vec<_>>()
+        };
+        let row = |label: &str, checked| (label.to_string(), checked);
+        assert_eq!(
+            labels(&[], &["deleted"]),
+            [row("Back", None), row("New split filter\u{2026}", None)]
+        );
+        assert_eq!(
+            labels(&[filter("a", "Subs"), filter("b", "")], &["a"]),
+            [
+                row("Back", None),
+                row("Subs", Some(true)),
+                row("author.subbed", Some(false)),
+                row("Show all messages", None),
+                row("Edit filters\u{2026}", None),
+            ]
+        );
+        assert_eq!(split_filters_label(&[]), "Filters\u{2026}");
+        assert_eq!(split_filters_label(&["Subs"]), "Filters: Subs");
+        assert_eq!(split_filters_label(&["Subs", "Mods"]), "Filters: 2 on");
+    }
 
     #[test]
     fn dividers_separate_present_sections_only() {

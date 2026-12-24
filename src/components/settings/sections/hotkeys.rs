@@ -247,6 +247,7 @@ const HOTKEYS_MODERATION: SettingDescriptor = SettingDescriptor {
 pub const HOTKEYS_MODERATION_SETTINGS: &[SettingDescriptor] = hotkey_settings!(
     HOTKEYS_MODERATION;
     (ToggleModMode, "toggleModMode", "Toggle moderation mode"),
+    (PickSplitFilters, "pickSplitFilters", "Choose split filters"),
     (ToggleModLog, "toggleModLog", "Toggle mod log"),
     (QuickTimeout30s, "quickTimeout30s", "Quick timeout 30 seconds"),
     (QuickTimeout10m, "quickTimeout10m", "Quick timeout 10 minutes"),

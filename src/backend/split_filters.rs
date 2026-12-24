@@ -8,12 +8,14 @@
 //! channel keep every one of them.
 
 use super::filters::CostlyVariables;
+use super::lock_utils::MutexExt;
 use super::settings::{self, FilterRule};
 use echo_core::filter_expression::FilterExpression;
 use echo_core::message::ChatMessage;
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// The filters attached to one split, compiled.
 #[derive(Debug, Default)]
@@ -26,7 +28,7 @@ pub struct SplitFilter {
 impl SplitFilter {
     /// `None` when no attached rule can be used, so the split shows everything
     /// rather than nothing.
-    fn from_rules<'a>(rules: impl Iterator<Item = &'a FilterRule>) -> Option<Self> {
+    pub(crate) fn from_rules<'a>(rules: impl Iterator<Item = &'a FilterRule>) -> Option<Self> {
         let mut filter = Self::default();
         for rule in rules {
             let Ok(expression) = compile(&rule.expression) else {
@@ -66,14 +68,38 @@ impl SplitFilter {
     }
 }
 
+/// The compiled filters of every set of ids asked for since the filters last
+/// changed, with the `settings::filters_version()` they belong to.
+#[derive(Default)]
+struct Resolved {
+    version: u64,
+    filters: FxHashMap<Vec<String>, Option<Arc<SplitFilter>>>,
+}
+
 /// The filter for a split with `ids` attached. `None` when nothing is attached
-/// or none of it still exists.
+/// or none of it can be used. The same filter is returned until the saved
+/// filters change.
 pub fn resolve(ids: &[String]) -> Option<Arc<SplitFilter>> {
+    static RESOLVED: LazyLock<Mutex<Resolved>> = LazyLock::new(Mutex::default);
     if ids.is_empty() {
         return None;
     }
+    let version = settings::filters_version();
+    let mut resolved = RESOLVED.lock_or_recover();
+    if resolved.version != version {
+        *resolved = Resolved {
+            version,
+            ..Resolved::default()
+        };
+    }
+    if let Some(filter) = resolved.filters.get(ids) {
+        return filter.clone();
+    }
     let rules = settings::get_split_filters();
-    SplitFilter::from_rules(rules.iter().filter(|rule| ids.contains(&rule.id))).map(Arc::new)
+    let filter =
+        SplitFilter::from_rules(rules.iter().filter(|rule| ids.contains(&rule.id))).map(Arc::new);
+    resolved.filters.insert(ids.to_vec(), filter.clone());
+    filter
 }
 
 /// Whether any split filter is saved. Reads one atomic unless the filters

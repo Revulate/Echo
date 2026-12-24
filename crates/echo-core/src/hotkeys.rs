@@ -96,6 +96,7 @@ pub enum HotkeyAction {
     SearchClearQuery,
     // Moderation
     ToggleModMode,
+    PickSplitFilters,
     ToggleModLog,
     QuickTimeout30s,
     QuickTimeout10m,
@@ -303,6 +304,7 @@ pub const ALL_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::SearchLastResult,
     HotkeyAction::SearchClearQuery,
     HotkeyAction::ToggleModMode,
+    HotkeyAction::PickSplitFilters,
     HotkeyAction::ToggleModLog,
     HotkeyAction::QuickTimeout30s,
     HotkeyAction::QuickTimeout10m,
@@ -410,6 +412,7 @@ pub const SEARCH_ACTIONS: &[HotkeyAction] = &[
 
 pub const MODERATION_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::ToggleModMode,
+    HotkeyAction::PickSplitFilters,
     HotkeyAction::ToggleModLog,
     HotkeyAction::QuickTimeout30s,
     HotkeyAction::QuickTimeout10m,
@@ -515,6 +518,7 @@ impl HotkeyAction {
             SearchLastResult => "Last search result",
             SearchClearQuery => "Clear search query",
             ToggleModMode => "Toggle mod mode",
+            PickSplitFilters => "Choose split filters",
             ToggleModLog => "Toggle mod log",
             QuickTimeout30s => "Quick timeout (30s)",
             QuickTimeout10m => "Quick timeout (10m)",
@@ -576,6 +580,7 @@ impl HotkeyAction {
             | SearchInputHistory
             | ReloadEmotes
             | ToggleModMode
+            | PickSplitFilters
             | OpenDebugPopup
             | ToggleStreamerOverlay => HotkeyScope::ActiveSplit,
             SearchPreviousResult
@@ -688,6 +693,7 @@ impl HotkeyAction {
             SearchLastResult => "Jump search selection to the last result.",
             SearchClearQuery => "Clear the current search query and results.",
             ToggleModMode => "Toggle moderation controls for the active split.",
+            PickSplitFilters => "Choose which messages the active split shows.",
             ToggleModLog => "Open or close the moderation action log.",
             QuickTimeout30s => "Timeout the open user-card target for 30 seconds.",
             QuickTimeout10m => "Timeout the open user-card target for 10 minutes.",
@@ -793,6 +799,7 @@ impl HotkeyAction {
             SearchLastResult => "searchLastResult",
             SearchClearQuery => "searchClearQuery",
             ToggleModMode => "toggleModMode",
+            PickSplitFilters => "pickSplitFilters",
             ToggleModLog => "toggleModLog",
             QuickTimeout30s => "quickTimeout30s",
             QuickTimeout10m => "quickTimeout10m",
@@ -1022,6 +1029,7 @@ pub fn default_hotkeys() -> HashMap<String, HotkeyBinding> {
         (SearchClearQuery, "u", CTRL),
         // Moderation
         (ToggleModMode, "m", CTRL),
+        (PickSplitFilters, UNBOUND, NONE),
         (ToggleModLog, UNBOUND, NONE),
         (QuickTimeout30s, UNBOUND, NONE),
         (QuickTimeout10m, UNBOUND, NONE),
@@ -1104,7 +1112,7 @@ mod tests {
     #[test]
     fn test_default_hotkeys_count() {
         let defaults = default_hotkeys();
-        assert_eq!(defaults.len(), 92);
+        assert_eq!(defaults.len(), 93);
     }
 
     #[test]

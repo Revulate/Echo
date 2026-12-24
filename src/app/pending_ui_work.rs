@@ -2,7 +2,10 @@
 //! entities is drained by its own step, and [`EchoApp::process_pending_ui_work`]
 //! runs the steps in a fixed order.
 
-use super::{EchoApp, TabCloseScope, find_open_split_channel_target, find_open_tab_channel_target};
+use super::{
+    EchoApp, TabCloseScope, find_open_split_channel_target, find_open_split_showing,
+    find_open_tab_channel_target,
+};
 use crate::backend;
 use crate::backend::lock_utils::MutexExt;
 use crate::components::chat::channel_popup::{ComposerRequest, send_to_popup_input};
@@ -837,7 +840,7 @@ impl EchoApp {
             }) {
                 let found = Self::jump_chat_view(chat_view, &jump.message_id, cx);
                 if !found {
-                    self.report_missing_jump_target(&channel, &jump.message_id, cx);
+                    self.report_missing_jump_target(jump.split_id, &channel, &jump.message_id, cx);
                 }
             } else {
                 crate::log_ui!(
@@ -857,14 +860,15 @@ impl EchoApp {
         processed
     }
 
-    /// Scroll to search results in the first open split for their channel.
+    /// Scroll to search results in the first open split for their channel that
+    /// shows them.
     fn drain_search_jumps(&mut self, cx: &mut Context<Self>) -> bool {
         let mut processed = false;
         for jump in backend::drain_pending_search_jumps() {
             processed = true;
             let target = {
                 let app_state = self.app_state.read(cx);
-                find_open_tab_channel_target(app_state, &jump.channel)
+                find_open_split_showing(app_state, &jump.channel, &jump.message_id, cx)
             };
 
             let Some((tab_index, path, channel)) = target else {
@@ -898,7 +902,7 @@ impl EchoApp {
             if let Some(chat_view) = self.chat_views.get(&split_id) {
                 let found = Self::jump_chat_view(chat_view, &jump.message_id, cx);
                 if !found {
-                    self.report_missing_jump_target(&channel, &jump.message_id, cx);
+                    self.report_missing_jump_target(split_id, &channel, &jump.message_id, cx);
                 }
             } else {
                 crate::log_ui!(

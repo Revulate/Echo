@@ -62,6 +62,15 @@ pub enum EscapeLayer {
     Settings,
 }
 
+/// Which rows the open split menu lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplitMenuPage {
+    #[default]
+    Actions,
+    /// The split filters, to attach to the split or detach from it.
+    Filters,
+}
+
 /// Manager entity for overlay and modal state
 pub struct OverlayManager {
     pub settings_modal: Entity<SettingsHost>,
@@ -85,6 +94,7 @@ pub struct OverlayManager {
     pub account_switcher_open: bool,
 
     pub open_settings_dropdown: Option<(PathKey, String)>,
+    pub split_menu_page: SplitMenuPage,
 
     pub shown_reauth_toast: bool,
 
@@ -153,6 +163,7 @@ impl OverlayManager {
             metrics_overlay,
             account_switcher_open: false,
             open_settings_dropdown: None,
+            split_menu_page: SplitMenuPage::default(),
             shown_reauth_toast: false,
             menu_focus: cx.focus_handle(),
             menu_nav: MenuNav::default(),
@@ -395,8 +406,22 @@ impl OverlayManager {
             self.menu_nav.claim(SPLIT_MENU_CLAIM);
             self.close_account_switcher();
             self.open_settings_dropdown = Some((path_key, channel));
+            self.split_menu_page = SplitMenuPage::default();
             self.push_escape_layer(EscapeLayer::SplitMenu);
         }
+    }
+
+    /// Open a split's menu on its filters.
+    pub fn open_split_filters(&mut self, path_key: PathKey, channel: String) {
+        if !self.is_split_settings_open(path_key.clone()) {
+            self.toggle_split_settings(path_key, channel);
+        }
+        self.show_split_menu_page(SplitMenuPage::Filters);
+    }
+
+    pub fn show_split_menu_page(&mut self, page: SplitMenuPage) {
+        self.menu_nav.reset();
+        self.split_menu_page = page;
     }
 
     pub fn close_all_split_settings(&mut self) {
