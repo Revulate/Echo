@@ -488,11 +488,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             &content,
             &sender_login,
             &badge_keys_for_highlights,
-            &[
-                crate::backend::settings::HighlightRuleTarget::Phrase,
-                crate::backend::settings::HighlightRuleTarget::User,
-                crate::backend::settings::HighlightRuleTarget::Filter,
-            ],
+            &CUSTOM_RULE_TARGETS,
             filter_ctx.as_ref(),
         )
     };
@@ -503,7 +499,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             &content,
             &sender_login,
             &badge_keys_for_highlights,
-            &[crate::backend::settings::HighlightRuleTarget::Badge],
+            &CUSTOM_BADGE_TARGETS,
             filter_ctx.as_ref(),
         )
     };
@@ -526,17 +522,12 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         },
         matched_configured_highlight.as_ref(),
         matched_configured_badge_highlight.as_ref(),
-        || {
+        |targets| {
             crate::backend::settings::match_highlight_rule_effects_for_targets_with_context(
                 &content,
                 &sender_login,
                 &badge_keys_for_highlights,
-                &[
-                    crate::backend::settings::HighlightRuleTarget::Phrase,
-                    crate::backend::settings::HighlightRuleTarget::User,
-                    crate::backend::settings::HighlightRuleTarget::Filter,
-                    crate::backend::settings::HighlightRuleTarget::Badge,
-                ],
+                targets,
                 filter_ctx.as_ref(),
             )
         },
@@ -696,8 +687,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     let is_mention_activity = privmsg_shows_in_mentions(
         highlighted,
         chat_msg.flags.highlight_type.as_ref(),
-        matched_configured_highlight.as_ref(),
-        matched_configured_badge_highlight.as_ref(),
+        highlight_decision.rule_effects.as_ref(),
     );
 
     let mut tab_activity = TAB_ACTIVITY_MESSAGE;
@@ -740,11 +730,16 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             SOUND_STORE.play_sound_for_channel(sound, &msg.channel_login);
         }
         Some(PrivmsgHighlightSound::RuleFile(sound_path)) => {
-            SOUND_STORE.play_custom_sound_for_channel(
-                sound_path,
-                SoundEventType::Phrase,
-                &msg.channel_login,
-            );
+            // Standing in for the mention sound, it is muted along with it.
+            if !(highlight_decision.highlighted
+                && crate::backend::streamer_mode::should_mute_mentions())
+            {
+                SOUND_STORE.play_custom_sound_for_channel(
+                    sound_path,
+                    SoundEventType::Phrase,
+                    &msg.channel_login,
+                );
+            }
         }
         None => {}
     }

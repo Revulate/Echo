@@ -174,6 +174,7 @@ impl CompiledHighlightRules {
                     merged.sound_path = rule.sound_path.clone();
                 }
                 merged.alert |= rule.alert;
+                merged.show_in_mentions |= rule.show_in_mentions;
             }
         }
         effects
@@ -589,6 +590,7 @@ mod tests {
         let badge = rule(HighlightRuleTarget::Badge, "subscriber/12, vip");
         let mut alert = rule(HighlightRuleTarget::Phrase, "alert");
         alert.alert = true;
+        alert.show_in_mentions = false;
         let mut sound = rule(HighlightRuleTarget::Phrase, "alert");
         sound.play_sound = true;
         sound.sound_path = Some("ding.wav".to_owned());
@@ -622,6 +624,7 @@ mod tests {
             .expect("phrase rules match");
         assert!(effects.alert);
         assert!(effects.play_sound);
+        assert!(effects.show_in_mentions);
         assert_eq!(effects.sound_path.as_deref(), Some("ding.wav"));
     }
 

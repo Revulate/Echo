@@ -5832,9 +5832,10 @@ pub fn match_highlight_rule_for_targets_with_context(
     )
 }
 
-/// Sound/alert effects merged across every matching highlight rule.
+/// Effects merged across every matching highlight rule.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HighlightRuleEffects {
+    pub show_in_mentions: bool,
     pub play_sound: bool,
     pub alert: bool,
     pub sound_path: Option<String>,
@@ -5843,8 +5844,9 @@ pub struct HighlightRuleEffects {
 /// Effect union across ALL matching highlight rules, in the same target/rule
 /// order as [`match_highlight_rule_for_targets`]. The first matching rule that
 /// enables `play_sound` supplies the sound (including its custom path);
-/// `alert` is set by any matching rule that sets it, so a colored
-/// higher-priority rule never silences a sounding lower-priority rule.
+/// `alert` and `show_in_mentions` are set by any matching rule that sets them,
+/// so a colored higher-priority rule never silences a sounding lower-priority
+/// rule or keeps its row out of Activity Mentions.
 /// Returns `None` when no rule matches at all.
 pub fn match_highlight_rule_effects_for_targets(
     message: &str,
@@ -5942,7 +5944,7 @@ impl HighlightRuleSet {
         )
     }
 
-    /// Sound/alert effects merged across every matching rule.
+    /// Effects merged across every matching rule.
     pub fn effects_for_targets(
         &self,
         message: &str,

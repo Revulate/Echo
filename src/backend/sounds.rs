@@ -928,6 +928,18 @@ impl SoundStore {
         self.save();
     }
 
+    /// Whether `event_type` is turned on, whatever the global switch says.
+    pub fn is_event_enabled(&self, event_type: SoundEventType) -> bool {
+        self.settings
+            .read_or_recover()
+            .events
+            .get(&event_type)
+            .map_or_else(
+                || event_type.default_settings().enabled,
+                |event| event.enabled,
+            )
+    }
+
     /// Set event enabled state
     pub fn set_event_enabled(&self, event_type: SoundEventType, enabled: bool) {
         self.settings
