@@ -17,9 +17,9 @@ standalone GPUI (`gpui_platform_windows`, `gpui_platform_linux`,
   from there. Standalone `zed-industries/gpui` does not ship `reqwest_client`,
   so Echo provides its own `EchoGpuiHttpClient`.
 - Patch series and expected source tree: `scripts/gpui-fork-patches.txt` lists
-  the patch files in `patches/` (28 files, 29 commits) in application order and
+  the patch files in `patches/` (29 files, 30 commits) in application order and
   records the `fork-tree` the series must produce
-  (`9f4fabf2631d2dd9dcfc7f3ba39adea4b81ab97a`). The patch files are the source
+  (`8508b276f142ea968a9c7919eb71ef50433fccad`). The patch files are the source
   of record, so the fork is reconstructible from this repository plus the pinned
   upstream revision. The sections below describe each patch.
 - Wiring: the `[patch."https://github.com/zed-industries/gpui"]` section at the
@@ -674,9 +674,11 @@ Nine patches from the Zed-monorepo series were dropped and one was folded:
 - `gpui-text-wrap-measure-cache.patch` — upstream
   `crates/gpui/src/elements/text.rs` now checks
   `wrap_width == text_layout.wrap_width` before reusing a cached measure.
-- `gpui-a11y-reuse-cached-view-nodes.patch` — upstream
-  `crates/gpui/src/window/replay.rs` skips cached-view prepaint replay while
-  `window.is_a11y_active()`.
+- `gpui-a11y-reuse-cached-view-nodes.patch` — upstream's
+  `crates/gpui/src/window/replay.rs` keeps the accessibility tree complete by
+  not reusing any cached view while `window.is_a11y_active()`. That is correct
+  but turns view caching off, so `gpui-a11y-cached-view-replay.patch` now
+  replaces it (see "Cached views with a screen reader attached").
 
 ### Bounded patched-image tracking (`gpui-patched-images-bound.patch`)
 
@@ -710,6 +712,52 @@ alternating 15.6 and 31.2 ms gaps. Longer delays, and any delay for which Window
 refuses the timer, keep the thread-pool timer. The unit test
 `dispatcher::tests::short_timers_do_not_wait_for_the_system_tick` measures median
 lateness: 7.9 ms with thread-pool timers, under its 4 ms limit with this patch.
+
+### Cached views with a screen reader attached (`gpui-a11y-cached-view-replay.patch`)
+
+Upstream reuses no cached view while accessibility is active, because a reused
+view skips the prepaint and paint that add its nodes, focus registrations and
+action listeners to the tree. On Windows one `WM_GETOBJECT` from any UI Automation
+client activates accessibility, and nothing deactivates it again, so from then on
+a message in one split rendered every split and both bars on every draw.
+
+With this patch the views are reused:
+
+- Every frame record (a cached view or a deferred draw) drawn while accessibility
+  is active keeps an `A11yRecord`: the nodes its prepaint finished with their
+  bounds, which of them became children of the surrounding node, its focusable
+  nodes, its action listeners and its active-descendant claims. Listeners
+  registered while painting are kept separately, with the record's other paint
+  output. Records drawn while accessibility is inactive carry nothing.
+- Reusing a record attaches its top nodes to the node that is current at that
+  point and registers the rest again, nested records included. Focus is decided
+  from the window's focus at that time, not copied. Action listeners are shared
+  `Rc`s, so a record keeps its own when a frame or a prepaint pass is discarded.
+- The nodes stay on their records. At the end of the frame they are copied into
+  the `TreeUpdate`, which is still the complete tree, so AccessKit's state never
+  depends on an earlier update having arrived.
+- A record without an `A11yRecord` was drawn while accessibility was inactive. It
+  is not reused in an active frame, so the first one renders every view.
+- `Window::transact` rolls all of it back when a prepaint pass is retried.
+
+What remains per draw is one node copy and a few map entries for each node in the
+tree, AccessKit's own comparison of the two trees, and upstream's debug copy of
+the update.
+
+Measured with a throwaway test on GPUI's headless test platform, release build
+without LTO, on one Windows machine that was also compiling: six cached views of
+40 labelled rows each, accessibility active, one view notified before every draw.
+Per draw, over 12 alternating runs of 300 draws each, the median was 0.68 ms
+(0.57-0.82) with reuse and 3.7 ms (3.2-4.8) with upstream's rule. That is CPU time
+in GPUI only: it includes no GPU work, real text shaping or AccessKit adapter, and
+Echo itself has not been measured with a screen reader attached.
+
+Unit tests in `window/a11y.rs` and `window.rs` cover re-attachment under another
+parent, focus and active descendants, actions, deferred draws, a rolled-back
+prepaint pass and a frame drawn between activation and the refresh it requests.
+Two randomized tests (`accessible_cached_*_match_forced_refresh`) compare the
+nodes, bounds, focus and listeners of a window that reuses its views with one that
+renders everything on every frame.
 
 ### Upstream features Echo relies on
 

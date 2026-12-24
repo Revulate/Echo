@@ -6,7 +6,7 @@
 # fork-tree is the git tree id of the fork after the last patch. It changes
 # whenever the base revision or any patch changes; recompute it with
 # `git -C ../zed-gpui-fork rev-parse 'HEAD^{tree}'` after rebuilding the series.
-fork-tree = 9f4fabf2631d2dd9dcfc7f3ba39adea4b81ab97a
+fork-tree = 8508b276f142ea968a9c7919eb71ef50433fccad
 
 patches/gpui-image-features.patch
 patches/gpui-asset-source-diagnostics.patch
@@ -36,3 +36,4 @@ patches/gpui-windows-frame-demand-tests.patch
 patches/gpui-windows-single-invalidation.patch
 patches/gpui-windows-cloaked-vsync-park.patch
 patches/gpui-windows-failed-draw-retry.patch
+patches/gpui-a11y-cached-view-replay.patch

@@ -1,0 +1,1321 @@
+From 02240331ae4916b20052d36e506347f44e5d2672 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Wed, 23 Dec 2026 19:33:02 -0700
+Subject: [PATCH] perf(gpui): reuse cached views while accessibility is active
+
+A reused view skips the prepaint and paint that add its accessibility nodes,
+focus registrations and action listeners, so no cached view was reused while
+accessibility was active. On Windows a single WM_GETOBJECT from any client
+activates it for the rest of the window's life, and from then on every draw
+rendered every view.
+
+Each frame record drawn while accessibility is active now keeps what it added to
+the tree. Reusing the record attaches its top nodes to the node that is current
+at that point and registers the rest again, nested records and deferred draws
+included. Focus and active descendants are decided again from the window's
+focus. Action listeners are shared, so discarding a frame or a prepaint pass
+takes nothing away from the record. The nodes are copied from the records into
+the update at the end of the frame, which stays a complete tree.
+
+A record drawn while accessibility was inactive has nothing to add, so its view
+is rendered once instead. `Window::transact` rolls back everything a reused
+record added.
+
+`cached_view_preserves_a11y_nodes_when_active` now checks that the view was
+reused. New tests cover re-attachment under another parent, focus, active
+descendants, actions, deferred draws and rollback, and the randomized oracle
+compares accessibility trees between a window that reuses its views and one that
+renders everything on every frame.
+---
+ crates/gpui/src/randomized_element_tree.rs |  55 +-
+ crates/gpui/src/window.rs                  | 223 +++++++-
+ crates/gpui/src/window/a11y.rs             | 567 ++++++++++++++++++++-
+ crates/gpui/src/window/frame_records.rs    |  32 +-
+ crates/gpui/src/window/replay.rs           |   2 +-
+ 5 files changed, 847 insertions(+), 32 deletions(-)
+
+diff --git a/crates/gpui/src/randomized_element_tree.rs b/crates/gpui/src/randomized_element_tree.rs
+index f8d923bf..76a8e3c4 100644
+--- a/crates/gpui/src/randomized_element_tree.rs
++++ b/crates/gpui/src/randomized_element_tree.rs
+@@ -3332,6 +3332,13 @@ fn render_node_body(
+                 .or_insert_with(crate::ScrollHandle::new);
+             element.overflow_scroll().track_scroll(handle)
+         })
++        .map(|element| {
++            // Lets the oracle compare accessibility trees. Benchmarks of older
++            // revisions share this file, so they don't pay for the extra field.
++            #[cfg(test)]
++            let element = element.role(accesskit::Role::Group);
++            element
++        })
+         .when(control && node.id % 5 == 1, |element| {
+             // Only the deterministic test dispatcher can advance the tooltip
+             // deadline at a fixed step. Don't race a real timer in Criterion.
+@@ -3584,6 +3591,7 @@ mod tests {
+         paths: Vec<crate::PaintedPath>,
+         sprites: Vec<SpriteSnapshot>,
+         element_ids: BTreeSet<u64>,
++        a11y: Option<crate::window::a11y::A11ySnapshot>,
+     }
+ 
+     impl SceneSnapshot {
+@@ -3646,6 +3654,7 @@ mod tests {
+                             .then_some(element_id & ((1 << ID_GENERATION_SHIFT) - 1))
+                     })
+                     .collect(),
++                a11y: window.a11y.snapshot(),
+             }
+         }
+     }
+@@ -4081,6 +4090,21 @@ mod tests {
+         compare_frames(config, FrameDriver::WhenDirty, &mut rng, cx);
+     }
+ 
++    #[gpui::test(iterations = 4)]
++    fn accessible_cached_updates_match_forced_refresh(mut rng: StdRng, cx: &mut TestAppContext) {
++        let config = RandomizedElementTreeConfig::oracle(rng.random())
++            .with_cached_views(true)
++            .with_hover_styles(false);
++        compare_accessible_frames(config, FrameDriver::CachedUpdates, &mut rng, cx);
++    }
++
++    #[gpui::test(iterations = 2)]
++    fn accessible_cached_controls_match_forced_refresh(mut rng: StdRng, cx: &mut TestAppContext) {
++        let config =
++            RandomizedElementTreeConfig::controls(rng.random(), 128).with_cached_views(true);
++        compare_accessible_frames(config, FrameDriver::WhenDirty, &mut rng, cx);
++    }
++
+     #[gpui::test(iterations = 2, seeds(29))]
+     fn workspace_frames_match_forced_refresh(mut rng: StdRng, cx: &mut TestAppContext) {
+         compare_frames(
+@@ -4133,6 +4157,26 @@ mod tests {
+         driver: FrameDriver,
+         rng: &mut StdRng,
+         cx: &mut TestAppContext,
++    ) {
++        compare_windows(config, driver, false, rng, cx);
++    }
++
++    /// [`compare_frames`] with a screen reader attached to both windows.
++    fn compare_accessible_frames(
++        config: RandomizedElementTreeConfig,
++        driver: FrameDriver,
++        rng: &mut StdRng,
++        cx: &mut TestAppContext,
++    ) {
++        compare_windows(config, driver, true, rng, cx);
++    }
++
++    fn compare_windows(
++        config: RandomizedElementTreeConfig,
++        driver: FrameDriver,
++        accessible: bool,
++        rng: &mut StdRng,
++        cx: &mut TestAppContext,
+     ) {
+         // Drag state is app-wide. Windows in the same app would steal each
+         // other's drag, making the result depend on which window ran first.
+@@ -4144,7 +4188,12 @@ mod tests {
+                 RandomizedElementTree::new_with_config(config, cx)
+             });
+             let root = window.root(*cx).unwrap();
+-            (AnyWindowHandle::from(window), root)
++            let window = AnyWindowHandle::from(window);
++            if accessible {
++                cx.test_window(window).simulate_accessibility_activation();
++                cx.run_until_parked();
++            }
++            (window, root)
+         });
+         use RandomizedElementTreeMutationKind::*;
+         // Scale and rem-size changes are covered by the layout oracle below.
+@@ -4156,6 +4205,7 @@ mod tests {
+         };
+         let initial = [0, 1].map(|i| observe_frame(apps[i], windows[i].0, i == 1));
+         assert_eq!(initial[0], initial[1], "initial frame for {config:?}");
++        assert_eq!(initial[0].0.a11y.is_some(), accessible);
+         for step in 0..steps {
+             // Both apps share the deterministic dispatcher. Advance it once
+             // after hover entry, before either window handles the next press.
+@@ -4252,7 +4302,7 @@ mod tests {
+                     "stale frame at step {step}, {change:?}, {config:?}: {:?} vs {:?}; \
+                      first differing indices: quad {:?}, shadow {:?}, underline {:?}, path {:?}, \
+                      sprite {:?}, hitbox {:?}, dispatch {:?}, tabs {:?}; focus {:?} vs {:?}, \
+-                     listeners {} vs {}; element IDs match: {}; cursors {:?}, \
++                     listeners {} vs {}; element IDs match: {}; a11y matches: {}; cursors {:?}, \
+                      tooltips {:?}, input handlers {:?}, images {:?}",
+                     actual.0.counts,
+                     expected.0.counts,
+@@ -4269,6 +4319,7 @@ mod tests {
+                     actual.0.frame.mouse_listeners,
+                     expected.0.frame.mouse_listeners,
+                     actual.0.element_ids == expected.0.element_ids,
++                    actual.0.a11y == expected.0.a11y,
+                     first_diff(
+                         &actual.0.frame.cursor_styles,
+                         &expected.0.frame.cursor_styles,
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 5c063e82..885f5223 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -4514,6 +4514,8 @@ impl Window {
+                 scale_factor: self.scale_factor,
+                 tab_stop_count: self.rendered_frame.tab_stops.tab_stop_count(),
+             };
++            let records = &self.rendered_frame.records;
++            self.a11y.collect_recorded_nodes(records, records.root());
+             // clear the builder state regardless
+             let tree_update = self.a11y.end_frame(frame_info);
+ 
+@@ -4633,6 +4635,7 @@ impl Window {
+                         .set_active_node(parent_node);
+                     let layout_start = self.text_system.layout_index();
+                     let record_id = self.rendered_frame.records.begin_standalone_prepaint();
++                    let a11y_start = self.a11y.begin_record();
+                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
+                         self.with_rendered_view(current_view, |window| {
+                             window.with_rem_size(Some(rem_size), |window| {
+@@ -4644,6 +4647,7 @@ impl Window {
+                             });
+                         });
+                     });
++                    self.finish_a11y_prepaint(record_id, a11y_start);
+                     self.rendered_frame.records.end_record();
+                     let prepaint_layouts = (
+                         self.rendered_frame.records.generation(),
+@@ -4753,7 +4757,9 @@ impl Window {
+         f: impl FnOnce(&mut Self) -> R,
+     ) -> (FrameRecordId, R) {
+         let id = self.rendered_frame.records.begin_prepaint();
++        let a11y_start = self.a11y.begin_record();
+         let result = f(self);
++        self.finish_a11y_prepaint(id, a11y_start);
+         self.rendered_frame.records.end_record();
+         (id, result)
+     }
+@@ -4765,7 +4771,12 @@ impl Window {
+         f: impl FnOnce(&mut Self) -> R,
+     ) -> R {
+         self.rendered_frame.records.begin_paint(id);
++        let a11y_start = self.a11y.begin_record();
+         let result = f(self);
++        if let Some(start) = a11y_start {
++            let listeners = self.a11y.finish_paint(start);
++            self.rendered_frame.records.set_a11y_paint(id, listeners);
++        }
+         self.rendered_frame.records.end_record();
+         if self.rendered_frame.records.is_at_root() {
+             self.rendered_frame
+@@ -4775,6 +4786,19 @@ impl Window {
+         result
+     }
+ 
++    fn finish_a11y_prepaint(&mut self, id: FrameRecordId, start: Option<a11y::A11yRecordStart>) {
++        if let Some(start) = start {
++            let record = self.a11y.finish_prepaint(start);
++            self.rendered_frame.records.set_a11y_prepaint(id, record);
++        }
++    }
++
++    /// Whether reusing `id` keeps the accessibility tree complete: accessibility
++    /// is inactive, or the record was drawn while it was active.
++    pub(super) fn a11y_allows_reuse(&self, id: FrameRecordId) -> bool {
++        !self.a11y.is_active() || self.rendered_frame.records.a11y_prepaint(id).is_some()
++    }
++
+     pub(super) fn reuse_prepaint_record(&mut self, id: FrameRecordId) {
+         self.rendered_frame.records.reuse_prepaint(id);
+         let parent = self.rendered_frame.dispatch_tree.active_node_id();
+@@ -4786,6 +4810,10 @@ impl Window {
+         id: FrameRecordId,
+         parent: Option<DispatchNodeId>,
+     ) {
++        if self.a11y.is_active() {
++            self.a11y
++                .replay_prepaint(&self.rendered_frame.records, id, self.focus);
++        }
+         if let Some(root_dispatch) = self.rendered_frame.records.first_dispatch_node(id) {
+             self.rendered_frame
+                 .dispatch_tree
+@@ -4861,6 +4889,9 @@ impl Window {
+         paint_layouts: &mut (u64, Range<LineLayoutIndex>),
+     ) {
+         self.rendered_frame.records.reuse_paint(id);
++        if self.a11y.is_active() {
++            self.a11y.replay_paint(&self.rendered_frame.records, id);
++        }
+         if self.rendered_frame.records.is_at_root() {
+             self.rendered_frame
+                 .records
+@@ -8565,20 +8596,24 @@ impl Window {
+ 
+     #[cfg(not(target_family = "wasm"))]
+     pub(crate) fn handle_a11y_action(&mut self, request: accesskit::ActionRequest, cx: &mut App) {
+-        // Take listeners out temporarily so the closures can borrow Window
+-        // mutably, then restore them afterward.
+-        if let Some(mut listeners) = self.a11y.action_listeners.remove(&request.target_node) {
++        // Clone the shared listeners so the closures can borrow Window mutably,
++        // even when one of them draws a frame that registers new ones.
++        if let Some(listeners) = self
++            .a11y
++            .action_listeners
++            .get(&request.target_node)
++            .cloned()
++        {
+             let extra_data = request.data.as_ref();
+             let mut matched = false;
+-            for (action, listener) in &mut listeners {
+-                if *action == request.action {
++            for (action, listener) in &listeners {
++                if *action == request.action
++                    && let Ok(mut listener) = listener.try_borrow_mut()
++                {
+                     listener(extra_data, self, cx);
+                     matched = true;
+                 }
+             }
+-            self.a11y
+-                .action_listeners
+-                .insert(request.target_node, listeners);
+             if matched {
+                 return;
+             }
+@@ -13997,11 +14032,13 @@ mod tests {
+ 
+     #[gpui::test]
+     fn cached_view_preserves_a11y_nodes_when_active(cx: &mut TestAppContext) {
++        let renders = Rc::new(Cell::new(0));
+         let parent_holder: Rc<RefCell<Option<crate::Entity<FnView>>>> = Rc::default();
+         let (_, cx) = cx.add_window_view({
+-            let parent_holder = parent_holder.clone();
++            let (renders, parent_holder) = (renders.clone(), parent_holder.clone());
+             move |_, cx| {
+-                let child = fn_view(cx, |_, _| {
++                let child = fn_view(cx, move |_, _| {
++                    renders.set(renders.get() + 1);
+                     div()
+                         .id("cached-btn")
+                         .size(px(20.))
+@@ -14019,25 +14056,171 @@ mod tests {
+                 FnView(Box::new(move |_, _| cached_box(&parent, 40.)))
+             }
+         });
++        // A frame drawn after activation but before the refresh it requests has
++        // no recorded nodes to replay, so it has to render the view.
++        assert_eq!(renders.get(), 1);
++        let handle = cx.update(|window, _| window.handle);
++        cx.test_window(handle).simulate_accessibility_activation();
++        cx.update(|window, cx| {
++            assert!(!window.refreshing);
++            window.draw(cx).clear(cx);
++        });
++        assert_eq!(renders.get(), 2);
++        let initial = cx.update(|window, _| window.a11y.snapshot().unwrap());
++        cx.run_until_parked();
++        let initial_renders = renders.get();
++
++        for _ in 0..2 {
++            parent_holder
++                .borrow()
++                .clone()
++                .unwrap()
++                .update(cx, |_, cx| cx.notify());
++            cx.run_until_parked();
++            assert_eq!(renders.get(), initial_renders, "the child was reused");
++            cx.update(|window, _| {
++                assert!(window.debug_a11y_tree_json().unwrap().contains("Save"));
++                assert_eq!(window.a11y.snapshot().unwrap(), initial);
++            });
++        }
++    }
++
++    #[gpui::test]
++    fn reused_views_keep_a11y_focus_actions_and_deferred_nodes(cx: &mut TestAppContext) {
++        let renders = Rc::new(Cell::new(0));
++        let clicks = Rc::new(Cell::new(0));
++        let outer_holder: Rc<RefCell<Option<crate::Entity<FnView>>>> = Rc::default();
++        let (root, cx) = cx.add_window_view({
++            let (renders, clicks) = (renders.clone(), clicks.clone());
++            let outer_holder = outer_holder.clone();
++            move |window, cx| {
++                let focus = cx.focus_handle();
++                window.focus(&focus, cx);
++                let inner = fn_view(cx, move |_, _| {
++                    renders.set(renders.get() + 1);
++                    let clicks = clicks.clone();
++                    div()
++                        .id("button")
++                        .role(accesskit::Role::Button)
++                        .track_focus(&focus)
++                        .size(px(20.))
++                        .on_a11y_action(accesskit::Action::Click, move |_, _, _| {
++                            clicks.set(clicks.get() + 1)
++                        })
++                        .child(crate::deferred(
++                            div().id("menu").role(accesskit::Role::Menu).size(px(10.)),
++                        ))
++                        .into_any_element()
++                });
++                let outer = fn_view(cx, move |_, _| {
++                    div()
++                        .id("list")
++                        .role(accesskit::Role::List)
++                        .size(px(40.))
++                        .child(cached_box(&inner, 20.))
++                        .into_any_element()
++                });
++                *outer_holder.borrow_mut() = Some(outer.clone());
++                FnView(Box::new(move |_, _| cached_box(&outer, 40.)))
++            }
++        });
+         cx.simulate_accessibility_activation();
+         cx.update(|window, cx| {
+             window.refresh();
+             window.draw(cx).clear(cx);
+         });
+-        let initial_count =
+-            cx.update(|window, _| window.last_a11y_tree_update().unwrap().nodes.len());
+-        assert!(initial_count >= 2);
++        let initial_renders = renders.get();
++        let initial = cx.update(|window, _| window.a11y.snapshot().unwrap());
++        let button = cx.update(|window, _| window.last_a11y_tree_update().unwrap().focus);
++        assert_ne!(button, super::a11y::ROOT_NODE_ID);
++
++        let outer = outer_holder.borrow().clone().unwrap();
++        // Reuse the inner view through the outer one, then on its own, then both.
++        for (ix, view) in [&root, &outer, &root].into_iter().enumerate() {
++            view.update(cx, |_, cx| cx.notify());
++            cx.run_until_parked();
++            assert_eq!(renders.get(), initial_renders, "the inner view was reused");
++            cx.update(|window, cx| {
++                assert_eq!(window.a11y.snapshot().unwrap(), initial);
++                window.handle_a11y_action(
++                    accesskit::ActionRequest {
++                        action: accesskit::Action::Click,
++                        target_tree: accesskit::TreeId::ROOT,
++                        target_node: button,
++                        data: None,
++                    },
++                    cx,
++                );
++            });
++            assert_eq!(clicks.get(), ix + 1);
++        }
++    }
+ 
+-        parent_holder
+-            .borrow()
+-            .clone()
+-            .unwrap()
+-            .update(cx, |_, cx| cx.notify());
++    #[gpui::test]
++    fn rolled_back_reuse_leaves_no_a11y_nodes(cx: &mut TestAppContext) {
++        let renders = Rc::new(Cell::new(0));
++        let rollback = Rc::new(Cell::new(false));
++        let keep = Rc::new(Cell::new(true));
++        let (root, cx) = cx.add_window_view({
++            let (renders, rollback, keep) = (renders.clone(), rollback.clone(), keep.clone());
++            move |window, cx| {
++                let focus = cx.focus_handle();
++                window.focus(&focus, cx);
++                let leaf = fn_view(cx, move |_, _| {
++                    renders.set(renders.get() + 1);
++                    div()
++                        .id("leaf")
++                        .role(accesskit::Role::Button)
++                        .track_focus(&focus)
++                        .size(px(40.))
++                        .child(crate::canvas(
++                            |_, window, _| {
++                                let id = window.element_id_stack.global_id().accesskit_node_id();
++                                window.on_a11y_action(id, accesskit::Action::Expand, |_, _, _| {});
++                            },
++                            |_, _, _, _| {},
++                        ))
++                        .into_any_element()
++                });
++                FnView(Box::new(move |_, _| {
++                    TransactRollbackElement {
++                        attempt: rollback.get().then(|| cached_box(&leaf, 40.)),
++                        retry: keep.get().then(|| cached_box(&leaf, 40.)),
++                    }
++                    .into_any_element()
++                }))
++            }
++        });
++        cx.simulate_accessibility_activation();
++        cx.update(|window, cx| {
++            window.refresh();
++            window.draw(cx).clear(cx);
++        });
++        let initial_renders = renders.get();
++        let initial = cx.update(|window, _| window.a11y.snapshot().unwrap());
++
++        rollback.set(true);
++        root.update(cx, |_, cx| cx.notify());
+         cx.run_until_parked();
++        assert_eq!(renders.get(), initial_renders);
+         assert_eq!(
+-            cx.update(|window, _| window.last_a11y_tree_update().unwrap().nodes.len()),
+-            initial_count
++            cx.update(|window, _| window.a11y.snapshot().unwrap()),
++            initial
+         );
++
++        keep.set(false);
++        root.update(cx, |_, cx| cx.notify());
++        cx.run_until_parked();
++        cx.update(|window, _| {
++            assert_eq!(window.last_a11y_tree_update().unwrap().nodes.len(), 1);
++            assert_eq!(
++                window.last_a11y_tree_update().unwrap().focus,
++                super::a11y::ROOT_NODE_ID
++            );
++            assert!(window.a11y.node_bounds.is_empty());
++            assert!(window.a11y.focus_ids.is_empty());
++            assert!(window.a11y.action_listeners.is_empty());
++        });
+     }
+ 
+     #[gpui::test]
+diff --git a/crates/gpui/src/window/a11y.rs b/crates/gpui/src/window/a11y.rs
+index e0e2f848..2040d5ac 100644
+--- a/crates/gpui/src/window/a11y.rs
++++ b/crates/gpui/src/window/a11y.rs
+@@ -98,10 +98,26 @@
+ //!
+ //! These are cleared at the start of a frame, and re-populated during painting.
+ //!
++//! ### Cached views
++//!
++//! A cached view that is reused skips [`Drawable::prepaint`] and
++//! [`Interactivity::paint`] for its whole subtree, which would drop its nodes
++//! from the tree. So each [`FrameRecord`] drawn while accessibility is active
++//! keeps what its prepaint added to the tree in an [`A11yRecord`], and the
++//! action listeners its paint registered. Reusing the record replays both
++//! ([`A11y::replay_prepaint`], [`A11y::replay_paint`]): the subtree's top nodes
++//! become children of the node that is current at the time, and focus is decided
++//! again from the window's focus. The nodes themselves stay on their record and
++//! are copied into each frame's [`TreeUpdate`] at the end. A record drawn while
++//! accessibility was inactive has no [`A11yRecord`], so its view is rendered
++//! instead of reused.
++//!
++//! [`FrameRecord`]: super::frame_records::FrameRecord
+ //! [`NodeId`]: accesskit::NodeId
+ 
+ pub(crate) mod debug;
+ 
++use super::frame_records::{FrameRecordId, FrameRecords};
+ #[cfg(debug_assertions)]
+ use crate::EntityId;
+ use crate::{App, Bounds, FocusId, Pixels, SharedString, Window};
+@@ -110,7 +126,9 @@ use crate::{Drawable, Element, GlobalElementId, Interactivity, StatefulInteracti
+ use accesskit::{Action, NodeId, TreeUpdate};
+ use gpui_util::collections::{FxHashMap, FxHashSet};
+ use smallvec::SmallVec;
++use std::cell::RefCell;
+ use std::hash::{Hash, Hasher};
++use std::rc::Rc;
+ use std::sync::{
+     Arc,
+     atomic::{AtomicBool, Ordering},
+@@ -123,6 +141,66 @@ pub(crate) const ROOT_NODE_ID: NodeId = NodeId(0);
+ pub(crate) type A11yActionListener =
+     Box<dyn FnMut(Option<&accesskit::ActionData>, &mut Window, &mut App) + 'static>;
+ 
++/// A listener shared by the frame's dispatch map and the record that registered
++/// it, so a reused record can register it again.
++pub(super) type SharedA11yActionListener = Rc<RefCell<A11yActionListener>>;
++
++/// The action listeners a [`FrameRecord`](super::frame_records::FrameRecord)
++/// registered while painting.
++pub(super) type A11yListeners = Vec<(NodeId, Action, SharedA11yActionListener)>;
++
++/// What the prepaint of one frame record added to the accessibility tree, kept
++/// so that reusing the record adds it again. Nested records keep their own
++/// nodes, focusables and listeners.
++#[derive(Default)]
++pub(super) struct A11yRecord {
++    nodes: Vec<RecordedNode>,
++    /// Children this record gave to the node it was drawn under, including the
++    /// ones that come from nested records.
++    roots: SmallVec<[NodeId; 2]>,
++    focusables: Vec<(NodeId, FocusId)>,
++    listeners: A11yListeners,
++    /// Active descendant claims of this record and its nested records.
++    active_descendants: Vec<ActiveDescendantClaim>,
++}
++
++struct RecordedNode {
++    id: NodeId,
++    node: accesskit::Node,
++    /// `None` for synthetic children, which have no element bounds.
++    bounds: Option<Bounds<Pixels>>,
++    #[cfg(debug_assertions)]
++    info: Option<debug::NodeDebugInfo>,
++}
++
++/// An element that asked to be reported as focused while an ancestor is.
++struct ActiveDescendantClaim {
++    node_id: NodeId,
++    /// The claiming node's ancestors, outermost first. A claim kept on a record
++    /// only lists the ancestors inside that record.
++    ancestors: SmallVec<[NodeId; 4]>,
++}
++
++/// Where the output of a frame record starts in the state of the current frame.
++pub(super) struct A11yRecordStart {
++    node_count: usize,
++    depth: usize,
++    child_count: usize,
++    focusable_count: usize,
++    listener_count: usize,
++    active_descendant_count: usize,
++}
++
++/// Registrations made by the frame records that are currently open. Each record
++/// takes its part when it closes.
++#[derive(Default)]
++struct OpenRecords {
++    depth: usize,
++    focusables: Vec<(NodeId, FocusId)>,
++    listeners: A11yListeners,
++    active_descendants: Vec<ActiveDescendantClaim>,
++}
++
+ /// Per-window accessibility state.
+ ///
+ /// Manages the AccessKit tree that is built each frame and the mappings
+@@ -154,7 +232,8 @@ pub(crate) struct A11y {
+     transaction_depth: usize,
+     undo_log: Vec<A11yUndo>,
+     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+-    pub(crate) action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
++    pub(super) action_listeners: FxHashMap<NodeId, Vec<(Action, SharedA11yActionListener)>>,
++    open_records: OpenRecords,
+     /// The window's title, used to label the root node so assistive
+     /// technology can tell windows apart.
+     window_title: Option<SharedString>,
+@@ -179,6 +258,10 @@ enum A11yUndo {
+ /// State that a failed prepaint pass must restore before retrying.
+ pub(super) struct A11yCheckpoint {
+     node_count: usize,
++    pushed_count: usize,
++    focusable_count: usize,
++    listener_count: usize,
++    active_descendant_count: usize,
+     parent_child_count: usize,
+     stack_depth: usize,
+     focus: Option<NodeId>,
+@@ -202,6 +285,7 @@ impl A11y {
+             undo_log: Vec::new(),
+             node_bounds: FxHashMap::default(),
+             action_listeners: FxHashMap::default(),
++            open_records: OpenRecords::default(),
+             window_title,
+             last_focus_without_node: None,
+             debug: debug::A11yDebug::default(),
+@@ -262,6 +346,13 @@ impl A11y {
+     }
+ 
+     pub(crate) fn set_focusable(&mut self, node_id: NodeId, focus_id: FocusId) {
++        if self.open_records.depth > 0 {
++            self.open_records.focusables.push((node_id, focus_id));
++        }
++        self.register_focusable(node_id, focus_id);
++    }
++
++    fn register_focusable(&mut self, node_id: NodeId, focus_id: FocusId) {
+         let previous = self.focus_ids.insert(node_id, focus_id);
+         if self.transaction_depth > 0 {
+             self.undo_log
+@@ -274,6 +365,21 @@ impl A11y {
+         node_id: NodeId,
+         action: Action,
+         listener: A11yActionListener,
++    ) {
++        let listener = Rc::new(RefCell::new(listener));
++        if self.open_records.depth > 0 {
++            self.open_records
++                .listeners
++                .push((node_id, action, listener.clone()));
++        }
++        self.register_listener(node_id, action, listener);
++    }
++
++    fn register_listener(
++        &mut self,
++        node_id: NodeId,
++        action: Action,
++        listener: SharedA11yActionListener,
+     ) {
+         self.action_listeners
+             .entry(node_id)
+@@ -288,11 +394,11 @@ impl A11y {
+         self.transaction_depth += 1;
+         A11yCheckpoint {
+             node_count: self.nodes.all_nodes.len(),
+-            parent_child_count: self
+-                .nodes
+-                .nodes_stack
+-                .last()
+-                .map_or(0, |node| node.children().len()),
++            pushed_count: self.nodes.pushed_ids.len(),
++            focusable_count: self.open_records.focusables.len(),
++            listener_count: self.open_records.listeners.len(),
++            active_descendant_count: self.open_records.active_descendants.len(),
++            parent_child_count: self.nodes.current_child_count(),
+             stack_depth: self.nodes.ids_stack.len(),
+             focus: self.nodes.focus,
+             active_descendant: self.nodes.active_descendant,
+@@ -305,7 +411,10 @@ impl A11y {
+         // synthetic children, have been completed by the time prepaint returns.
+         let nodes = &mut self.nodes;
+         debug_assert_eq!(nodes.ids_stack.len(), checkpoint.stack_depth);
+-        for (id, _) in nodes.all_nodes.drain(checkpoint.node_count..) {
++        // Closed records took their nodes with them, so the pushed ids are the
++        // only complete list. The caller frees or keeps the records themselves.
++        nodes.all_nodes.truncate(checkpoint.node_count);
++        for id in nodes.pushed_ids.drain(checkpoint.pushed_count..) {
+             nodes.seen_ids.remove(&id);
+             self.node_bounds.remove(&id);
+             #[cfg(debug_assertions)]
+@@ -322,6 +431,12 @@ impl A11y {
+ 
+         nodes.focus = checkpoint.focus;
+         nodes.active_descendant = checkpoint.active_descendant;
++        let open_records = &mut self.open_records;
++        open_records.focusables.truncate(checkpoint.focusable_count);
++        open_records.listeners.truncate(checkpoint.listener_count);
++        open_records
++            .active_descendants
++            .truncate(checkpoint.active_descendant_count);
+         for undo in self.undo_log.drain(checkpoint.undo_len..).rev() {
+             match undo {
+                 A11yUndo::RestoreFocus(id, Some(focus_id)) => {
+@@ -349,6 +464,207 @@ impl A11y {
+         }
+     }
+ 
++    /// Starts keeping what the frame record being opened adds to the tree.
++    /// Returns `None` while accessibility is inactive.
++    pub(super) fn begin_record(&mut self) -> Option<A11yRecordStart> {
++        if !self.active_this_frame {
++            return None;
++        }
++        self.open_records.depth += 1;
++        Some(A11yRecordStart {
++            node_count: self.nodes.all_nodes.len(),
++            depth: self.nodes.ids_stack.len(),
++            child_count: self.nodes.current_child_count(),
++            focusable_count: self.open_records.focusables.len(),
++            listener_count: self.open_records.listeners.len(),
++            active_descendant_count: self.open_records.active_descendants.len(),
++        })
++    }
++
++    /// Takes what a frame record's prepaint added since `start`.
++    pub(super) fn finish_prepaint(&mut self, start: A11yRecordStart) -> A11yRecord {
++        // Every node a subtree pushes is popped before its prepaint returns, and
++        // nested records already took theirs, so the rest belongs to this record.
++        debug_assert_eq!(self.nodes.ids_stack.len(), start.depth);
++        let nodes = self
++            .nodes
++            .all_nodes
++            .drain(start.node_count..)
++            .map(|(id, node)| RecordedNode {
++                bounds: self.node_bounds.get(&id).copied(),
++                #[cfg(debug_assertions)]
++                info: self.nodes.node_info.get(&id).cloned(),
++                id,
++                node,
++            })
++            .collect();
++        let roots = self
++            .nodes
++            .nodes_stack
++            .last()
++            .map(|parent| parent.children()[start.child_count..].into())
++            .unwrap_or_default();
++        self.open_records.depth -= 1;
++        let focusables = self
++            .open_records
++            .focusables
++            .drain(start.focusable_count..)
++            .collect();
++        let listeners = self
++            .open_records
++            .listeners
++            .drain(start.listener_count..)
++            .collect();
++        // Claims stay in the list for the enclosing record, whose own ancestors
++        // they also depend on.
++        let active_descendants = self.open_records.active_descendants
++            [start.active_descendant_count..]
++            .iter()
++            .map(|claim| ActiveDescendantClaim {
++                node_id: claim.node_id,
++                ancestors: claim
++                    .ancestors
++                    .get(start.depth..)
++                    .unwrap_or_default()
++                    .into(),
++            })
++            .collect();
++        if self.open_records.depth == 0 {
++            self.open_records.active_descendants.clear();
++        }
++        A11yRecord {
++            nodes,
++            roots,
++            focusables,
++            listeners,
++            active_descendants,
++        }
++    }
++
++    /// Takes the action listeners a frame record's paint registered since `start`.
++    pub(super) fn finish_paint(&mut self, start: A11yRecordStart) -> A11yListeners {
++        self.open_records.depth -= 1;
++        self.open_records
++            .listeners
++            .drain(start.listener_count..)
++            .collect()
++    }
++
++    /// Adds what the prepaint of a reused frame record added when it was drawn.
++    ///
++    /// The nodes stay on the record until [`Self::collect_recorded_nodes`].
++    pub(super) fn replay_prepaint(
++        &mut self,
++        records: &FrameRecords,
++        id: FrameRecordId,
++        window_focus: Option<FocusId>,
++    ) {
++        let Some(record) = records.a11y_prepaint(id) else {
++            return;
++        };
++        if let Some(parent) = self.nodes.nodes_stack.last_mut() {
++            for &root in &record.roots {
++                if !self.nodes.seen_ids.contains(&root) {
++                    parent.push_child(root);
++                }
++            }
++        }
++        self.replay_registrations(records, id, window_focus);
++
++        for claim in &record.active_descendants {
++            let mut ancestors: SmallVec<[NodeId; 4]> = self.nodes.ids_stack.as_slice().into();
++            ancestors.extend_from_slice(&claim.ancestors);
++            if self.nodes.has_node(claim.node_id)
++                && !self.nodes.node_is_focused(claim.node_id)
++                && self
++                    .nodes
++                    .focus
++                    .is_some_and(|focus| ancestors.contains(&focus))
++            {
++                self.nodes.set_active_descendant(claim.node_id);
++            }
++            if self.open_records.depth > 0 {
++                self.open_records
++                    .active_descendants
++                    .push(ActiveDescendantClaim {
++                        node_id: claim.node_id,
++                        ancestors,
++                    });
++            }
++        }
++    }
++
++    fn replay_registrations(
++        &mut self,
++        records: &FrameRecords,
++        id: FrameRecordId,
++        window_focus: Option<FocusId>,
++    ) {
++        if let Some(record) = records.a11y_prepaint(id) {
++            for recorded in &record.nodes {
++                if !self.nodes.can_push(recorded.id) {
++                    self.nodes.has_replayed_duplicate = true;
++                    continue;
++                }
++                if let Some(bounds) = recorded.bounds {
++                    self.node_bounds.insert(recorded.id, bounds);
++                }
++                #[cfg(debug_assertions)]
++                if let Some(info) = &recorded.info {
++                    self.nodes.record_node_info(recorded.id, info.clone());
++                }
++            }
++            for &(node_id, focus_id) in &record.focusables {
++                self.register_focusable(node_id, focus_id);
++                if window_focus == Some(focus_id) {
++                    self.set_focus(node_id);
++                }
++            }
++            for (node_id, action, listener) in &record.listeners {
++                self.register_listener(*node_id, *action, listener.clone());
++            }
++        }
++        if let Some(record) = records.get(id) {
++            for child in &record.prepaint_children {
++                self.replay_registrations(records, child.record, window_focus);
++            }
++        }
++    }
++
++    /// Registers the action listeners that the paint of a reused frame record and
++    /// its nested records registered when they were drawn.
++    pub(super) fn replay_paint(&mut self, records: &FrameRecords, id: FrameRecordId) {
++        if let Some(listeners) = records.a11y_paint(id) {
++            for (node_id, action, listener) in listeners {
++                self.register_listener(*node_id, *action, listener.clone());
++            }
++        }
++        if let Some(record) = records.get(id) {
++            for child in &record.paint_children {
++                self.replay_paint(records, child.record);
++            }
++        }
++    }
++
++    /// Copies the nodes kept on `id` and its nested records into this frame's
++    /// tree. Called once per frame with the root record, before
++    /// [`Self::end_frame`].
++    pub(super) fn collect_recorded_nodes(&mut self, records: &FrameRecords, id: FrameRecordId) {
++        if let Some(record) = records.a11y_prepaint(id) {
++            self.nodes.all_nodes.extend(
++                record
++                    .nodes
++                    .iter()
++                    .map(|recorded| (recorded.id, recorded.node.clone())),
++            );
++        }
++        if let Some(record) = records.get(id) {
++            for child in &record.prepaint_children {
++                self.collect_recorded_nodes(records, child.record);
++            }
++        }
++    }
++
+     /// Report `node_id` as the currently-focused node, if it is present in the
+     /// tree.
+     ///
+@@ -380,6 +696,15 @@ impl A11y {
+     }
+ 
+     pub(crate) fn set_active_descendant(&mut self, node_id: NodeId) {
++        if self.open_records.depth > 0 && self.nodes.ids_stack.last() == Some(&node_id) {
++            let ancestor_count = self.nodes.ids_stack.len() - 1;
++            self.open_records
++                .active_descendants
++                .push(ActiveDescendantClaim {
++                    node_id,
++                    ancestors: self.nodes.ids_stack[..ancestor_count].into(),
++                });
++        }
+         // The active descendant must be a descendant of the focused container,
+         // not the focused node itself.
+         if self.nodes.node_is_focused(node_id) {
+@@ -404,6 +729,10 @@ impl A11y {
+         self.focus_ids.clear();
+         self.node_bounds.clear();
+         self.action_listeners.clear();
++        self.open_records.depth = 0;
++        self.open_records.focusables.clear();
++        self.open_records.listeners.clear();
++        self.open_records.active_descendants.clear();
+         self.nodes
+             .begin_frame(self.window_title.as_ref(), root_bounds);
+     }
+@@ -510,8 +839,17 @@ pub(crate) struct A11yNodeBuilder {
+     nodes_stack: SmallVec<[accesskit::Node; 16]>,
+     /// This is the exact type required by accesskit, so we can't just make it a
+     /// `FxHashMap<NodeId, Node>` to remove the need for `seen_ids`
++    ///
++    /// Nodes finished inside a cached view or deferred draw move to its
++    /// [`A11yRecord`] and come back in [`A11y::collect_recorded_nodes`].
+     all_nodes: Vec<(NodeId, accesskit::Node)>,
+     seen_ids: FxHashSet<NodeId>,
++    /// Every id in `seen_ids`, in insertion order, so a failed prepaint pass can
++    /// remove the ids it added.
++    pushed_ids: Vec<NodeId>,
++    /// A reused record has a node whose id was already in the tree. Its parent
++    /// still names it, so [`Self::finalize`] has to remove the extra copy.
++    has_replayed_duplicate: bool,
+     /// The node that GPUI considers focused. Note that this may be different to
+     /// what is reported to accesskit - see [`Self::active_descendant`]
+     focus: Option<NodeId>,
+@@ -531,6 +869,8 @@ impl A11yNodeBuilder {
+             nodes_stack: SmallVec::new(),
+             all_nodes: Vec::new(),
+             seen_ids: FxHashSet::default(),
++            pushed_ids: Vec::new(),
++            has_replayed_duplicate: false,
+             focus: None,
+             active_descendant: None,
+             #[cfg(debug_assertions)]
+@@ -556,9 +896,16 @@ impl A11yNodeBuilder {
+             return false;
+         }
+ 
++        self.pushed_ids.push(id);
+         true
+     }
+ 
++    fn current_child_count(&self) -> usize {
++        self.nodes_stack
++            .last()
++            .map_or(0, |node| node.children().len())
++    }
++
+     /// Push a new node onto the stack. It becomes a child of the current
+     /// top-of-stack node.
+     ///
+@@ -613,6 +960,8 @@ impl A11yNodeBuilder {
+         self.ids_stack.clear();
+         self.nodes_stack.clear();
+         self.seen_ids.clear();
++        self.pushed_ids.clear();
++        self.has_replayed_duplicate = false;
+         #[cfg(debug_assertions)]
+         self.node_info.clear();
+         let mut root_node = accesskit::Node::new(accesskit::Role::Window);
+@@ -713,7 +1062,10 @@ impl A11yNodeBuilder {
+             _ => self.focus.unwrap_or(ROOT_NODE_ID),
+         };
+ 
+-        let nodes = std::mem::take(&mut self.all_nodes);
++        let mut nodes = std::mem::take(&mut self.all_nodes);
++        if self.has_replayed_duplicate {
++            Self::remove_duplicates(&mut nodes);
++        }
+         let update = TreeUpdate {
+             nodes,
+             tree: Some(accesskit::TreeInfo::new(ROOT_NODE_ID)),
+@@ -724,6 +1076,24 @@ impl A11yNodeBuilder {
+         Self::repair_tree_update(update)
+     }
+ 
++    /// Keeps the first node with each id, under the first parent that names it.
++    fn remove_duplicates(nodes: &mut Vec<(NodeId, accesskit::Node)>) {
++        let mut ids = FxHashSet::default();
++        nodes.retain(|(id, _)| ids.insert(*id));
++        let mut claimed = FxHashSet::default();
++        for (_, node) in nodes {
++            let children: Vec<NodeId> = node
++                .children()
++                .iter()
++                .copied()
++                .filter(|child| claimed.insert(*child))
++                .collect();
++            if children.len() != node.children().len() {
++                node.set_children(children);
++            }
++        }
++    }
++
+     /// Accesskit panics on invalid [`TreeUpdate`]s. This function defensively
+     /// checks invariants that accesskit panics on, and tries to fix them.
+     fn repair_tree_update(mut update: TreeUpdate) -> TreeUpdate {
+@@ -771,11 +1141,44 @@ impl A11yNodeBuilder {
+     }
+ }
+ 
++/// Everything a frame exposes to assistive technology, for comparing windows.
++#[cfg(test)]
++#[derive(Debug, PartialEq)]
++pub(crate) struct A11ySnapshot {
++    nodes: std::collections::BTreeMap<NodeId, accesskit::Node>,
++    focus: NodeId,
++    bounds: std::collections::BTreeMap<NodeId, Bounds<Pixels>>,
++    focusables: std::collections::BTreeSet<NodeId>,
++    listeners: std::collections::BTreeMap<NodeId, Vec<Action>>,
++}
++
++#[cfg(test)]
++impl A11y {
++    /// The last completed frame, or `None` while accessibility is inactive.
++    pub(crate) fn snapshot(&self) -> Option<A11ySnapshot> {
++        let update = self.debug.last_tree_update.as_ref()?;
++        let nodes: std::collections::BTreeMap<_, _> = update.nodes.iter().cloned().collect();
++        assert_eq!(nodes.len(), update.nodes.len(), "a node was sent twice");
++        self.active_this_frame.then(|| A11ySnapshot {
++            nodes,
++            focus: update.focus,
++            bounds: self.node_bounds.iter().map(|(id, b)| (*id, *b)).collect(),
++            focusables: self.focus_ids.keys().copied().collect(),
++            listeners: self
++                .action_listeners
++                .iter()
++                .map(|(id, listeners)| (*id, listeners.iter().map(|(action, _)| *action).collect()))
++                .collect(),
++        })
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     // Import specific items rather than glob-importing `super`, which would pull
+     // in gpui's own `test` attribute macro and shadow the standard one.
+     use super::{A11y, A11yNodeBuilder, ROOT_NODE_ID};
++    use crate::window::frame_records::{FrameRecordId, FrameRecords};
+     use crate::{Bounds, FocusId};
+     use accesskit::{NodeId, Role};
+     use std::sync::{Arc, atomic::AtomicBool};
+@@ -796,6 +1199,154 @@ mod tests {
+         a11y
+     }
+ 
++    /// Prepaints a frame record the way `Window` does.
++    fn record(
++        a11y: &mut A11y,
++        records: &mut FrameRecords,
++        build: impl FnOnce(&mut A11y, &mut FrameRecords),
++    ) -> FrameRecordId {
++        let id = records.begin_prepaint();
++        let start = a11y.begin_record().unwrap();
++        build(a11y, records);
++        records.set_a11y_prepaint(id, a11y.finish_prepaint(start));
++        records.end_record();
++        id
++    }
++
++    fn reuse(
++        a11y: &mut A11y,
++        records: &mut FrameRecords,
++        id: FrameRecordId,
++        focus: Option<FocusId>,
++    ) {
++        records.reuse_prepaint(id);
++        a11y.replay_prepaint(records, id, focus);
++    }
++
++    fn end_frame(a11y: &mut A11y, records: &FrameRecords) -> accesskit::TreeUpdate {
++        a11y.collect_recorded_nodes(records, records.root());
++        a11y.end_frame(Default::default())
++    }
++
++    fn children(update: &accesskit::TreeUpdate, id: NodeId) -> Vec<NodeId> {
++        let mut nodes = update.nodes.iter().filter(|(node_id, _)| *node_id == id);
++        let (_, node) = nodes.next().expect("the node is in the tree");
++        assert!(nodes.next().is_none(), "{id:?} is in the tree twice");
++        node.children().to_vec()
++    }
++
++    // A reused record's nodes attach to whichever node is current, however deep,
++    // and survive being reused again, on their own or through an outer record.
++    #[test]
++    fn reused_record_attaches_to_the_current_parent() {
++        let [list, item, status, container] = [1, 2, 3, 4].map(NodeId);
++        let mut records = FrameRecords::default();
++        let mut a11y = new_a11y();
++        a11y.sync_active_flag();
++
++        records.begin_frame();
++        let mut inner = None;
++        let outer = record(&mut a11y, &mut records, |a11y, records| {
++            assert!(a11y.push_node(list, test_node(), Bounds::default()));
++            inner = Some(record(a11y, records, |a11y, _| {
++                assert!(a11y.push_node(item, test_node(), Bounds::default()));
++                a11y.nodes.pop();
++            }));
++            a11y.nodes.pop();
++            assert!(a11y.nodes.push_leaf(status, test_node()));
++        });
++        let inner = inner.unwrap();
++        let update = end_frame(&mut a11y, &records);
++        assert_eq!(children(&update, ROOT_NODE_ID), [list, status]);
++        assert_eq!(children(&update, list), [item]);
++
++        records.begin_frame();
++        a11y.begin_frame(accesskit::Rect::ZERO);
++        assert!(a11y.push_node(container, test_node(), Bounds::default()));
++        reuse(&mut a11y, &mut records, outer, None);
++        a11y.nodes.pop();
++        let update = end_frame(&mut a11y, &records);
++        assert_eq!(update.nodes.len(), 5);
++        assert_eq!(children(&update, ROOT_NODE_ID), [container]);
++        assert_eq!(children(&update, container), [list, status]);
++        assert_eq!(children(&update, list), [item]);
++        assert!(a11y.node_bounds.contains_key(&item));
++        assert!(!a11y.node_bounds.contains_key(&status));
++
++        // The outer record is gone, and only the nested one is reused.
++        records.begin_frame();
++        a11y.begin_frame(accesskit::Rect::ZERO);
++        reuse(&mut a11y, &mut records, inner, None);
++        let update = end_frame(&mut a11y, &records);
++        assert_eq!(update.nodes.len(), 2);
++        assert_eq!(children(&update, ROOT_NODE_ID), [item]);
++    }
++
++    // Focus is reported for the window's focus, and an active descendant only
++    // while a focused node, inside or outside the record, is its ancestor.
++    #[test]
++    fn reused_record_decides_focus_again() {
++        let [container, list, item] = [1, 2, 3].map(NodeId);
++        let mut handles = slotmap::SlotMap::<FocusId, ()>::with_key();
++        let [container_focus, list_focus] = [handles.insert(()), handles.insert(())];
++        let mut records = FrameRecords::default();
++        let mut a11y = new_a11y();
++        a11y.sync_active_flag();
++
++        records.begin_frame();
++        assert!(a11y.push_node(container, test_node(), Bounds::default()));
++        let view = record(&mut a11y, &mut records, |a11y, _| {
++            assert!(a11y.push_node(list, test_node(), Bounds::default()));
++            a11y.set_focusable(list, list_focus);
++            assert!(a11y.push_node(item, test_node(), Bounds::default()));
++            // Nothing is focused yet, so the claim has no effect in this frame.
++            a11y.set_active_descendant(item);
++            a11y.nodes.pop();
++            a11y.nodes.pop();
++        });
++        a11y.nodes.pop();
++        assert_eq!(end_frame(&mut a11y, &records).focus, ROOT_NODE_ID);
++
++        for (focus, expected) in [
++            (Some(list_focus), item),
++            (Some(container_focus), item),
++            (None, ROOT_NODE_ID),
++        ] {
++            records.begin_frame();
++            a11y.begin_frame(accesskit::Rect::ZERO);
++            assert!(a11y.push_node(container, test_node(), Bounds::default()));
++            a11y.set_focusable(container, container_focus);
++            if focus == Some(container_focus) {
++                a11y.set_focus(container);
++            }
++            reuse(&mut a11y, &mut records, view, focus);
++            a11y.nodes.pop();
++            assert_eq!(end_frame(&mut a11y, &records).focus, expected);
++            assert_eq!(a11y.focus_ids.get(&list), Some(&list_focus));
++        }
++    }
++
++    #[test]
++    fn duplicate_nodes_keep_the_first_copy_and_parent() {
++        let [a, b, shared] = [1, 2, 3].map(NodeId);
++        let parent_of = |id| {
++            let mut node = test_node();
++            node.push_child(id);
++            node
++        };
++        let mut nodes = vec![
++            (shared, test_node()),
++            (a, parent_of(shared)),
++            (shared, test_node()),
++            (b, parent_of(shared)),
++        ];
++        A11yNodeBuilder::remove_duplicates(&mut nodes);
++        let ids: Vec<_> = nodes.iter().map(|(id, _)| *id).collect();
++        assert_eq!(ids, [shared, a, b]);
++        assert_eq!(nodes[1].1.children(), [shared]);
++        assert!(nodes[2].1.children().is_empty());
++    }
++
+     #[test]
+     fn accessibility_enabled_is_independent_of_activation() {
+         for force_disabled in [false, true] {
+diff --git a/crates/gpui/src/window/frame_records.rs b/crates/gpui/src/window/frame_records.rs
+index cd115d27..f9fc7e20 100644
+--- a/crates/gpui/src/window/frame_records.rs
++++ b/crates/gpui/src/window/frame_records.rs
+@@ -5,12 +5,13 @@
+ //! `paint_operations`, `dispatch_nodes`, `element_states`, `layout_scopes`) live directly
+ //! on [`FrameRecord`]; rare lanes (`tooltip_requests`, `deferred_draws`, `input_handlers`,
+ //! `cursor_styles`, `tab_stops`, `painted_images`, `window_control_hitboxes`,
+-//! `native_view_hitboxes`, `debug_bounds`) live in [`SparseSecondaryMap`]s so empty views
++//! `native_view_hitboxes`, `a11y_prepaint`, `a11y_paint`, `debug_bounds`) live in [`SparseSecondaryMap`]s so empty views
+ //! pay zero bytes and absent lanes skip in O(1).
+ 
+ use super::{
+     AnyMouseListener, CursorStyleRequest, Hitbox, HitboxId, ImageTileKey, PlatformInputHandler,
+     TooltipRequest,
++    a11y::{A11yListeners, A11yRecord},
+     tab_stop::{TabStopMap, TabStopOperation},
+ };
+ #[cfg(any(test, feature = "test-support"))]
+@@ -183,6 +184,9 @@ pub(crate) struct FrameRecords {
+     window_control_hitboxes: SparseMap<SmallVec<[(u32, (WindowControlArea, HitboxId)); 1]>>,
+     native_view_hitboxes: SparseMap<SmallVec<[(u32, (NativeViewId, usize)); 1]>>,
+     outer_groups: SparseMap<SmallVec<[OuterGroupBinding; 1]>>,
++    /// Present on every record that was drawn while accessibility was active.
++    a11y_prepaint: SparseMap<A11yRecord>,
++    a11y_paint: SparseMap<A11yListeners>,
+     #[cfg(any(test, feature = "test-support"))]
+     debug_bounds: SparseMap<Vec<(String, Bounds<Pixels>)>>,
+ }
+@@ -216,6 +220,8 @@ impl Default for FrameRecords {
+             window_control_hitboxes: SparseMap::with_hasher(FxBuildHasher),
+             native_view_hitboxes: SparseMap::with_hasher(FxBuildHasher),
+             outer_groups: SparseMap::with_hasher(FxBuildHasher),
++            a11y_prepaint: SparseMap::with_hasher(FxBuildHasher),
++            a11y_paint: SparseMap::with_hasher(FxBuildHasher),
+             #[cfg(any(test, feature = "test-support"))]
+             debug_bounds: SparseMap::with_hasher(FxBuildHasher),
+         }
+@@ -505,6 +511,9 @@ impl FrameRecords {
+         if !self.outer_groups.is_empty() {
+             self.outer_groups.remove(id);
+         }
++        if !self.a11y_paint.is_empty() {
++            self.a11y_paint.remove(id);
++        }
+         #[cfg(any(test, feature = "test-support"))]
+         if !self.debug_bounds.is_empty() {
+             self.debug_bounds.remove(id);
+@@ -578,6 +587,9 @@ impl FrameRecords {
+         if !self.native_view_hitboxes.is_empty() {
+             self.native_view_hitboxes.remove(id);
+         }
++        if !self.a11y_prepaint.is_empty() {
++            self.a11y_prepaint.remove(id);
++        }
+         self.clear_paint_sparse_lanes(id);
+ 
+         if push_children {
+@@ -749,6 +761,24 @@ impl FrameRecords {
+         Self::sparse_entry(&mut self.painted_images, self.current).push(key);
+     }
+ 
++    pub(super) fn set_a11y_prepaint(&mut self, id: FrameRecordId, record: A11yRecord) {
++        self.a11y_prepaint.insert(id, record);
++    }
++
++    pub(super) fn a11y_prepaint(&self, id: FrameRecordId) -> Option<&A11yRecord> {
++        self.a11y_prepaint.get(id)
++    }
++
++    pub(super) fn set_a11y_paint(&mut self, id: FrameRecordId, listeners: A11yListeners) {
++        if !listeners.is_empty() {
++            self.a11y_paint.insert(id, listeners);
++        }
++    }
++
++    pub(super) fn a11y_paint(&self, id: FrameRecordId) -> Option<&A11yListeners> {
++        self.a11y_paint.get(id)
++    }
++
+     pub(super) fn set_patched_image_in(
+         &mut self,
+         record: FrameRecordId,
+diff --git a/crates/gpui/src/window/replay.rs b/crates/gpui/src/window/replay.rs
+index b38cb879..62489731 100644
+--- a/crates/gpui/src/window/replay.rs
++++ b/crates/gpui/src/window/replay.rs
+@@ -59,7 +59,7 @@ impl Window {
+                     && window.outer_groups_match(recording.record)
+                     && !window.dirty_views.contains(&entity_id)
+                     && !window.refreshing
+-                    && !window.is_a11y_active()
++                    && window.a11y_allows_reuse(recording.record)
+                 {
+                     window.frame_stage_statistics.views_reused += 1;
+                     window.reuse_prepaint_record(recording.record);
+-- 
+2.56.1.windows.1
+
