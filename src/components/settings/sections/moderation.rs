@@ -45,6 +45,14 @@ const SHOW_FOLLOWER_COUNT: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
+const SUBAGE_LOOKUP: SettingDescriptor = SettingDescriptor {
+    id: "moderation.subage-lookup",
+    label: "Look up follow and subscription age",
+    aliases: &["user card", "subage", "followage", "ivr", "third party"],
+    control_id: "user-card-subage-lookup",
+    disclosures: &[],
+};
+
 const SHOW_MODERATION_NOTICES: SettingDescriptor = SettingDescriptor {
     id: "moderation.show-moderation-notices",
     label: "Show moderation notices",
@@ -138,6 +146,7 @@ pub const MODERATION_USER_CARD_SETTINGS: &[SettingDescriptor] = &[
     SHOW_PRONOUNS,
     SHOW_FOLLOW_DATE,
     SHOW_FOLLOWER_COUNT,
+    SUBAGE_LOOKUP,
     AUTOMOD_SHOW_REASON,
     AUTOMOD_HIGHLIGHT_STYLE,
     AUTOMOD_SHOW_CONTEXT,
@@ -271,6 +280,15 @@ pub fn render_moderation_section<T: 'static>(
                 stacked,
                 cx,
                 backend::settings::set_show_follower_count,
+            ))
+            .child(render_user_card_toggle(
+                SUBAGE_LOOKUP,
+                "Ask api.ivr.fi, a third-party service, when Twitch does not return them to you. Opening a card sends it the user's name and the channel.",
+                backend::settings::get_user_card_subage_lookup(),
+                defaults.user_card_subage_lookup,
+                stacked,
+                cx,
+                backend::settings::set_user_card_subage_lookup,
             )),
     );
 

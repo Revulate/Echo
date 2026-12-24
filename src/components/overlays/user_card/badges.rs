@@ -3,6 +3,7 @@
 
 use crate::backend;
 use crate::backend::cosmetics_core::SevenTvBadge;
+use crate::backend::subage::SubscriptionAge;
 use crate::cache::loader as image_cache;
 use crate::components::overlays::text_tooltip_on_hover;
 use crate::theme::colors;
@@ -198,10 +199,59 @@ fn stable_image_instance_id(url: &str) -> u64 {
     hasher.finish()
 }
 
+/// The subscription line for an account Twitch does not return it to. The
+/// badges fill in for a user who hides their subscription or never had one.
+pub(super) fn subscription_summary_from_subage(
+    subscription: &SubscriptionAge,
+    badges: &[String],
+) -> Option<String> {
+    let months = |count: u32| match count {
+        1 => "1 month".to_string(),
+        count => format!("{count} months"),
+    };
+    let summary = match subscription {
+        SubscriptionAge::Hidden => {
+            return subscription_summary_from_badges(badges)
+                .or_else(|| Some("Subscription status hidden".to_string()));
+        }
+        SubscriptionAge::Never => return subscription_summary_from_badges(badges),
+        SubscriptionAge::Active {
+            tier,
+            months: total,
+        } => {
+            let mut parts = Vec::with_capacity(2);
+            if !tier.is_empty() {
+                parts.push(format!("Tier {tier}"));
+            }
+            parts.push(match total {
+                0 => "Subscribed".to_string(),
+                total => format!("Subscribed for {}", months(*total)),
+            });
+            parts.join(" - ")
+        }
+        SubscriptionAge::Lapsed { months: total } => {
+            format!("Previously subscribed for {}", months(*total))
+        }
+    };
+    Some(if has_bttv_pro_badge(badges) {
+        format!("{summary} - {BTTV_PRO_SUBSCRIBER}")
+    } else {
+        summary
+    })
+}
+
+const BTTV_PRO_SUBSCRIBER: &str = "BTTV Pro Subscriber";
+
+fn has_bttv_pro_badge(badges: &[String]) -> bool {
+    badges.iter().any(|badge| {
+        let (name, version) = badge_name_and_version(badge);
+        matches!(name.as_str(), "bttv-pro" | "betterttv-pro") && version == Some("subscriber")
+    })
+}
+
 fn subscription_summary_from_badges(badges: &[String]) -> Option<String> {
     let mut subscriber_months = None;
     let mut has_founder = false;
-    let mut has_bttv_pro = false;
 
     for badge in badges {
         let (name, version) = badge_name_and_version(badge);
@@ -211,9 +261,6 @@ fn subscription_summary_from_badges(badges: &[String]) -> Option<String> {
             }
             "founder" => {
                 has_founder = true;
-            }
-            "bttv-pro" | "betterttv-pro" if version == Some("subscriber") => {
-                has_bttv_pro = true;
             }
             _ => {}
         }
@@ -228,8 +275,8 @@ fn subscription_summary_from_badges(badges: &[String]) -> Option<String> {
         (None, true) => parts.push("Founder".to_string()),
         (None, false) => {}
     }
-    if has_bttv_pro {
-        parts.push("BTTV Pro Subscriber".to_string());
+    if has_bttv_pro_badge(badges) {
+        parts.push(BTTV_PRO_SUBSCRIBER.to_string());
     }
 
     (!parts.is_empty()).then(|| parts.join(" - "))
@@ -291,4 +338,52 @@ fn badge_name_and_version(badge: &str) -> (String, Option<&str>) {
         return (name.to_ascii_lowercase(), Some(version));
     }
     (badge.to_ascii_lowercase(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn subage_names_the_subscription_and_falls_back_to_badges() {
+        let active = |tier: &str, months| SubscriptionAge::Active {
+            tier: tier.to_string(),
+            months,
+        };
+        let lapsed = |months| SubscriptionAge::Lapsed { months };
+        for (subscription, badges, expected) in [
+            (
+                active("1", 14),
+                &[][..],
+                Some("Tier 1 - Subscribed for 14 months"),
+            ),
+            (active("3", 1), &[], Some("Tier 3 - Subscribed for 1 month")),
+            (active("", 0), &[], Some("Subscribed")),
+            (
+                active("2", 6),
+                &["bttv-pro/subscriber"],
+                Some("Tier 2 - Subscribed for 6 months - BTTV Pro Subscriber"),
+            ),
+            (lapsed(5), &[], Some("Previously subscribed for 5 months")),
+            (
+                SubscriptionAge::Hidden,
+                &[],
+                Some("Subscription status hidden"),
+            ),
+            (
+                SubscriptionAge::Hidden,
+                &["subscriber/12"],
+                Some("12 months"),
+            ),
+            (SubscriptionAge::Never, &[], None),
+        ] {
+            let badges: Vec<String> = badges.iter().map(ToString::to_string).collect();
+            assert_eq!(
+                subscription_summary_from_subage(&subscription, &badges).as_deref(),
+                expected,
+                "{subscription:?} {badges:?}"
+            );
+        }
+    }
 }

@@ -473,7 +473,7 @@ pub fn subscribe_user_card_metadata_updates() -> broadcast::Receiver<UserCardMet
     USER_CARD_METADATA_UPDATES.subscribe()
 }
 
-fn publish_user_card_metadata_update(channel: Option<&str>, username: &str) {
+pub(super) fn publish_user_card_metadata_update(channel: Option<&str>, username: &str) {
     let _ = USER_CARD_METADATA_UPDATES.send(UserCardMetadataUpdate {
         channel: channel.map(str::to_owned),
         username: username.to_owned(),

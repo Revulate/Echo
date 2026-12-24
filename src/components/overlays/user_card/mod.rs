@@ -361,6 +361,7 @@ impl UserCard {
         Self::queue_user_card_live_status(state);
         Self::queue_user_card_follow(state, user_context);
         Self::queue_user_card_subscription(state, user_context);
+        Self::queue_user_card_subage(state);
     }
 
     fn queue_user_card_cosmetics(
@@ -450,6 +451,20 @@ impl UserCard {
         backend::twitch_api::queue_fetch_user_subscription(channel, username, user_id);
     }
 
+    fn queue_user_card_subage(state: &UserCardState) {
+        let (Some(channel), Some(username)) = (state.channel.as_ref(), state.username.as_ref())
+        else {
+            return;
+        };
+        if Self::shows_subage(
+            channel,
+            username,
+            backend::streamer_mode::should_hide_user_card_details(),
+        ) {
+            backend::subage::queue_lookup(channel, username);
+        }
+    }
+
     /// Check if the user card is open
     pub fn is_open(&self) -> bool {
         self.state.is_open
@@ -486,6 +501,17 @@ impl UserCard {
             && !viewer.is_empty()
             && (viewer.eq_ignore_ascii_case(channel.trim_start_matches('#'))
                 || viewer.eq_ignore_ascii_case(username.trim_start_matches('@')))
+    }
+
+    /// Whether the card asks the third-party lookup for a follow date or
+    /// subscription that Twitch does not return to this account.
+    fn shows_subage(channel: &str, username: &str, hide_user_details: bool) -> bool {
+        !hide_user_details
+            && backend::settings::get_user_card_subage_lookup()
+            && !backend::irc::is_anonymous_mode()
+            && ((backend::settings::get_show_follow_date()
+                && !backend::irc::can_moderate_channel(channel))
+                || !Self::shows_subscription_metadata(channel, username, hide_user_details))
     }
 
     fn can_moderate_current_target(&self) -> bool {

@@ -3,11 +3,12 @@
 
 use super::badges::{
     render_7tv_badge, render_badge, render_cosmetic_image,
-    subscription_summary_from_live_and_badges,
+    subscription_summary_from_live_and_badges, subscription_summary_from_subage,
 };
 use super::{TwitchBlockAction, UserCard, UserCardState};
 use crate::backend;
 use crate::backend::cosmetics_core::{ResolvedUserCosmetics, SevenTvBadge};
+use crate::backend::subage::SubageLookup;
 use crate::backend::twitch_api::UserCardFetchStatus;
 use crate::components::overlays::text_tooltip_on_hover;
 use crate::components::overlays::traits::OverlayPointerIsolation;
@@ -342,6 +343,9 @@ impl UserCard {
         } else {
             (None, UserCardFetchStatus::idle())
         };
+        let subage = Self::shows_subage(&channel, &username, hide_user_details)
+            .then(|| backend::subage::lookup(&channel, &username))
+            .flatten();
         let profile_status = if hide_user_details {
             UserCardFetchStatus::idle()
         } else {
@@ -458,14 +462,31 @@ impl UserCard {
                         .unwrap_or_default(),
                 );
             } else if backend::settings::get_show_follow_date()
-                && account == CardAccount::SignedIn
                 && !backend::irc::can_moderate_channel(&channel)
             {
-                header_meta_lines
-                    .push("Follow date: visible to broadcasters & mods only".to_string());
+                match &subage {
+                    Some(SubageLookup::Ready(subage)) => header_meta_lines.push(
+                        subage
+                            .followed_at
+                            .as_deref()
+                            .and_then(format_twitch_date)
+                            .map(|date| format!("\u{2665} Following since {date}"))
+                            .unwrap_or_else(|| "Not following".to_string()),
+                    ),
+                    Some(SubageLookup::Loading) => header_meta_lines.push(String::new()),
+                    Some(SubageLookup::Failed) | None if account == CardAccount::SignedIn => {
+                        header_meta_lines
+                            .push("Follow date: visible to broadcasters & mods only".to_string());
+                    }
+                    Some(SubageLookup::Failed) | None => {}
+                }
             }
-            let subscription =
-                subscription_summary_from_live_and_badges(subscription_info.as_ref(), &badges);
+            let subscription = match &subage {
+                Some(SubageLookup::Ready(subage)) if !shows_subscription_metadata => {
+                    subscription_summary_from_subage(&subage.subscription, &badges)
+                }
+                _ => subscription_summary_from_live_and_badges(subscription_info.as_ref(), &badges),
+            };
             if shows_subscription_metadata || subscription.is_some() {
                 header_meta_lines.push(
                     subscription

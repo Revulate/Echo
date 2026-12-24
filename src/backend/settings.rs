@@ -980,6 +980,7 @@ fn keep_current_sensitive_settings(
     keep!(image_uploader.request_url, "image uploader URL");
     keep!(image_uploader.form_field, "image uploader form field");
     keep!(image_uploader.extra_headers, "image uploader headers");
+    keep!(user_card_subage_lookup, "follow and subscription lookup");
     keep!(proxy_enabled, "proxy enabled");
     keep!(proxy_url, "proxy URL");
     skipped
@@ -2342,6 +2343,9 @@ pub struct AppSettings {
     pub show_pronouns: bool,
     pub show_follow_date: bool,
     pub show_follower_count: bool,
+    /// Ask api.ivr.fi for the follow date and subscription age Twitch does not
+    /// return to this account.
+    pub user_card_subage_lookup: bool,
     /// Post chat rows for timeouts, bans, chat clears and other moderator actions.
     #[serde(default = "default_true")]
     pub show_moderation_notices: bool,
@@ -3111,6 +3115,7 @@ impl Default for AppSettings {
             show_pronouns: true,
             show_follow_date: true,
             show_follower_count: true,
+            user_card_subage_lookup: false,
             show_moderation_notices: true,
             show_deletion_notices: true,
             stack_timeout_notices: true,
@@ -8602,6 +8607,16 @@ pub fn get_show_follower_count() -> bool {
 /// Set whether to show follower count in user cards
 pub fn set_show_follower_count(enabled: bool) {
     SETTINGS.lock_or_recover().show_follower_count = enabled;
+    save_settings();
+}
+
+/// Whether user cards ask api.ivr.fi for what Twitch does not return.
+pub fn get_user_card_subage_lookup() -> bool {
+    SETTINGS.lock_or_recover().user_card_subage_lookup
+}
+
+pub fn set_user_card_subage_lookup(enabled: bool) {
+    SETTINGS.lock_or_recover().user_card_subage_lookup = enabled;
     save_settings();
 }
 
