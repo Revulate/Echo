@@ -164,6 +164,16 @@ fn stepped_selection(selected: usize, len: usize, visited: bool, forward: bool) 
     }
 }
 
+/// Whether the docked bar's rows changed with its split or that split's
+/// filters. Splits without filters show the channel's own rows; two that share
+/// a filter can still be of other channels or have kept other rows.
+fn docked_rows_changed(
+    last: (Option<EntityId>, Option<usize>),
+    next: (Option<EntityId>, Option<usize>),
+) -> bool {
+    last.1 != next.1 || (next.1.is_some() && last.0 != next.0)
+}
+
 /// The query for a chat selection: its first line with text on it.
 fn selection_query(selection: &str) -> Option<String> {
     let line = selection
@@ -253,9 +263,10 @@ impl SearchModal {
         selection: &str,
         cx: &mut Context<Self>,
     ) {
-        self.set_docked_channel(channel, cx);
+        // The dialog searched the whole channel, not a filtered split's rows.
+        self.results_outdated |= self.is_expanded() && self.docked_filter.is_some();
         self.expanded = false;
-        self.set_docked_split(split, cx);
+        self.dock_in(&channel, split, cx);
         self.open_with_query(selection, cx);
     }
 
@@ -292,34 +303,45 @@ impl SearchModal {
         self.open_with_query(selection, cx);
     }
 
-    fn set_docked_channel(&mut self, channel: String, cx: &mut Context<Self>) {
+    /// Follow the split the bar is docked in, and search again if it shows
+    /// other rows. A search reads both the channel and the split, so both are
+    /// set before it starts.
+    fn dock_in(&mut self, channel: &str, split: Option<&Entity<ChatView>>, cx: &mut Context<Self>) {
+        let filter = split.and_then(|split| split.read(cx).split_filter_key());
+        let rows_changed = docked_rows_changed(
+            (
+                self.docked_split.as_ref().map(|split| split.entity_id()),
+                self.docked_filter,
+            ),
+            (split.map(Entity::entity_id), filter),
+        );
+        self.docked_split = split.map(Entity::downgrade);
+        self.docked_filter = filter;
+        let channel_changed = self.set_docked_channel(channel);
+        self.results_outdated |= rows_changed;
+        if channel_changed || rows_changed {
+            self.schedule_search(cx);
+        }
+    }
+
+    /// Returns whether the channel changed.
+    fn set_docked_channel(&mut self, channel: &str) -> bool {
         let unchanged = self
             .docked_channel
             .as_ref()
-            .is_some_and(|current| current.eq_ignore_ascii_case(&channel));
+            .is_some_and(|current| current.eq_ignore_ascii_case(channel));
         if unchanged {
-            return;
+            return false;
         }
 
-        self.set_channels(vec![channel.clone()]);
-        let next_filter = Some(channel.clone());
+        self.set_channels(vec![channel.to_string()]);
+        let next_filter = Some(channel.to_string());
         if self.state.channel_filter != next_filter {
             self.state.channel_filter = next_filter;
             self.clear_results();
         }
-        self.docked_channel = Some(channel);
-        self.schedule_search(cx);
-    }
-
-    /// Follow the split the bar is docked in. Another split of the channel, or
-    /// the same one after its filters changed, can show other rows.
-    fn set_docked_split(&mut self, split: Option<&Entity<ChatView>>, cx: &mut Context<Self>) {
-        self.docked_split = split.map(Entity::downgrade);
-        let filter = split.and_then(|split| split.read(cx).split_filter_key());
-        if self.docked_filter != filter {
-            self.docked_filter = filter;
-            self.refresh_for_changed_filter(cx);
-        }
+        self.docked_channel = Some(channel.to_string());
+        true
     }
 
     /// The rows of the split the bar is docked in, if it filters them. The
@@ -813,8 +835,7 @@ impl SearchModal {
             return div().into_any_element();
         }
 
-        self.set_docked_channel(channel.to_string(), cx);
-        self.set_docked_split(split, cx);
+        self.dock_in(channel, split, cx);
         self.docked_owner = Some(owner);
         self.ensure_query_input(window, cx);
 
@@ -1783,6 +1804,19 @@ mod tests {
         let matches = request.run().result.expect("a valid query");
         let ids: Vec<&str> = matches.messages.iter().map(|msg| msg.id.as_ref()).collect();
         assert_eq!(ids, ["new", "old"], "newest first");
+    }
+
+    #[test]
+    fn moving_the_bar_searches_again_when_the_split_shows_other_rows() {
+        let split = |id: u64| Some(EntityId::from(id));
+        let shared = Some(7);
+        // Splits with the same saved filters share one compiled filter.
+        assert!(docked_rows_changed((split(1), shared), (split(2), shared)));
+        assert!(docked_rows_changed((split(1), shared), (split(1), Some(8))));
+        assert!(docked_rows_changed((split(1), shared), (split(1), None)));
+        assert!(docked_rows_changed((split(1), None), (split(2), shared)));
+        assert!(!docked_rows_changed((split(1), shared), (split(1), shared)));
+        assert!(!docked_rows_changed((split(1), None), (split(2), None)));
     }
 
     #[test]
