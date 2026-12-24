@@ -3596,22 +3596,11 @@ impl EchoApp {
             }));
         }
 
-        if settings_open {
-            overlays.push(self.render_settings_modal(cx).into_any_element());
-        }
-        if login_open {
-            overlays.push(self.render_login_modal(window, cx).into_any_element());
-        }
         if search_open {
             overlays.push(self.render_search_modal(cx).into_any_element());
         }
         if mod_log_open {
             overlays.push(self.render_mod_log_modal(cx).into_any_element());
-        }
-        if channel_tools_open {
-            let modal = self.overlay_manager.read(cx).channel_tools_modal.clone();
-            crate::components::overlays::clear_global_tooltip();
-            overlays.push(AnyView::from(modal).into_any_element());
         }
         if emote_picker_open {
             overlays.push(self.render_emote_picker(window, cx).into_any_element());
@@ -3624,6 +3613,18 @@ impl EchoApp {
         }
         if chatter_list_open {
             overlays.push(self.render_chatter_list(cx).into_any_element());
+        }
+        // Dialogs that cover the window, above the panels that float in it.
+        if settings_open {
+            overlays.push(self.render_settings_modal(cx).into_any_element());
+        }
+        if login_open {
+            overlays.push(self.render_login_modal(window, cx).into_any_element());
+        }
+        if channel_tools_open {
+            let modal = self.overlay_manager.read(cx).channel_tools_modal.clone();
+            crate::components::overlays::clear_global_tooltip();
+            overlays.push(AnyView::from(modal).into_any_element());
         }
         if context_menu_open {
             overlays.push(self.render_context_menu(cx).into_any_element());
