@@ -1713,12 +1713,12 @@ async fn connect_and_listen_inner(
                 }
                 if crate::backend::settings::get_show_join_part_messages() {
                     let text = format!("{} joined the channel", msg.user_login);
-                    add_system_message(&msg.channel_login, &text, SystemMessageType::Info);
+                    add_public_system_message(&msg.channel_login, &text);
                 }
             }
             ServerMessage::Part(msg) if crate::backend::settings::get_show_join_part_messages() => {
                 let text = format!("{} left the channel", msg.user_login);
-                add_system_message(&msg.channel_login, &text, SystemMessageType::Info);
+                add_public_system_message(&msg.channel_login, &text);
             }
             _ => {}
         }

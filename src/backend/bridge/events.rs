@@ -675,6 +675,7 @@ pub fn insert_event_message(event: &TwitchEvent) {
     crate::backend::irc::add_system_row(crate::backend::irc::SystemRow {
         highlight: highlight_type.clone(),
         flags: flag_overrides,
+        is_private: false,
         id: explicit_id,
         target_user: event.user_login.as_deref().or(event.user_name.as_deref()),
         ..crate::backend::irc::SystemRow::new(

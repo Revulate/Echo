@@ -308,6 +308,10 @@ pub struct MessageFlags {
     /// System row with something Twitch tells only moderators: who acted and
     /// why, a held message, a term. The stream overlay leaves such rows out.
     pub is_moderators_only: bool,
+    /// Meant only for the person using Echo, such as a report on an upload, a
+    /// command, the connection or an error. The stream overlay leaves such
+    /// rows out.
+    pub is_private: bool,
     /// Similarity detector flagged this message as repeating recent chat.
     /// Such rows are dimmed (shaded toward the background) instead of
     /// highlighted; set only when no stronger highlight applies and the

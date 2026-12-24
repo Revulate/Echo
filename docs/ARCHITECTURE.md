@@ -446,7 +446,11 @@ something Twitch tells only moderators (`MessageFlags::is_moderators_only`:
 a moderation row once EventSub has reported the action, AutoMod holds,
 warnings and the like) and the mark of a monitored or restricted chatter.
 Streamer mode does not decide this, because it masks such rows only as they
-arrive.
+arrive. Rows meant only for the person using Echo stay out as well
+(`MessageFlags::is_private`): upload results, which can hold a deletion link,
+command feedback, connection status and errors. `SystemRow::new` and
+`add_system_message` make private rows; what happened in the channel itself is
+added with `add_public_system_message` or `is_private: false`.
 `AppState::set_overlay_channel` keeps the channel joined and at full retention
 while no tab shows it. It shows the channel through the filters of the split it
 was opened from (`OverlayTarget`) and applies edits to those rules itself.

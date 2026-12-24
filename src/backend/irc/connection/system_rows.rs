@@ -2,16 +2,29 @@
 
 use super::*;
 
-/// Add a system message to a channel
+/// Tell the person using Echo something in a channel, such as how an upload or
+/// a command went. For what anyone in the channel may know, use
+/// [`add_public_system_message`].
 pub fn add_system_message(channel: &str, text: &str, msg_type: SystemMessageType) {
-    let Some(highlight_type) = generic_system_message_filter_highlight(channel, text, &msg_type)
+    add_filtered_system_row(SystemRow::new(channel, text, msg_type));
+}
+
+/// Report something that happened in a channel and is no secret to its
+/// chatters. Unlike [`add_system_message`] rows, the stream overlay shows it.
+pub fn add_public_system_message(channel: &str, text: &str) {
+    add_filtered_system_row(SystemRow {
+        is_private: false,
+        ..SystemRow::new(channel, text, SystemMessageType::Info)
+    });
+}
+
+/// Add `row` unless the channel filters hide it, with the highlight they give.
+fn add_filtered_system_row(row: SystemRow<'_>) {
+    let Some(highlight) = generic_system_message_filter_highlight(row.channel, row.text, &row.kind)
     else {
         return;
     };
-    add_system_row(SystemRow {
-        highlight: highlight_type,
-        ..SystemRow::new(channel, text, msg_type)
-    });
+    add_system_row(SystemRow { highlight, ..row });
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -34,6 +47,9 @@ pub struct SystemRow<'a> {
     pub kind: SystemMessageType,
     pub highlight: Option<HighlightType>,
     pub flags: SystemMessageFlagOverrides,
+    /// See [`crate::backend::models::MessageFlags::is_private`]. On unless
+    /// cleared, so that a new kind of row does not end up on a stream unnoticed.
+    pub is_private: bool,
     /// Pins the row id; a blank id is ignored and a row whose pinned id is
     /// already buffered is not added again. AutoMod hold rows key on
     /// [`automod_row_id`] so their inline Allow/Deny hitboxes and a later
@@ -51,6 +67,7 @@ impl<'a> SystemRow<'a> {
             kind,
             highlight: None,
             flags: SystemMessageFlagOverrides::default(),
+            is_private: true,
             id: None,
             target_user: None,
         }
@@ -65,6 +82,7 @@ pub fn add_system_row(row: SystemRow<'_>) {
         kind: msg_type,
         highlight: highlight_type,
         flags: flag_overrides,
+        is_private,
         id: explicit_id,
         target_user,
     } = row;
@@ -117,6 +135,7 @@ pub fn add_system_row(row: SystemRow<'_>) {
             is_restricted: flag_overrides.is_restricted,
             is_monitored: flag_overrides.is_monitored,
             is_moderators_only: flag_overrides.is_moderators_only,
+            is_private,
             target_user: target_user
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
@@ -408,11 +427,7 @@ fn add_history_error_row(channel: &str, prefix: &str, error: &str, id: Option<St
     let kind = SystemMessageType::Error {
         message: text.clone(),
     };
-    let Some(highlight) = generic_system_message_filter_highlight(channel, &text, &kind) else {
-        return;
-    };
-    add_system_row(SystemRow {
-        highlight,
+    add_filtered_system_row(SystemRow {
         id,
         ..SystemRow::new(channel, &text, kind)
     });
@@ -497,6 +512,43 @@ mod tests {
         assert!(take_pending_monitored_notice("Early_Notice", "msg-1"));
         assert!(!take_pending_monitored_notice("early_notice", "msg-1"));
         assert!(!unify_monitored_user_message("early_notice", " "));
+    }
+
+    #[test]
+    fn what_echo_tells_its_user_is_private_and_channel_events_are_not() {
+        use crate::backend::components::event_notification::{TwitchEvent, TwitchEventType};
+
+        let channel = "private_rows";
+        let private_flags = || {
+            let (_, buffer) = CHAT_MESSAGES.remove(channel).expect("rows were added");
+            buffer
+                .iter()
+                .map(|row| row.flags.is_private)
+                .collect::<Vec<_>>()
+        };
+
+        add_system_message(
+            channel,
+            "Uploaded image: https://i.example/a Delete: https://i.example/a/delete",
+            SystemMessageType::UploadSuccess {
+                url: "https://i.example/a".to_string(),
+                delete_url: Some("https://i.example/a/delete".to_string()),
+            },
+        );
+        add_system_message(channel, "Command feedback", SystemMessageType::Info);
+        add_connection_status_message(channel, "Connected to chat.", "connected");
+        add_gap_fill_error_message(channel, "timed out");
+        assert_eq!(private_flags(), [true; 4]);
+
+        add_public_system_message(channel, "Stream title updated: hello");
+        crate::backend::bridge::insert_event_message(&TwitchEvent {
+            event_type: TwitchEventType::Raid,
+            channel: channel.to_string(),
+            from_channel: Some("raider".to_string()),
+            viewers: Some(5),
+            ..Default::default()
+        });
+        assert_eq!(private_flags(), [false; 2]);
     }
 
     #[test]

@@ -4245,8 +4245,7 @@ fn extract_emote_name_owned(item: &serde_json::Value) -> String {
 
 /// Post an emote change system message to a channel's chat.
 fn push_emote_notification(channel: &str, text: &str) {
-    use crate::backend::models::SystemMessageType;
-    crate::backend::irc::add_system_message(channel, text, SystemMessageType::Info);
+    crate::backend::irc::add_public_system_message(channel, text);
 }
 
 #[cfg(test)]

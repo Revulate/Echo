@@ -511,6 +511,7 @@ fn build_control_message(
             system_type: Some(SystemMessageType::ConnectionStatus {
                 status: event.kind.clone(),
             }),
+            is_private: true,
             ..MessageFlags::default()
         },
         twitch_gifs_tag: None,

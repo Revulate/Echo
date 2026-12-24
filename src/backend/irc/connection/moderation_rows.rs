@@ -195,6 +195,7 @@ struct ShownRow {
     text: String,
     highlight: Option<HighlightType>,
     is_moderators_only: bool,
+    is_private: bool,
 }
 
 impl ActionRow {
@@ -295,6 +296,12 @@ impl ActionRow {
 
     fn reported(&self, source: ModActionSource) -> bool {
         self.reports[source as usize] > 0
+    }
+
+    /// Whether the row is so far no more than the confirmation of the user's
+    /// own slash command.
+    fn is_known_from_command_only(&self) -> bool {
+        !self.reported(ModActionSource::Irc) && !self.reported(ModActionSource::EventSub)
     }
 
     fn text(&self, hide_names: bool) -> String {
@@ -483,6 +490,7 @@ fn show_action_row(channel: &str, row: &mut ActionRow) {
         highlight,
         // Also when streamer mode masks the row now: it may name more later.
         is_moderators_only: row.reported(ModActionSource::EventSub),
+        is_private: row.is_known_from_command_only(),
     });
     if row.shown == next {
         return;
@@ -494,6 +502,7 @@ fn show_action_row(channel: &str, row: &mut ActionRow) {
                 is_moderators_only: next.is_moderators_only,
                 ..Default::default()
             },
+            is_private: next.is_private,
             id: Some(row.id.clone()),
             target_user: (!row.target_login.is_empty()).then_some(row.target_login.as_str()),
             ..SystemRow::new(channel, &next.text, SystemMessageType::Info)
@@ -517,6 +526,7 @@ fn replace_system_row(channel: &str, row_id: &str, next: Option<&ShownRow>) {
                 message.content = Arc::from(next.text.as_str());
                 message.flags.highlight_type = next.highlight.clone();
                 message.flags.is_moderators_only = next.is_moderators_only;
+                message.flags.is_private = next.is_private;
             }),
         });
     drop(visibility_commit);
@@ -759,6 +769,27 @@ mod tests {
             }
             CHAT_MESSAGES.remove(&channel);
         }
+    }
+
+    #[test]
+    fn a_commands_confirmation_is_private_until_twitch_announces_the_action() {
+        show_names();
+        let channel = "mod_rows_command";
+        let private_flags = || {
+            CHAT_MESSAGES
+                .get(channel)
+                .expect("a row was added")
+                .iter()
+                .map(|row| row.flags.is_private)
+                .collect::<Vec<_>>()
+        };
+        // The same text both times, so only the flag tells the rows apart.
+        let text = "This room is now in slow mode.";
+        assert!(report_command(channel, "slow", text));
+        assert_eq!(private_flags(), [true]);
+        assert!(report_notice(channel, "slow_on", text));
+        assert_eq!(private_flags(), [false]);
+        CHAT_MESSAGES.remove(channel);
     }
 
     #[test]

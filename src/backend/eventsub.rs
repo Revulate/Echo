@@ -1418,11 +1418,7 @@ impl EventSubClient {
                         (false, true) => format!("Stream category updated: {category}"),
                         (false, false) => unreachable!(),
                     };
-                    crate::backend::irc::add_system_message(
-                        &channel,
-                        &notice,
-                        crate::backend::models::SystemMessageType::Info,
-                    );
+                    crate::backend::irc::add_public_system_message(&channel, &notice);
                 }
                 true
             }
@@ -1473,21 +1469,16 @@ impl EventSubClient {
                 };
                 update_shared_chat_participants(&channel, participants);
                 if crate::backend::settings::get_show_channel_update_messages() && has_names {
-                    crate::backend::irc::add_system_message(
-                        &channel,
-                        &notice,
-                        crate::backend::models::SystemMessageType::Info,
-                    );
+                    crate::backend::irc::add_public_system_message(&channel, &notice);
                 }
                 true
             }
             "channel.shared_chat.end" => {
                 update_shared_chat_participants(&channel, Vec::new());
                 if crate::backend::settings::get_show_channel_update_messages() {
-                    crate::backend::irc::add_system_message(
+                    crate::backend::irc::add_public_system_message(
                         &channel,
                         "Shared chat session has ended.",
-                        crate::backend::models::SystemMessageType::Info,
                     );
                 }
                 true
@@ -1603,11 +1594,7 @@ impl EventSubClient {
                 } else {
                     format!("#{} has gone offline.", event.channel)
                 };
-                crate::backend::irc::add_system_message(
-                    &event.channel,
-                    &notice,
-                    crate::backend::models::SystemMessageType::Info,
-                );
+                crate::backend::irc::add_public_system_message(&event.channel, &notice);
             }
 
             let channel = event.channel.clone();

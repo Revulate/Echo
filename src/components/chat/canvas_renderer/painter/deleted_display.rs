@@ -27,7 +27,7 @@ pub(super) struct DeletedDisplayState {
     mode_override: Option<DeletedMessageMode>,
     /// Leave out what must not appear on a stream: everything that quotes a
     /// deleted message (the notice about it and the parent text above a reply
-    /// to it), and whatever Twitch tells only moderators.
+    /// to it), whatever Twitch tells only moderators, and private rows.
     for_stream: bool,
     /// Deleted messages the shown rows reply to. Kept from one snapshot to the
     /// next, because the deleted row leaves the buffer before its replies do.
@@ -148,7 +148,10 @@ impl DeletedDisplayState {
     }
 
     fn leaves_out(&self, msg: &ChatMessage) -> bool {
-        self.for_stream && (msg.flags.is_moderators_only || msg.reported_deletion_id().is_some())
+        self.for_stream
+            && (msg.flags.is_private
+                || msg.flags.is_moderators_only
+                || msg.reported_deletion_id().is_some())
     }
 
     fn hides_watch_mark(&self, msg: &ChatMessage) -> bool {
@@ -557,13 +560,17 @@ mod tests {
     }
 
     #[test]
-    fn what_only_moderators_learn_stays_off_the_stream() {
+    fn what_viewers_must_not_learn_stays_off_the_stream() {
         let source = Arc::new(vec![
             row("ban", |message| {
                 message.flags.is_system = true;
                 message.flags.is_moderators_only = true;
             }),
-            row("connected", |message| message.flags.is_system = true),
+            row("upload", |message| {
+                message.flags.is_system = true;
+                message.flags.is_private = true;
+            }),
+            row("raid", |message| message.flags.is_system = true),
             row("watched", |message| {
                 message.flags.is_suspicious_user = true;
                 message.flags.is_monitored = true;
@@ -583,7 +590,7 @@ mod tests {
         let rows = overlay.project(DeletedMessageMode::Hide);
         assert_eq!(
             rows.iter().map(|row| row.id.as_ref()).collect::<Vec<_>>(),
-            ["connected", "watched"]
+            ["raid", "watched"]
         );
         assert!(!is_marked_as_watched(&rows[1]));
     }
