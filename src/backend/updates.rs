@@ -1096,8 +1096,8 @@ mod tests {
         (url, server)
     }
 
-    #[tokio::test]
-    async fn a_compressed_package_is_checked_against_the_signed_raw_package() {
+    #[test]
+    fn a_compressed_package_is_checked_against_the_signed_raw_package() {
         let (url, server) = serve_compressed_package();
         let release = VerifiedRelease {
             version: semver::Version::new(9, 9, 9),
@@ -1111,8 +1111,9 @@ mod tests {
             envelope: Arc::from([]),
         };
 
-        let path = download_verified_package(&release)
-            .await
+        let path = tokio::runtime::Runtime::new()
+            .expect("a runtime for the download")
+            .block_on(download_verified_package(&release))
             .expect("the compressed package verifies");
         assert_eq!(std::fs::read(path).unwrap(), PACKAGE);
         let request = server.join().unwrap();
