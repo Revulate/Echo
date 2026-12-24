@@ -1556,16 +1556,35 @@ fn tab_label(title: Option<&str>, channels: &[String]) -> String {
     }
 }
 
-/// Sorted, lowercased channels of a layout, for spotting a tab Echo already has.
-pub fn layout_channel_key(layout: &SplitNode) -> Vec<String> {
-    let mut channels: Vec<String> = layout
-        .channels()
-        .into_iter()
-        .filter(|channel| !crate::workspace::is_placeholder(channel))
-        .map(|channel| crate::channel_identity::normalize_channel_key(&channel))
-        .collect();
-    channels.sort_unstable();
-    channels
+/// The channels of a layout, lowercased, each with the split filters it is
+/// shown through, sorted: for spotting a tab Echo already has. The filters of
+/// both layouts have to be named by the same ids.
+pub fn layout_pane_key(layout: &SplitNode) -> Vec<(String, Vec<String>)> {
+    fn collect(node: &SplitNode, panes: &mut Vec<(String, Vec<String>)>) {
+        match node {
+            SplitNode::Leaf {
+                channel, filters, ..
+            } => {
+                if !crate::workspace::is_placeholder(channel) {
+                    let mut filters = filters.clone();
+                    filters.sort_unstable();
+                    panes.push((
+                        crate::channel_identity::normalize_channel_key(channel),
+                        filters,
+                    ));
+                }
+            }
+            SplitNode::Split { children, .. } => {
+                for child in children {
+                    collect(child, panes);
+                }
+            }
+        }
+    }
+    let mut panes = Vec::new();
+    collect(layout, &mut panes);
+    panes.sort_unstable();
+    panes
 }
 
 /// Why a Chatterino regex can't be used, or `None` when Rust `regex` accepts it.
@@ -2519,7 +2538,11 @@ mod tests {
 
     #[test]
     fn chatterino_import_layout_key_ignores_order_case_and_placeholders() {
-        let layout = SplitNode::split(
+        let pane = |channel: &str, filters: &[&str]| {
+            let filters = filters.iter().map(|id| id.to_string()).collect();
+            (channel.to_string(), filters)
+        };
+        let mut layout = SplitNode::split(
             SplitOrientation::Vertical,
             vec![
                 SplitNode::leaf("Forsen".to_string()),
@@ -2528,6 +2551,15 @@ mod tests {
             ],
             vec![0.3, 0.3, 0.4],
         );
-        assert_eq!(layout_channel_key(&layout), ["alice", "forsen"]);
+        assert_eq!(
+            layout_pane_key(&layout),
+            [pane("alice", &[]), pane("forsen", &[])]
+        );
+
+        layout.set_filters_at_path(&[0], vec!["subs".to_string(), "mods".to_string()]);
+        assert_eq!(
+            layout_pane_key(&layout),
+            [pane("alice", &[]), pane("forsen", &["mods", "subs"])]
+        );
     }
 }

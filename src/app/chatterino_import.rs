@@ -18,7 +18,7 @@ use crate::components::ui::{ButtonExt, button_hover};
 use crate::state::TabState;
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
-use echo_core::chatterino_import::layout_channel_key;
+use echo_core::chatterino_import::layout_pane_key;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::collections::HashSet;
@@ -45,7 +45,7 @@ impl EchoApp {
             && !staged.tabs.is_empty()
             && current_tabs
                 .iter()
-                .all(|tab| layout_channel_key(&tab.layout).is_empty());
+                .all(|tab| layout_pane_key(&tab.layout).is_empty());
         if replaces_starter {
             staged.tab_mode = TabImportMode::Replace;
         }

@@ -18,8 +18,7 @@ pub use echo_core::chatterino_import::{
     ImportSelection, SkippedItem, TabImportMode,
 };
 use echo_core::chatterino_import::{
-    Platform, default_roots, discover, layout_channel_key, load_plan, mod_button_key,
-    settings_dir_for,
+    Platform, default_roots, discover, layout_pane_key, load_plan, mod_button_key, settings_dir_for,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -377,35 +376,6 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
         }
     }
 
-    if selection.includes(ImportGroup::Tabs) {
-        let existing: HashSet<Vec<String>> = match selection.tab_mode {
-            TabImportMode::Append => current_tabs
-                .iter()
-                .map(|tab| layout_channel_key(&tab.layout))
-                .collect(),
-            TabImportMode::Replace => HashSet::new(),
-        };
-        let mut imported_keys = HashSet::new();
-        for imported in &plan.tabs {
-            let key = layout_channel_key(&imported.layout);
-            if existing.contains(&key) {
-                outcome.already_present[ImportGroup::Tabs.index()] += 1;
-                continue;
-            }
-            if !imported_keys.insert(key) {
-                outcome.repeated[ImportGroup::Tabs.index()] += 1;
-                continue;
-            }
-            let mut tab = TabState::with_layout(imported.layout.with_fresh_split_ids());
-            tab.custom_title = imported.title.clone();
-            tab.highlights_enabled = imported.highlights_enabled;
-            if imported.selected {
-                selected_tab = Some(tabs.len());
-            }
-            tabs.push(tab);
-        }
-    }
-
     if selection.includes(ImportGroup::Highlights) {
         let existing = settings::get_highlight_rules();
         for imported in &plan.highlights {
@@ -562,15 +532,44 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
             .find(|filter| filter.split_only && filter.expression.trim() == imported.expression)
             .map(|filter| filter.id.clone())
     };
-    for tab in &mut tabs {
-        if !tab.layout.filters_all(&|id| echo_filter(id).is_some()) {
-            outcome.skipped.push(SkippedItem {
-                group: Some(ImportGroup::Tabs),
-                item: tab.display_title(),
-                reason: "has a split filter that wasn't imported".to_string(),
-            });
+
+    if selection.includes(ImportGroup::Tabs) {
+        let existing: HashSet<_> = match selection.tab_mode {
+            TabImportMode::Append => current_tabs
+                .iter()
+                .map(|tab| layout_pane_key(&tab.layout))
+                .collect(),
+            TabImportMode::Replace => HashSet::new(),
+        };
+        let mut imported_keys = HashSet::new();
+        for imported in &plan.tabs {
+            let mut layout = imported.layout.with_fresh_split_ids();
+            let lost_filter = !layout.filters_all(&|id| echo_filter(id).is_some());
+            layout.map_filters(&echo_filter);
+            let key = layout_pane_key(&layout);
+            if existing.contains(&key) {
+                outcome.already_present[ImportGroup::Tabs.index()] += 1;
+                continue;
+            }
+            if !imported_keys.insert(key) {
+                outcome.repeated[ImportGroup::Tabs.index()] += 1;
+                continue;
+            }
+            let mut tab = TabState::with_layout(layout);
+            tab.custom_title = imported.title.clone();
+            tab.highlights_enabled = imported.highlights_enabled;
+            if lost_filter {
+                outcome.skipped.push(SkippedItem {
+                    group: Some(ImportGroup::Tabs),
+                    item: tab.display_title(),
+                    reason: "has a split filter that wasn't imported".to_string(),
+                });
+            }
+            if imported.selected {
+                selected_tab = Some(tabs.len());
+            }
+            tabs.push(tab);
         }
-        Arc::make_mut(&mut tab.layout).map_filters(&echo_filter);
     }
 
     if selection.includes(ImportGroup::Nicknames) {
@@ -813,38 +812,44 @@ mod tests {
     use echo_core::chatterino_import::{ImportedFilter, ImportedTab};
     use echo_core::workspace::SplitNode;
 
-    #[test]
-    fn imported_splits_keep_their_filters_under_echo_ids() {
-        let tab = |channel: &str, filters: &[&str]| {
-            let mut layout = SplitNode::leaf(channel.to_string());
-            let ids = filters.iter().map(|id| id.to_string()).collect();
-            layout.set_filters_at_path(&[], ids);
-            ImportedTab {
-                title: Some(channel.to_string()),
-                selected: false,
-                highlights_enabled: true,
-                from_popup: false,
-                layout,
-            }
-        };
+    fn tab(channel: &str, filters: &[&str]) -> ImportedTab {
+        let mut layout = SplitNode::leaf(channel.to_string());
+        let ids = filters.iter().map(|id| id.to_string()).collect();
+        layout.set_filters_at_path(&[], ids);
+        ImportedTab {
+            title: Some(channel.to_string()),
+            selected: false,
+            highlights_enabled: true,
+            from_popup: false,
+            layout,
+        }
+    }
+
+    /// An import of `tabs` and the one filter they can use, `theirs`.
+    fn request(tabs: Vec<ImportedTab>) -> ImportRequest {
         let plan = ImportPlan {
             filters: vec![ImportedFilter {
                 id: "theirs".to_string(),
                 name: "Imported subs".to_string(),
                 expression: "author.subbed && message.length > 3".to_string(),
             }],
-            tabs: vec![
-                tab("alpha", &["theirs"]),
-                tab("bravo", &["unreadable", "theirs"]),
-                tab("charlie", &[]),
-            ],
+            tabs,
             ..ImportPlan::default()
         };
-        let mut request = ImportRequest {
+        ImportRequest {
             plan: Arc::new(plan),
             selection: ImportSelection::default(),
             replace_confirmed: false,
-        };
+        }
+    }
+
+    #[test]
+    fn imported_splits_keep_their_filters_under_echo_ids() {
+        let mut request = request(vec![
+            tab("alpha", &["theirs"]),
+            tab("bravo", &["unreadable", "theirs"]),
+            tab("charlie", &[]),
+        ]);
 
         let staged = stage(&request, &[]);
         let [filter] = staged.collections.filters.as_slice() else {
@@ -869,5 +874,35 @@ mod tests {
         assert!(staged.collections.filters.is_empty());
         assert!(staged.tabs[0].layout.filters_at_path(&[]).is_empty());
         assert_eq!(staged.outcome.skipped.len(), 2);
+    }
+
+    #[test]
+    fn tabs_of_one_channel_with_different_filters_are_not_duplicates() {
+        let mut request = request(vec![
+            tab("alpha", &[]),
+            tab("alpha", &["theirs"]),
+            tab("Alpha", &["theirs"]),
+        ]);
+        let tabs = ImportGroup::Tabs.index();
+        let filtered =
+            |staged: &StagedImport, tab: usize| staged.tabs[tab].layout.filters_at_path(&[]).len();
+
+        let staged = stage(&request, &[]);
+        assert_eq!(staged.tabs.len(), 2);
+        assert_eq!((filtered(&staged, 0), filtered(&staged, 1)), (0, 1));
+        assert_eq!(staged.outcome.repeated[tabs], 1);
+
+        // Echo already has the plain tab.
+        let plain = [TabState::with_layout(SplitNode::leaf("alpha".to_string()))];
+        let staged = stage(&request, &plain);
+        assert_eq!(staged.tabs.len(), 1);
+        assert_eq!(filtered(&staged, 0), 1);
+        assert_eq!(staged.outcome.already_present[tabs], 1);
+
+        // Without the filter both tabs show the same rows.
+        request.selection.set(ImportGroup::Filters, false);
+        let staged = stage(&request, &[]);
+        assert_eq!(staged.tabs.len(), 1);
+        assert_eq!(staged.outcome.repeated[tabs], 2);
     }
 }
