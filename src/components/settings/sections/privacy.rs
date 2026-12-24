@@ -504,23 +504,3 @@ fn streamer_mode_status_value(status: StreamerModeStatus) -> &'static str {
         StreamerModeStatus::Disabled => "disabled",
     }
 }
-
-/// Delete the persisted message history cache and report the outcome as a
-/// toast. Runs once the user confirms `UiAction::ConfirmClearMessageCache`.
-pub(crate) fn clear_message_cache() {
-    match crate::backend::history_cache::clear_history_cache() {
-        Ok(removed) => {
-            crate::log_ui!(info, removed, "Cleared message history cache");
-            crate::backend::push_ui_action(crate::backend::UiAction::ShowSuccessToast {
-                message: "Message cache cleared".to_string(),
-                detail: Some(format!("Removed {removed} persisted history cache file(s)")),
-            });
-        }
-        Err(error) => {
-            crate::backend::push_ui_action(crate::backend::UiAction::ShowWarningToast {
-                message: "Couldn't clear the message cache".to_string(),
-                detail: Some(error),
-            });
-        }
-    }
-}

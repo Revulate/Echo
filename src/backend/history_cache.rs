@@ -989,44 +989,39 @@ pub fn load_channel_history(channel: &str, tokenize: bool) -> Vec<ChatMessage> {
     messages
 }
 
-/// Remove persisted local message history cache files.
-pub fn clear_history_cache() -> Result<usize, String> {
+/// Remove persisted local message history cache files. A file that cannot be
+/// removed is counted and skipped. Waits for running history and log work, so
+/// call it off the UI thread.
+pub fn clear_history_cache() -> Result<ClearedFiles, String> {
     let _io_guard = history_cache_io_guard();
     HISTORY_CACHE_CLEAR_AFTER_MS.store(Utc::now().timestamp_millis(), Ordering::Relaxed);
     PERSISTED_HISTORY_VERSIONS.lock_or_recover().clear();
 
-    let Some(history_dir) = history_dir_path() else {
-        return Ok(0);
+    match history_dir_path() {
+        Some(history_dir) => clear_history_cache_in(&history_dir),
+        None => Ok(ClearedFiles::default()),
+    }
+}
+
+fn clear_history_cache_in(history_dir: &Path) -> Result<ClearedFiles, String> {
+    let mut cleared = ClearedFiles::default();
+    let Some(entries) = read_dir_if_exists(history_dir)? else {
+        return Ok(cleared);
     };
 
-    if !history_dir.exists() {
-        return Ok(0);
-    }
-
-    let entries = std::fs::read_dir(&history_dir)
-        .map_err(|e| format!("Failed to read history cache directory: {e}"))?;
-    let mut removed = 0usize;
-
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("Failed to inspect history cache entry: {e}"))?;
+    for entry in entries.flatten() {
+        let is_cache_file = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.ends_with(".bin.zst") || name.ends_with(".bin.zst.tmp"));
         let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-
-        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-
-        if file_name.ends_with(".bin.zst") || file_name.ends_with(".bin.zst.tmp") {
-            std::fs::remove_file(&path)
-                .map_err(|e| format!("Failed to remove {}: {e}", path.display()))?;
-            removed += 1;
+        if is_cache_file && path.is_file() {
+            cleared.remove(&path);
         }
     }
 
-    crate::log_net!(info, "Cleared {} history cache files", removed);
-    Ok(removed)
+    crate::log_net!(info, "Cleared {} history cache files", cleared.removed);
+    Ok(cleared)
 }
 
 /// Save every channel whose cache file does not hold its current rows
@@ -1196,6 +1191,41 @@ mod tests {
         let cleared = clear_readable_logs_in(dir).expect("clear should work");
         assert_eq!((cleared.removed, cleared.failed), (3, 0));
         assert!(!first.exists() && !second.exists() && foreign.exists());
+    }
+
+    #[test]
+    fn clearing_the_history_cache_skips_a_file_it_cannot_remove() {
+        let directory = tempfile::tempdir().expect("temporary history directory should exist");
+        let dir = directory.path();
+        for name in [
+            "one.bin.zst",
+            "two.bin.zst",
+            "three.bin.zst.tmp",
+            "notes.txt",
+        ] {
+            std::fs::write(dir.join(name), b"x").expect("fixture should write");
+        }
+        // Windows refuses to remove a file another handle holds without delete
+        // sharing. Elsewhere removal succeeds, and only the counts differ.
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join("one.bin.zst"))
+                .expect("fixture should open")
+        };
+        let failed = usize::from(cfg!(windows));
+        let cleared = clear_history_cache_in(dir).expect("clear should finish");
+        assert_eq!((cleared.removed, cleared.failed), (3 - failed, failed));
+        assert!(!dir.join("two.bin.zst").exists());
+        assert!(dir.join("notes.txt").exists());
+
+        #[cfg(windows)]
+        drop(held);
+        let missing = clear_history_cache_in(&dir.join("missing")).expect("nothing to clear");
+        assert_eq!(missing, ClearedFiles::default());
     }
 
     #[test]

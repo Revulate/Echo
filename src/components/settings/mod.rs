@@ -23,7 +23,7 @@ pub mod settings_surface;
 pub mod widgets;
 
 pub(crate) use sections::{
-    cancel_all_settings_hotkey_captures, clear_message_cache, complete_settings_hotkey_capture,
+    cancel_all_settings_hotkey_captures, complete_settings_hotkey_capture,
     confirm_uploader_mapping, highlight_rule_editor_request, invalidate_logging_scan,
     reset_migrated_editor_drafts_after_settings_replace, reset_mod_buttons_to_defaults,
     resolve_uploader_status, uploader_confirmation_target,

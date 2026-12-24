@@ -152,7 +152,7 @@ fn open_external_link(url: &str, mode: backend::ui_actions::LinkOpenMode) {
 static CLEAR_FILES_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Run a clear action off the UI thread, then report it and refresh the
-/// logging section.
+/// logging section, which lists the log and history files.
 fn spawn_clear_files(
     clear: fn() -> Result<backend::history_cache::ClearedFiles, String>,
     success: &'static str,

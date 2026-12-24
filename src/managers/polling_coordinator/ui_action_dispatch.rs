@@ -468,7 +468,12 @@ fn dispatch_ui_action(
                 "Echo will delete the chat history it saved on disk for every channel.".to_string(),
                 "Clear cache",
                 Arc::new(|| {
-                    crate::components::settings::clear_message_cache();
+                    spawn_clear_files(
+                        backend::history_cache::clear_history_cache,
+                        "Message cache cleared",
+                        "history cache",
+                        "Couldn't clear the message cache",
+                    );
                 }),
             );
         }
