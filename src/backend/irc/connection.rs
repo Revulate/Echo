@@ -1659,8 +1659,19 @@ async fn connect_and_listen_inner(
                 }
                 if let Some(channel) = msg.channel_login.as_deref() {
                     let channel = channel.to_lowercase();
-                    if msg.message_id.as_deref() == Some("msg_channel_suspended") {
-                        crate::backend::twitch_api::note_channel_suspended(&channel);
+                    match msg.message_id.as_deref() {
+                        Some("msg_channel_suspended") => {
+                            crate::backend::twitch_api::note_channel_suspended(&channel);
+                        }
+                        // `/me` messages go out over IRC.
+                        Some(code)
+                            if crate::backend::ui_actions::composer_send::is_held_for_review(
+                                code,
+                            ) =>
+                        {
+                            crate::backend::eventsub::watch_held_message(&channel);
+                        }
+                        _ => {}
                     }
                 }
                 let text = msg.message_text.trim();

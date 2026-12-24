@@ -445,6 +445,9 @@ async fn post_confirmed_helix_message(
                 &code,
                 &text,
             );
+            if crate::backend::ui_actions::composer_send::is_held_for_review(&code) {
+                crate::backend::eventsub::watch_held_message(channel_key);
+            }
         });
     }
     let message_id = accepted_helix_chat_message_id(response)?;

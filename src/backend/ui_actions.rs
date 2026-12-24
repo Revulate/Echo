@@ -661,6 +661,18 @@ static PENDING_FAILED_SENDS: LazyLock<RwLock<Vec<PendingFailedSend>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 static PENDING_COMPLETED_SENDS: LazyLock<RwLock<Vec<PendingCompletedSend>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
+/// Channels where moderators decided about a message of the user's.
+static PENDING_HELD_MESSAGE_DECISIONS: LazyLock<RwLock<Vec<String>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+pub fn push_pending_held_message_decision(channel: String) {
+    enqueue(&PENDING_HELD_MESSAGE_DECISIONS, channel);
+    crate::managers::frame_rate_controller::record_activity();
+}
+
+pub fn drain_pending_held_message_decisions() -> Vec<String> {
+    drain(&PENDING_HELD_MESSAGE_DECISIONS)
+}
 
 pub fn push_pending_completed_send(completed: PendingCompletedSend) {
     enqueue(&PENDING_COMPLETED_SENDS, completed);

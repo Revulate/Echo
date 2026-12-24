@@ -44,6 +44,7 @@ impl EchoApp {
         processed |= self.drain_confirmed_file_uploads(cx);
         processed |= self.drain_completed_sends(cx);
         processed |= self.drain_failed_sends(cx);
+        processed |= self.drain_held_message_decisions(cx);
         processed |= self.drain_uploaded_links(cx);
         processed |= self.drain_mentions(cx);
         processed |= self.drain_open_new_tab_request(cx);
@@ -256,6 +257,22 @@ impl EchoApp {
                 "Target changed",
                 cx,
             );
+        }
+
+        processed
+    }
+
+    /// Take back the hold notice of composers whose message was decided on.
+    fn drain_held_message_decisions(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut processed = false;
+        for channel in backend::ui_actions::drain_pending_held_message_decisions() {
+            processed = true;
+            let cleared = self
+                .chat_input_renderer
+                .update(cx, |renderer, cx| renderer.clear_held_notices(&channel, cx));
+            for split_id in cleared {
+                self.notify_split_leaf(split_id, cx);
+            }
         }
 
         processed

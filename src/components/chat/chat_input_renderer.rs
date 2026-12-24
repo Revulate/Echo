@@ -620,6 +620,27 @@ impl ChatInputRenderer {
         cx.notify();
     }
 
+    /// Drop the hold notice from every composer of `channel`, returning the
+    /// splits that showed it.
+    pub(crate) fn clear_held_notices(
+        &mut self,
+        channel: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<SplitId> {
+        let account = backend::ui_actions::composer_account();
+        let cleared: Vec<_> = self
+            .send_feedback
+            .iter_mut()
+            .filter_map(|(split_id, state)| {
+                (state.matches(channel, &account) && state.clear_held_notice()).then_some(*split_id)
+            })
+            .collect();
+        if !cleared.is_empty() {
+            cx.notify();
+        }
+        cleared
+    }
+
     pub(crate) fn begin_send(
         &mut self,
         split_id: SplitId,

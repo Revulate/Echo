@@ -43,8 +43,11 @@ use super::components::event_notification::{
     TwitchEventType, push_event, update_active_prediction,
 };
 
+mod held_message;
 mod moderate;
 mod notification;
+
+pub(crate) use held_message::watch_held_message;
 
 /// EventSub WebSocket URL with extended keepalive timeout
 /// Default is 10s which is too short for initial subscription setup.
@@ -80,6 +83,8 @@ enum SubscriptionCondition {
     Broadcaster,
     RaidToBroadcaster,
     Moderator,
+    /// The signed-in user as a chatter in the channel.
+    User,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -326,6 +331,15 @@ const CHANNEL_MODERATE_SPEC: SubscriptionSpec = SubscriptionSpec {
     relation: SubscriptionRelation::ModeratorOrBroadcaster,
 };
 
+/// Requested only while one of the user's messages awaits review.
+const HELD_MESSAGE_SPEC: SubscriptionSpec = SubscriptionSpec {
+    sub_type: held_message::USER_MESSAGE_UPDATE,
+    version: "1",
+    condition: SubscriptionCondition::User,
+    scopes: &["user:read:chat"],
+    relation: SubscriptionRelation::Any,
+};
+
 const MODERATOR_EVENTSUB_SPECS: &[SubscriptionSpec] = &[
     // Twitch accepts these two only from the broadcaster.
     SubscriptionSpec {
@@ -405,12 +419,14 @@ const MODERATOR_EVENTSUB_SPECS: &[SubscriptionSpec] = &[
 fn selected_specs(
     is_broadcaster: bool,
     is_moderator: bool,
+    held_message_waiting: bool,
     has_any_scope: impl Fn(&[&str]) -> bool,
 ) -> Vec<SubscriptionSpec> {
     std::iter::once(&CHANNEL_MODERATE_SPEC)
         .chain(PUBLIC_EVENTSUB_SPECS)
         .chain(BROADCASTER_EVENTSUB_SPECS)
         .chain(MODERATOR_EVENTSUB_SPECS)
+        .chain(held_message_waiting.then_some(&HELD_MESSAGE_SPEC))
         .copied()
         .filter(|spec| {
             let relation_allowed = match spec.relation {
@@ -1489,6 +1505,9 @@ impl EventSubClient {
         if self.handle_channel_status_notification(payload) {
             return Ok(());
         }
+        if payload.subscription.sub_type == held_message::USER_MESSAGE_UPDATE {
+            return held_message::handle_update(&payload.event);
+        }
 
         let event = if payload.subscription.sub_type == moderate::CHANNEL_MODERATE {
             match moderate::parse(&payload.event, sent_at)? {
@@ -1722,9 +1741,12 @@ impl EventSubClient {
             return Ok(SubscriptionAttemptOutcome::Complete);
         }
 
-        let subscription_types = selected_specs(is_broadcaster, is_moderator, |scopes| {
-            authorization.has_any_scope(scopes)
-        });
+        let subscription_types = selected_specs(
+            is_broadcaster,
+            is_moderator,
+            held_message::is_waiting(channel_name),
+            |scopes| authorization.has_any_scope(scopes),
+        );
         let moderate_selected = subscription_types
             .iter()
             .any(|spec| spec.sub_type == moderate::CHANNEL_MODERATE);
@@ -1805,6 +1827,15 @@ impl EventSubClient {
                     serde_json::json!({
                         "broadcaster_user_id": broadcaster_user_id,
                         "moderator_user_id": moderator_user_id
+                    })
+                }
+                SubscriptionCondition::User => {
+                    let Some(user_id) = authorization_user_id else {
+                        continue;
+                    };
+                    serde_json::json!({
+                        "broadcaster_user_id": broadcaster_user_id,
+                        "user_id": user_id
                     })
                 }
                 SubscriptionCondition::Broadcaster => {
@@ -2100,6 +2131,7 @@ pub fn reset_for_auth_change(reason: &str) {
 
     PENDING_SUBSCRIPTIONS.lock_or_recover().clear();
     SUBSCRIPTION_RETRIES.lock_or_recover().clear();
+    held_message::forget_all();
     EVENTSUB_CLIENT
         .channel_to_broadcaster
         .write_or_recover()
@@ -2654,6 +2686,7 @@ pub fn release_open_channel(channel_name: &str) {
         .lock_or_recover()
         .retain(|(channel, _)| channel != &channel_lower);
     clear_subscription_retry(&channel_lower);
+    held_message::forget_channel(&channel_lower);
     let subscription_ids =
         EVENTSUB_CLIENT.take_channel_subscription_ids(&channel_lower, broadcaster_id.as_deref());
     if subscription_ids.is_empty() {
@@ -2731,8 +2764,9 @@ pub fn subscribe_channel(channel_name: &str, broadcaster_user_id: &str) {
     wake_supervisor();
 }
 
-/// Re-evaluate capability-gated subscriptions when IRC USERSTATE establishes
-/// that the signed-in account is a moderator for an already-open channel.
+/// Re-evaluate the subscriptions of an already-open channel, when IRC USERSTATE
+/// establishes that the signed-in account moderates it or AutoMod held one of
+/// its messages there.
 pub fn refresh_channel_authorization(channel_name: &str) {
     let channel_lower = channel_name.to_lowercase();
     let broadcaster_id = DESIRED_SUBSCRIPTIONS
@@ -2971,7 +3005,7 @@ mod tests {
         is_moderator: bool,
         granted: &[&[&str]],
     ) -> Vec<&'static str> {
-        selected_specs(is_broadcaster, is_moderator, |scopes| {
+        selected_specs(is_broadcaster, is_moderator, false, |scopes| {
             scopes.is_empty()
                 || scopes
                     .iter()
@@ -3009,6 +3043,25 @@ mod tests {
 
         let viewer = selected(false, false, &full);
         assert_eq!(viewer.len(), PUBLIC_EVENTSUB_SPECS.len());
+    }
+
+    #[test]
+    fn the_held_message_topic_is_requested_only_while_one_waits() {
+        let last = |waiting| {
+            selected_specs(false, false, waiting, |scopes| {
+                scopes.is_empty() || scopes.contains(&"user:read:chat")
+            })
+            .last()
+            .map(|spec| (spec.sub_type, spec.condition))
+        };
+        assert_eq!(
+            last(true),
+            Some((
+                "channel.chat.user_message_update",
+                SubscriptionCondition::User
+            ))
+        );
+        assert_ne!(last(false), last(true));
     }
 
     #[test]

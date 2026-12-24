@@ -43,6 +43,15 @@ impl ComposerSendState {
         self.notice = None;
     }
 
+    /// Drop the hold notice once moderators decided. Returns whether it showed.
+    pub fn clear_held_notice(&mut self) -> bool {
+        let held = self.notice.as_deref() == Some(HELD_NOTICE);
+        if held {
+            self.notice = None;
+        }
+        held
+    }
+
     pub fn finish(&mut self, id: u64, notice: Option<String>) -> bool {
         if !self.pending.remove(&id) {
             return false;
@@ -80,9 +89,19 @@ impl ComposerSendState {
     }
 }
 
+const HELD_NOTICE: &str = "Held for moderator review — don’t resend";
+
+/// Whether `code` rejects a message because AutoMod held it. Helix and IRC
+/// each have their own.
+pub fn is_held_for_review(code: &str) -> bool {
+    ["automod_held", "msg_rejected"]
+        .iter()
+        .any(|held| code.trim().eq_ignore_ascii_case(held))
+}
+
 pub fn rejection_reason(code: &str, fallback: &str) -> String {
-    if code.trim().eq_ignore_ascii_case("automod_held") {
-        return "Held for moderator review — don’t resend".to_string();
+    if is_held_for_review(code) {
+        return HELD_NOTICE.to_string();
     }
 
     let mut words = fallback.split_whitespace();
@@ -407,5 +426,25 @@ fn next_second(remaining: Duration) -> Duration {
         Duration::from_secs(1)
     } else {
         Duration::from_nanos(remaining.subsec_nanos().into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_decision_clears_only_the_hold_notice() {
+        let mut state = ComposerSendState::new("host".to_string(), None);
+        for code in ["automod_held", "msg_rejected"] {
+            state.set_notice(rejection_reason(code, "Not sent."));
+            assert!(state.clear_held_notice(), "{code}");
+            assert_eq!(state.notice(), None);
+        }
+
+        state.set_notice(rejection_reason("msg_duplicate", "Already sent."));
+        assert!(!state.clear_held_notice());
+        assert_eq!(state.notice(), Some("Already sent."));
     }
 }

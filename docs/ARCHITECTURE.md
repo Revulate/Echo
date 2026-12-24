@@ -55,6 +55,8 @@ flowchart TD
     the surfacing policy in `eventsub/notification.rs`. `eventsub/moderate.rs`
     decodes `channel.moderate`, which needs scopes older logins lack; without
     them the narrower topics it covers are requested instead.
+    `eventsub/held_message.rs` asks for the decision about the user's own
+    message, only in a channel where AutoMod held one.
     `live_alerts.rs` polls Helix for the channels on the go-live alert list,
     open or not, only while that list has entries.
     `notifications.rs` shows desktop notifications from its own thread. On
