@@ -168,6 +168,14 @@ struct WatchingState {
     last_activity_at: Option<Instant>,
 }
 
+impl WatchingState {
+    fn watches(&self, channel: &str) -> bool {
+        self.channel
+            .as_deref()
+            .is_some_and(|watched| watched.eq_ignore_ascii_case(channel.trim_start_matches('#')))
+    }
+}
+
 impl Default for WatchingState {
     fn default() -> Self {
         Self {
@@ -255,6 +263,11 @@ pub fn is_watching_channel(channel: &str) -> bool {
 /// The normalized Twitch login currently selected by the extension or active-media fallback.
 pub fn current_channel() -> Option<String> {
     WATCHING_STATE.read_or_recover().channel.clone()
+}
+
+/// Whether `channel` is the one [`current_channel`] names, without copying it.
+pub fn is_current_channel(channel: &str) -> bool {
+    WATCHING_STATE.read_or_recover().watches(channel)
 }
 
 /// Temporarily provide a deterministic concrete channel to a disposable
@@ -1759,6 +1772,17 @@ fn delete_registry_registration(key_path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn watches_only_the_selected_channel() {
+        let mut state = WatchingState::default();
+        assert!(!state.watches(""));
+        assert!(!state.watches("alpha"));
+        state.channel = Some("alpha".to_string());
+        assert!(state.watches("Alpha"));
+        assert!(state.watches("#alpha"));
+        assert!(!state.watches("beta"));
+    }
 
     #[test]
     fn media_session_updates_channel_until_extension_is_authoritative() {

@@ -481,10 +481,12 @@ pub fn test_highlight_sample(sample: &HighlightSample) -> HighlightTestOutcome {
         author_login: sender_login.clone(),
         badges: super::irc::badge_names_for_filter(badge_names.iter().copied()),
         channel_name: channel.clone(),
-        is_sub: badge_names.contains(&"subscriber"),
+        is_sub: badge_names
+            .iter()
+            .any(|name| super::irc::is_subscriber_badge_name(name)),
         is_action,
         is_highlighted: highlighted,
-        channel_watching: true,
+        channel_watching: super::browser_watching::is_current_channel(&channel),
         channel_live: super::bridge::get_cached_channel_live_status(&channel),
         ..Default::default()
     };

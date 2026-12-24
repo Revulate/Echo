@@ -55,11 +55,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         (None, Some(content)) => content.to_string(),
         (None, None) => unreachable!("empty USERNOTICE returned above"),
     };
-    let sub_length = msg
-        .badge_info
-        .iter()
-        .find(|badge| badge.name == "subscriber")
-        .and_then(|badge| badge.version.parse().ok());
+    let sub_length = subscriber_months(&msg.badge_info);
     let bits_amount = tag_value("msg-param-threshold")
         .and_then(|value| value.parse::<u32>().ok())
         .unwrap_or(0);
@@ -93,8 +89,12 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         channel_name: msg.channel_login.clone(),
         bits_amount,
         sub_length,
-        is_sub: msg.badges.iter().any(|badge| badge.name == "subscriber")
-            || source_badge_names.contains(&"subscriber"),
+        is_sub: msg
+            .badges
+            .iter()
+            .map(|badge| badge.name.as_str())
+            .chain(source_badge_names.iter().copied())
+            .any(is_subscriber_badge_name),
         is_announcement: matches!(
             highlight_type.as_ref(),
             Some(HighlightType::Announcement { .. })
@@ -104,7 +104,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         is_cheer: matches!(highlight_type.as_ref(), Some(HighlightType::BitsBadge)),
         is_sub_message: matches!(highlight_type.as_ref(), Some(HighlightType::Subscription)),
         is_watch_streak: matches!(highlight_type.as_ref(), Some(HighlightType::WatchStreak)),
-        channel_watching: true,
+        channel_watching: crate::backend::browser_watching::is_current_channel(&msg.channel_login),
         channel_live: crate::backend::bridge::get_cached_channel_live_status(&msg.channel_login),
         ..Default::default()
     };

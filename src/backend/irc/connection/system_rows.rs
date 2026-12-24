@@ -299,7 +299,7 @@ pub(super) fn generic_system_message_filter_highlight(
         event_status: system_message_filter_status(msg_type).to_string(),
         event_detail: system_message_filter_detail(msg_type, text),
         is_system: true,
-        channel_watching: true,
+        channel_watching: crate::backend::browser_watching::is_current_channel(channel),
         channel_live: crate::backend::bridge::get_cached_channel_live_status(channel),
         ..Default::default()
     };

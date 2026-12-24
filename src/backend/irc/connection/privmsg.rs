@@ -335,11 +335,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     let reply_parent_msg_body = privmsg_tag_owned(&msg, "reply-parent-msg-body");
     let is_reply = reply_parent_msg_id.is_some();
 
-    let sub_length: Option<u32> = msg
-        .badge_info
-        .iter()
-        .find(|b| b.name == "subscriber")
-        .and_then(|b| b.version.parse().ok());
+    let sub_length = subscriber_months(&msg.badge_info);
     let bits_amount = privmsg_tag(&msg, "bits")
         .and_then(|value| value.parse::<u32>().ok())
         .unwrap_or(0);
@@ -409,6 +405,15 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         false
     };
 
+    // Best effort for filters: the EventSub notice may arrive after this
+    // message, and then only the row's flags are updated. Taken before the
+    // filters run so a message they hide leaves no entry behind.
+    let pending_suspicious = take_pending_suspicious_flags(&msg.channel_login, &msg.message_id);
+    let (is_suspicious_user, is_restricted, is_monitored) = match pending_suspicious {
+        Some((restricted, monitored)) => (true, restricted, monitored),
+        None => (false, false, false),
+    };
+
     let exclude_self_from_filters =
         crate::backend::settings::get_exclude_user_messages_from_filter()
             && sender_login.eq_ignore_ascii_case(&username);
@@ -432,10 +437,12 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             bits_amount,
             reward_id: reward_id.clone(),
             sub_length,
-            is_sub: msg.badges.iter().any(|b| b.name == "subscriber")
-                || source_badge_pairs
-                    .iter()
-                    .any(|&(name, _)| name == "subscriber"),
+            is_sub: msg
+                .badges
+                .iter()
+                .map(|b| b.name.as_str())
+                .chain(source_badge_pairs.iter().map(|&(name, _)| name))
+                .any(is_subscriber_badge_name),
             is_first_msg,
             is_returning_chatter,
             is_action,
@@ -451,7 +458,11 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             is_reward_message,
             is_elevated_message,
             is_hype_chat,
-            channel_watching: true,
+            is_restricted,
+            is_monitored,
+            channel_watching: crate::backend::browser_watching::is_current_channel(
+                &msg.channel_login,
+            ),
             channel_live: crate::backend::bridge::get_cached_channel_live_status(
                 &msg.channel_login,
             ),
@@ -534,11 +545,6 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     );
     let highlight_type = highlight_decision.highlight_type.take();
     let is_similar_dim = highlight_decision.is_similar_dim;
-    let pending_suspicious = take_pending_suspicious_flags(&msg.channel_login, &msg.message_id);
-    let (is_suspicious_user, is_restricted, is_monitored) = match pending_suspicious {
-        Some((restricted, monitored)) => (true, restricted, monitored),
-        None => (false, false, false),
-    };
 
     let reply = match (reply_parent_msg_id, reply_parent_user_login) {
         (Some(parent_id), Some(parent_user)) => Some(ReplyInfo {
@@ -777,6 +783,19 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     );
 }
 
+/// Founders are subscribers; Twitch gives them this badge instead.
+pub(crate) fn is_subscriber_badge_name(name: &str) -> bool {
+    matches!(name, "subscriber" | "founder")
+}
+
+/// Months subscribed, from the `badge-info` tag.
+pub(super) fn subscriber_months(badge_info: &[twitch_irc::message::Badge]) -> Option<u32> {
+    ["subscriber", "founder"]
+        .iter()
+        .find_map(|name| badge_info.iter().find(|badge| badge.name == *name))
+        .and_then(|badge| badge.version.parse().ok())
+}
+
 pub(crate) fn badge_names_for_filter<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut badges: Vec<String> = Vec::new();
     let mut has_moderator = false;
@@ -809,8 +828,40 @@ pub(crate) fn badge_names_for_filter<'a>(names: impl IntoIterator<Item = &'a str
 
 #[cfg(test)]
 mod tests {
-    use super::strip_reply_mention;
+    use super::{is_subscriber_badge_name, strip_reply_mention, subscriber_months};
     use core::prelude::v1::test;
+    use twitch_irc::message::{IRCMessage, PrivmsgMessage};
+
+    fn privmsg(badge_info: &str, badges: &str) -> PrivmsgMessage {
+        let raw = format!(
+            "@badge-info={badge_info};badges={badges};color=;display-name=Viewer;emotes=;\
+             id=7a1f6b1e-0000-4000-8000-000000000001;room-id=1;tmi-sent-ts=1700000000000;\
+             user-id=2 :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #channel :hi"
+        );
+        PrivmsgMessage::try_from(IRCMessage::parse(&raw).expect("valid IRC line"))
+            .expect("valid PRIVMSG")
+    }
+
+    #[test]
+    fn founders_count_as_subscribers_with_their_months() {
+        let is_sub = |message: &PrivmsgMessage| {
+            message
+                .badges
+                .iter()
+                .any(|badge| is_subscriber_badge_name(&badge.name))
+        };
+        let founder = privmsg("founder/14", "founder/0,premium/1");
+        assert_eq!(subscriber_months(&founder.badge_info), Some(14));
+        assert!(is_sub(&founder));
+
+        let subscriber = privmsg("subscriber/7", "moderator/1,subscriber/6");
+        assert_eq!(subscriber_months(&subscriber.badge_info), Some(7));
+        assert!(is_sub(&subscriber));
+
+        let viewer = privmsg("", "vip/1");
+        assert_eq!(subscriber_months(&viewer.badge_info), None);
+        assert!(!is_sub(&viewer));
+    }
 
     #[test]
     fn strips_only_the_parent_mention_from_a_reply() {

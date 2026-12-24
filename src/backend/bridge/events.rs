@@ -928,7 +928,7 @@ fn event_filter_context(
         is_monitored: status.eq_ignore_ascii_case("active_monitoring")
             || status.eq_ignore_ascii_case("monitored"),
         is_sub_message,
-        channel_watching: true,
+        channel_watching: crate::backend::browser_watching::is_current_channel(&event.channel),
         channel_live,
         ..Default::default()
     }

@@ -408,7 +408,7 @@ pub(super) fn moderation_row_filter_verdict(
         event_reason: event_reason.to_string(),
         event_source: "irc".to_string(),
         is_system: true,
-        channel_watching: true,
+        channel_watching: crate::backend::browser_watching::is_current_channel(channel),
         channel_live: crate::backend::bridge::get_cached_channel_live_status(channel),
         ..Default::default()
     };

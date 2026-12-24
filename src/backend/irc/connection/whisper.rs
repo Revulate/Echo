@@ -26,7 +26,6 @@ pub(super) async fn process_whisper_message(msg: twitch_irc::message::WhisperMes
         is_action,
         is_whisper: true,
         is_highlighted: true,
-        channel_watching: true,
         ..Default::default()
     };
 
