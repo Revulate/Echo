@@ -45,6 +45,9 @@ pub struct ThreadViewerState {
     pub is_open: bool,
     /// ID of the root message (the one being viewed in thread context)
     pub root_message_id: Option<String>,
+    /// Id of the thread's first message, kept from when the thread was first
+    /// collected: the rows that tell it may not stay retained.
+    pub thread_root_id: Option<String>,
     /// Channel where the thread exists
     pub channel: Option<String>,
     /// Position on screen
@@ -66,6 +69,7 @@ impl ThreadViewerState {
     pub fn close(&mut self) {
         Openable::close(self);
         self.root_message_id = None;
+        self.thread_root_id = None;
         self.channel = None;
     }
 }
@@ -112,9 +116,9 @@ pub struct ThreadViewer {
 type ThreadRefreshGate = (u64, crate::backend::settings::DeletedMessageMode);
 
 impl ThreadViewer {
-    pub fn new(state: ThreadViewerState) -> Self {
+    pub fn new(mut state: ThreadViewerState) -> Self {
         let refresh_gate = Some(Self::refresh_gate_key());
-        let thread_messages = Self::fetch_thread_messages(&state);
+        let thread_messages = Self::fetch_thread_messages(&mut state);
         let mut viewer = Self {
             state,
             thread_messages,
@@ -144,7 +148,9 @@ impl ThreadViewer {
         self.state.is_open
     }
 
-    fn fetch_thread_messages(state: &ThreadViewerState) -> Vec<ChatMessage> {
+    /// The retained rows of the viewed thread. The first time there are any,
+    /// `state` takes note of the thread's root.
+    fn fetch_thread_messages(state: &mut ThreadViewerState) -> Vec<ChatMessage> {
         let Some(ref msg_id) = state.root_message_id else {
             return Vec::new();
         };
@@ -154,7 +160,12 @@ impl ThreadViewer {
 
         let all_messages =
             backend::get_messages(channel, crate::config::MAX_CACHED_MESSAGES as u32);
-        let mut thread_msgs = Self::collect_retained_thread(&all_messages, msg_id);
+        let Some((root_id, mut thread_msgs)) =
+            Self::collect_retained_thread(&all_messages, msg_id, state.thread_root_id.as_deref())
+        else {
+            return Vec::new();
+        };
+        state.thread_root_id = Some(root_id);
         if matches!(
             crate::backend::deleted_message_display::action_for_deleted_message_mode(
                 crate::backend::settings::get_deleted_message_mode(),
@@ -166,14 +177,16 @@ impl ThreadViewer {
         thread_msgs
     }
 
-    /// Every retained row of the thread the selected message belongs to: the
-    /// rows sharing its thread root, plus what the parent links of the retained
-    /// rows reach, for rows without a root id. A missing row in the middle, or
-    /// a selected message that is no longer retained, does not split the thread.
+    /// The root id and every retained row of the thread the selected message
+    /// belongs to: the rows sharing its thread root, plus what the parent links
+    /// of the retained rows reach, for rows without a root id. A missing row in
+    /// the middle does not split the thread, and with the `known_root` of an
+    /// earlier call neither does a selected message that is no longer retained.
     fn collect_retained_thread(
         all_messages: &[ChatMessage],
         selected_message_id: &str,
-    ) -> Vec<ChatMessage> {
+        known_root: Option<&str>,
+    ) -> Option<(String, Vec<ChatMessage>)> {
         let by_id: HashMap<&str, usize> = all_messages
             .iter()
             .enumerate()
@@ -181,15 +194,14 @@ impl ThreadViewer {
             .collect();
         let selected_index = by_id.get(selected_message_id).copied().or_else(|| {
             all_messages.iter().position(|message| {
-                message.reply.as_ref().is_some_and(|reply| {
-                    reply.parent_msg_id.as_ref() == selected_message_id
-                        || reply.root_id() == selected_message_id
-                })
+                known_root == Some(message.id.as_ref())
+                    || message.reply.as_ref().is_some_and(|reply| {
+                        reply.parent_msg_id.as_ref() == selected_message_id
+                            || reply.root_id() == selected_message_id
+                            || known_root == Some(reply.root_id())
+                    })
             })
-        });
-        let Some(selected_index) = selected_index else {
-            return Vec::new();
-        };
+        })?;
 
         let mut root_index = selected_index;
         let mut ancestor_indices = HashSet::new();
@@ -218,10 +230,12 @@ impl ThreadViewer {
         }
 
         let oldest = &all_messages[root_index];
-        let root_id = oldest
-            .reply
-            .as_ref()
-            .map_or(oldest.id.as_ref(), |reply| reply.root_id());
+        let root_id = known_root.unwrap_or_else(|| {
+            oldest
+                .reply
+                .as_ref()
+                .map_or(oldest.id.as_ref(), |reply| reply.root_id())
+        });
         let mut stack: Vec<usize> = all_messages
             .iter()
             .enumerate()
@@ -251,7 +265,7 @@ impl ThreadViewer {
 
         thread_messages.sort_by_key(|message| message.timestamp);
         thread_messages.dedup_by(|left, right| left.id == right.id);
-        thread_messages
+        Some((root_id.to_string(), thread_messages))
     }
 
     fn refresh_gate_key() -> ThreadRefreshGate {
@@ -264,16 +278,15 @@ impl ThreadViewer {
     /// Refresh thread messages from backend
     pub fn refresh(&mut self) {
         self.refresh_gate = Some(Self::refresh_gate_key());
-        self.thread_messages = Self::fetch_thread_messages(&self.state);
+        self.thread_messages = Self::fetch_thread_messages(&mut self.state);
         self.thread_followed = self.shown_thread_followed();
     }
 
     /// Id of the shown thread's first message.
     fn shown_thread_root(&self) -> Option<&str> {
-        self.thread_messages
-            .iter()
-            .find_map(|message| message.reply.as_ref())
-            .map(|reply| reply.root_id())
+        self.state
+            .thread_root_id
+            .as_deref()
             .or(self.state.root_message_id.as_deref())
     }
 
@@ -324,6 +337,7 @@ impl ThreadViewer {
     pub fn open_thread(&mut self, message_id: String, channel: String, x: f32, y: f32) {
         self.state.is_open = true;
         self.state.root_message_id = Some(message_id);
+        self.state.thread_root_id = None;
         self.state.channel = Some(channel);
         self.state.x = x;
         self.state.y = y;
@@ -2114,11 +2128,21 @@ mod tests {
         }
     }
 
+    fn collect(
+        rows: &[ChatMessage],
+        selected: &str,
+        known_root: Option<&str>,
+    ) -> Option<(String, Vec<String>)> {
+        ThreadViewer::collect_retained_thread(rows, selected, known_root).map(|(root, rows)| {
+            let ids = rows.iter().map(|message| message.id.to_string()).collect();
+            (root, ids)
+        })
+    }
+
     fn thread(rows: &[ChatMessage], selected: &str) -> Vec<String> {
-        ThreadViewer::collect_retained_thread(rows, selected)
-            .iter()
-            .map(|message| message.id.to_string())
-            .collect()
+        collect(rows, selected, None)
+            .map(|(_, ids)| ids)
+            .unwrap_or_default()
     }
 
     #[test]
@@ -2152,6 +2176,38 @@ mod tests {
         // The root scrolled out of the retained rows.
         assert_eq!(thread(&rows[2..], "root"), ["carol", "dave", "erin"]);
         assert!(thread(&rows, "unknown").is_empty());
+    }
+
+    #[test]
+    fn a_thread_outlives_the_reply_it_was_opened_on() {
+        let rows = [
+            row("root", 1, None),
+            row("bob", 2, Some(("root", None))),
+            // Nobody answers carol, whose thread the viewer shows.
+            row("carol", 3, Some(("bob", Some("root")))),
+            row("dave", 4, Some(("root", None))),
+            row("other", 5, None),
+            row("erin", 6, Some(("dave", Some("root")))),
+        ];
+        let (root, _) = collect(&rows, "carol", None).expect("carol is retained");
+        assert_eq!(root, "root");
+        for (first_retained, expected) in [(3, vec!["dave", "erin"]), (4, vec!["erin"])] {
+            let (kept_root, ids) =
+                collect(&rows[first_retained..], "carol", Some(&root)).expect("replies are left");
+            assert_eq!(kept_root, "root");
+            assert_eq!(ids, expected);
+        }
+        assert_eq!(collect(&rows[4..5], "carol", Some(&root)), None);
+
+        // Without root ids, the parent that names the root goes first.
+        let rows = [
+            row("bob", 2, Some(("root", None))),
+            row("carol", 3, Some(("bob", None))),
+        ];
+        let (root, _) = collect(&rows, "carol", None).expect("carol is retained");
+        assert_eq!(root, "root");
+        let (kept_root, ids) = collect(&rows[1..], "carol", Some(&root)).expect("carol is left");
+        assert_eq!((kept_root.as_str(), ids), ("root", vec!["carol".into()]));
     }
 
     #[test]
