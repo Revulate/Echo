@@ -20,7 +20,13 @@ use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use rustc_hash::FxHashMap;
 
-const MAX_MODIFIER_CACHE_ENTRIES: usize = 192;
+/// Pixel bytes the cache may hold. Animations cycle through their entries, so
+/// a cache smaller than one cycle misses on every step whatever it evicts
+/// first: the capacity is what keeps visible modifiers resident. A 56x56
+/// emote takes 12.5 KB a pose and up to `ANIMATION_PHASES` poses a frame.
+const MAX_MODIFIER_CACHE_BYTES: usize = 24 * 1024 * 1024;
+/// Bounds the bookkeeping when the images are tiny.
+const MAX_MODIFIER_CACHE_ENTRIES: usize = 4096;
 const ANIMATION_PHASES: u8 = 16;
 
 static ANIMATION_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -41,15 +47,21 @@ impl Drop for OwnedModifiedImage {
 }
 
 struct ModifierCache {
-    entries: FxHashMap<ModifierCacheKey, Arc<OwnedModifiedImage>>,
+    entries: FxHashMap<ModifierCacheKey, OwnedModifiedImage>,
+    /// Insertion order, oldest first.
     order: VecDeque<ModifierCacheKey>,
+    /// Pixel bytes of `entries`.
+    bytes: usize,
+    max_bytes: usize,
 }
 
 impl ModifierCache {
-    fn new() -> Self {
+    fn new(max_bytes: usize) -> Self {
         Self {
             entries: FxHashMap::default(),
-            order: VecDeque::with_capacity(MAX_MODIFIER_CACHE_ENTRIES),
+            order: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
         }
     }
 
@@ -61,20 +73,27 @@ impl ModifierCache {
         if self.entries.contains_key(&key) {
             return;
         }
-        while self.entries.len() >= MAX_MODIFIER_CACHE_ENTRIES {
+        let image_bytes = image.byte_len(0);
+        while self.bytes + image_bytes > self.max_bytes
+            || self.entries.len() >= MAX_MODIFIER_CACHE_ENTRIES
+        {
+            // An image over the whole budget is still cached, alone, so that
+            // its atlas tile is released like any other's.
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            self.entries.remove(&oldest);
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.bytes -= evicted.0.byte_len(0);
+            }
         }
+        self.bytes += image_bytes;
         self.order.push_back(key);
-        self.entries
-            .insert(key, Arc::new(OwnedModifiedImage(image)));
+        self.entries.insert(key, OwnedModifiedImage(image));
     }
 }
 
 static MODIFIER_CACHE: LazyLock<Mutex<ModifierCache>> =
-    LazyLock::new(|| Mutex::new(ModifierCache::new()));
+    LazyLock::new(|| Mutex::new(ModifierCache::new(MAX_MODIFIER_CACHE_BYTES)));
 
 /// Whether `modifier_flags` require transforming the source `RenderImage` pixels
 /// (pure layout modifiers like `WIDE` / `BTTV_WIDE` / `ZERO_SPACE` need no pixel copy).
@@ -148,7 +167,13 @@ pub(super) fn resolve_modified_image(
         return Some(hit);
     }
 
+    let started = Instant::now();
     let rendered = transform_render_image(source, flags, phase)?;
+    crate::backend::metrics::record_emote_stage(
+        "canvas.modifier_transform",
+        started.elapsed(),
+        rendered.byte_len(0) / 4,
+    );
     if let Ok(mut cache) = MODIFIER_CACHE.lock() {
         cache.insert(key, Arc::clone(&rendered));
     }
@@ -239,7 +264,9 @@ fn transform_render_image(source: &RenderImage, flags: u32, phase: u8) -> Option
         1.0
     };
 
-    if hue_shift != 0.0 || is_cursed || is_hyper || (alpha_mul - 1.0).abs() > 0.001 {
+    let hue_rotation = (hue_shift != 0.0).then(|| HueRotation::new(hue_shift));
+
+    if hue_rotation.is_some() || is_cursed || is_hyper || (alpha_mul - 1.0).abs() > 0.001 {
         for px in out.chunks_exact_mut(4) {
             let a = px[3];
             if a == 0 {
@@ -262,8 +289,8 @@ fn transform_render_image(source: &RenderImage, flags: u32, phase: u8) -> Option
                 g = (g * 0.45).clamp(0.0, 255.0);
                 b = (b * 0.45).clamp(0.0, 255.0);
             }
-            if hue_shift != 0.0 {
-                (r, g, b) = rotate_hue(r, g, b, hue_shift);
+            if let Some(rotation) = &hue_rotation {
+                (r, g, b) = rotation.apply(r, g, b);
             }
 
             px[0] = b.round().clamp(0.0, 255.0) as u8;
@@ -365,26 +392,96 @@ fn apply_spatial_animation(src: &[u8], w: usize, h: usize, flags: u32, t: f32) -
     dst
 }
 
-fn rotate_hue(r: f32, g: f32, b: f32, degrees: f32) -> (f32, f32, f32) {
-    let rad = degrees.to_radians();
-    let cos_a = rad.cos();
-    let sin_a = rad.sin();
-    let k: f32 = 1.0 / 3.0;
-    let sqrt_k = k.sqrt();
+/// Rotation of RGB colours around the grey axis, the same for a whole image.
+struct HueRotation([f32; 9]);
 
-    let m00 = cos_a + (1.0 - cos_a) * k;
-    let m01 = k * (1.0 - cos_a) - sqrt_k * sin_a;
-    let m02 = k * (1.0 - cos_a) + sqrt_k * sin_a;
-    let m10 = k * (1.0 - cos_a) + sqrt_k * sin_a;
-    let m11 = cos_a + k * (1.0 - cos_a);
-    let m12 = k * (1.0 - cos_a) - sqrt_k * sin_a;
-    let m20 = k * (1.0 - cos_a) - sqrt_k * sin_a;
-    let m21 = k * (1.0 - cos_a) + sqrt_k * sin_a;
-    let m22 = cos_a + k * (1.0 - cos_a);
+impl HueRotation {
+    fn new(degrees: f32) -> Self {
+        let rad = degrees.to_radians();
+        let cos_a = rad.cos();
+        let sin_a = rad.sin();
+        let k: f32 = 1.0 / 3.0;
+        let sqrt_k = k.sqrt();
 
-    (
-        (r * m00 + g * m01 + b * m02).clamp(0.0, 255.0),
-        (r * m10 + g * m11 + b * m12).clamp(0.0, 255.0),
-        (r * m20 + g * m21 + b * m22).clamp(0.0, 255.0),
-    )
+        let on_axis = cos_a + (1.0 - cos_a) * k;
+        let next = k * (1.0 - cos_a) + sqrt_k * sin_a;
+        let previous = k * (1.0 - cos_a) - sqrt_k * sin_a;
+        Self([
+            on_axis, previous, next, //
+            next, on_axis, previous, //
+            previous, next, on_axis,
+        ])
+    }
+
+    #[inline]
+    fn apply(&self, r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+        let m = &self.0;
+        (
+            (r * m[0] + g * m[1] + b * m[2]).clamp(0.0, 255.0),
+            (r * m[3] + g * m[4] + b * m[5]).clamp(0.0, 255.0),
+            (r * m[6] + g * m[7] + b * m[8]).clamp(0.0, 255.0),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn image(width: u32, height: u32) -> Arc<RenderImage> {
+        Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(
+            width, height,
+        ))]))
+    }
+
+    fn key(source: &RenderImage, phase: u8) -> ModifierCacheKey {
+        ModifierCacheKey {
+            source_id: source.id,
+            flags: emote_modifiers::SPIN,
+            phase,
+        }
+    }
+
+    #[test]
+    fn the_modifier_cache_stays_within_its_byte_budget() {
+        let source = image(1, 1);
+        let mut cache = ModifierCache::new(3 * 10 * 10 * 4);
+        for phase in 0..3 {
+            cache.insert(key(&source, phase), image(10, 10));
+        }
+        assert_eq!(cache.bytes, 1200);
+
+        // A second image under the same key changes nothing.
+        cache.insert(key(&source, 2), image(10, 10));
+        assert_eq!((cache.bytes, cache.entries.len()), (1200, 3));
+
+        // One more evicts only the oldest, and a larger one as many as it needs.
+        cache.insert(key(&source, 3), image(10, 10));
+        assert!(cache.get(&key(&source, 0)).is_none());
+        assert!(cache.get(&key(&source, 1)).is_some());
+        assert_eq!((cache.bytes, cache.order.len()), (1200, 3));
+        cache.insert(key(&source, 4), image(10, 15));
+        assert!(cache.get(&key(&source, 2)).is_none());
+        assert_eq!((cache.bytes, cache.entries.len()), (1000, 2));
+
+        // One over the whole budget is held alone.
+        cache.insert(key(&source, 5), image(20, 20));
+        assert_eq!((cache.bytes, cache.entries.len()), (1600, 1));
+        cache.insert(key(&source, 6), image(10, 10));
+        assert_eq!((cache.bytes, cache.order.len()), (400, 1));
+    }
+
+    #[test]
+    fn hue_rotation_by_a_third_turns_red_to_green_to_blue() {
+        let rotate = |degrees, (r, g, b)| {
+            let (r, g, b) = HueRotation::new(degrees).apply(r, g, b);
+            (r.round() as u8, g.round() as u8, b.round() as u8)
+        };
+        assert_eq!(rotate(120.0, (255.0, 0.0, 0.0)), (0, 255, 0));
+        assert_eq!(rotate(240.0, (255.0, 0.0, 0.0)), (0, 0, 255));
+        assert_eq!(rotate(120.0, (0.0, 200.0, 0.0)), (0, 0, 200));
+        assert_eq!(rotate(90.0, (128.0, 128.0, 128.0)), (128, 128, 128));
+        assert_eq!(rotate(360.0, (10.0, 20.0, 30.0)), (10, 20, 30));
+    }
 }
