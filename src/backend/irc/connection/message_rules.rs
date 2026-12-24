@@ -138,12 +138,14 @@ pub(crate) struct AccountRelation {
     /// Names the account, or replies to one of its messages. Your own messages
     /// never mention you.
     pub(crate) mentions_user: bool,
-    /// Replies in a thread the account posted in, without mentioning it.
+    /// Replies to someone else in a thread the account follows.
     pub(crate) participated_thread: bool,
 }
 
 impl AccountRelation {
     /// `text` is the message before Replace rules, without the reply mention.
+    /// A thread the account joins with this message, or is answered in, is
+    /// followed from here on.
     pub(crate) fn read(
         channel: &str,
         text: &str,
@@ -155,26 +157,30 @@ impl AccountRelation {
         if username.is_empty() {
             return Self::default();
         }
-        if sender_login.eq_ignore_ascii_case(username) {
+        let own_sender = sender_login.eq_ignore_ascii_case(username);
+        let replies_to_user =
+            reply.is_some_and(|reply| reply.parent_user_login.eq_ignore_ascii_case(username));
+        if let Some(reply) = reply.filter(|_| own_sender || replies_to_user) {
+            follow_joined_thread(channel, reply.root_id());
+        }
+        if own_sender {
             return Self {
-                own_sender: true,
+                own_sender,
                 ..Self::default()
             };
         }
-        let replies_to_user =
-            reply.is_some_and(|reply| reply.parent_user_login.eq_ignore_ascii_case(username));
-        let started_thread = || {
-            tag(tags, "reply-thread-parent-user-login")
-                .is_some_and(|login| login.eq_ignore_ascii_case(username))
-        };
-        Self {
-            own_sender: false,
-            mentions_user: replies_to_user || contains_account_mention(text, username),
-            participated_thread: !replies_to_user
-                && reply.is_some_and(|reply| {
-                    started_thread()
+        let participated_thread = !replies_to_user
+            && reply.is_some_and(|reply| {
+                thread_reply_is_followed(channel, reply.root_id(), || {
+                    tag(tags, "reply-thread-parent-user-login")
+                        .is_some_and(|login| login.eq_ignore_ascii_case(username))
                         || reply_thread_has_current_user_participation(channel, reply, username)
-                }),
+                })
+            });
+        Self {
+            own_sender,
+            mentions_user: replies_to_user || contains_account_mention(text, username),
+            participated_thread,
         }
     }
 }

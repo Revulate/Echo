@@ -582,6 +582,9 @@ pub(super) fn publish_confirmed_message(
         return;
     }
     receipts.put((channel_key.clone(), message_id.to_string()), ());
+    if let Some(reply) = &chat_msg.reply {
+        follow_joined_thread(&channel_key, reply.root_id());
+    }
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     let inserted = {
         let mut buffer = CHAT_MESSAGES

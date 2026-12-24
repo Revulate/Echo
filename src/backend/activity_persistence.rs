@@ -142,6 +142,7 @@ pub(crate) fn retire_account_visibility_commit_held(
         })
     });
     crate::backend::irc::clear_activity_mentions_visibility_commit_held(commit);
+    crate::backend::irc::forget_all_threads();
     if let Some(snapshot) = snapshot {
         queue_snapshot(Arc::new(snapshot));
     }

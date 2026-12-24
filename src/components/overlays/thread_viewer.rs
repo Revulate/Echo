@@ -13,11 +13,12 @@ use super::{
     InlineTabCompletionSession,
 };
 use super::{ContextMenuState, MessageMenuTarget};
+use crate::backend::irc::ThreadState;
 use crate::backend::{self, ChatMessage};
-use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{
     Input, InputEvent, InputState, THREAD_REPLY_INPUT_CONTEXT, TabComplete,
 };
+use crate::components::ui::{Button, ButtonExt, ButtonSize};
 use crate::state::{SplitId, VersionRegistry};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
@@ -102,6 +103,9 @@ pub struct ThreadViewer {
     /// part of the key because it filters/rewrites rows without touching the
     /// chat version.
     refresh_gate: Option<ThreadRefreshGate>,
+    /// Whether replies in the shown thread are highlighted; `None` when the
+    /// choice does not apply (see [`Self::shown_thread_followed`]).
+    thread_followed: Option<bool>,
 }
 
 /// Snapshot inputs for `ThreadViewer::refresh`.
@@ -111,7 +115,7 @@ impl ThreadViewer {
     pub fn new(state: ThreadViewerState) -> Self {
         let refresh_gate = Some(Self::refresh_gate_key());
         let thread_messages = Self::fetch_thread_messages(&state);
-        Self {
+        let mut viewer = Self {
             state,
             thread_messages,
             reply_input: None,
@@ -129,7 +133,10 @@ impl ThreadViewer {
             refresh_waker_running: false,
             image_paste_in_flight: false,
             refresh_gate,
-        }
+            thread_followed: None,
+        };
+        viewer.thread_followed = viewer.shown_thread_followed();
+        viewer
     }
 
     /// Check if the viewer is open
@@ -258,6 +265,50 @@ impl ThreadViewer {
     pub fn refresh(&mut self) {
         self.refresh_gate = Some(Self::refresh_gate_key());
         self.thread_messages = Self::fetch_thread_messages(&self.state);
+        self.thread_followed = self.shown_thread_followed();
+    }
+
+    /// Id of the shown thread's first message.
+    fn shown_thread_root(&self) -> Option<&str> {
+        self.thread_messages
+            .iter()
+            .find_map(|message| message.reply.as_ref())
+            .map(|reply| reply.root_id())
+            .or(self.state.root_message_id.as_deref())
+    }
+
+    /// Whether new replies in the shown thread get the reply-thread highlight.
+    /// `None` hides the control: nobody is signed in, or the highlight is off.
+    fn shown_thread_followed(&self) -> Option<bool> {
+        let channel = self.state.channel.as_deref()?;
+        let root_id = self.shown_thread_root()?;
+        let username = backend::settings::get_username_lowercase();
+        if username.is_empty() || !backend::settings::is_builtin_highlight_enabled("thread") {
+            return None;
+        }
+        Some(match backend::irc::thread_state(channel, root_id) {
+            Some(state) => state == ThreadState::Followed,
+            None => self.thread_messages.iter().any(|message| {
+                message.sender.eq_ignore_ascii_case(&username)
+                    || message.reply.as_ref().is_some_and(|reply| {
+                        reply.parent_user_login.eq_ignore_ascii_case(&username)
+                    })
+            }),
+        })
+    }
+
+    fn set_thread_followed(&mut self, followed: bool) {
+        if let (Some(channel), Some(root_id)) =
+            (self.state.channel.as_deref(), self.shown_thread_root())
+        {
+            let state = if followed {
+                ThreadState::Followed
+            } else {
+                ThreadState::Muted
+            };
+            backend::irc::set_thread_state(channel, root_id, state);
+            self.thread_followed = Some(followed);
+        }
     }
 
     fn thread_messages_changed(before: &[ChatMessage], after: &[ChatMessage]) -> bool {
@@ -658,11 +709,14 @@ impl ThreadViewer {
                             viewer.messages_scroll.max_offset().y.into(),
                         );
                         let before = std::mem::take(&mut viewer.thread_messages);
+                        let followed_before = viewer.thread_followed;
                         viewer.refresh();
-                        if Self::thread_messages_changed(&before, &viewer.thread_messages) {
-                            if follow {
-                                viewer.messages_scroll.scroll_to_bottom();
-                            }
+                        let messages_changed =
+                            Self::thread_messages_changed(&before, &viewer.thread_messages);
+                        if messages_changed && follow {
+                            viewer.messages_scroll.scroll_to_bottom();
+                        }
+                        if messages_changed || viewer.thread_followed != followed_before {
                             crate::backend::metrics::record_ui_notify_source(
                                 "thread_viewer.refresh_waker",
                             );
@@ -1219,6 +1273,8 @@ impl ThreadViewer {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .flex_1()
+                    .min_w_0()
                     .child(
                         div()
                             .text_size(px(FontSize::MD))
@@ -1228,6 +1284,7 @@ impl ThreadViewer {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px_2()
                             .py_0p5()
                             .rounded(Radii::xl())
@@ -1238,11 +1295,35 @@ impl ThreadViewer {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(FontSize::SM))
                             .text_color(colors::text_muted())
                             .child(channel.to_string()),
                     ),
             )
+            .when_some(self.thread_followed, |header, followed| {
+                let (label, tooltip) = if followed {
+                    ("Mute", "Stop highlighting replies in this thread")
+                } else {
+                    ("Follow", "Highlight replies in this thread")
+                };
+                header.child(
+                    div().flex_shrink_0().mx_2().child(
+                        Button::new("thread-follow", label)
+                            .size(ButtonSize::Sm)
+                            .aria_label(format!("{label} thread"))
+                            .on_hover(crate::components::overlays::text_tooltip_on_hover(
+                                "thread-follow".to_string(),
+                                tooltip.to_string(),
+                            ))
+                            .on_accessible_activate(cx.listener(move |this, _, _window, cx| {
+                                this.set_thread_followed(!followed);
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
             .child(
                 div()
                     .id("thread-close")

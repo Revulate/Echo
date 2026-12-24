@@ -67,6 +67,7 @@ mod retokenize;
 mod self_state;
 mod send;
 mod system_rows;
+mod thread_follow;
 mod usernotice;
 mod whisper;
 
@@ -84,6 +85,7 @@ pub use retokenize::*;
 pub use self_state::*;
 pub use send::*;
 pub use system_rows::*;
+pub use thread_follow::*;
 use usernotice::*;
 use whisper::*;
 
@@ -1048,6 +1050,7 @@ fn clear_channel_runtime_state(channel: &str) {
     PENDING_MESSAGE_EMOTE_SCOPES
         .lock()
         .retain(|(channel, _), _| channel != &channel_norm);
+    forget_channel_threads(&channel_norm);
 
     {
         let mut mentions = GLOBAL_MENTIONS.write();
