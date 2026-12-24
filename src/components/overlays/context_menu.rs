@@ -378,7 +378,6 @@ impl ContextMenuState {
         display_name: String,
         user_id: Option<String>,
         channel: String,
-        source_split_id: Option<SplitId>,
         show_user_card: bool,
     ) -> Self {
         Self {
@@ -390,11 +389,22 @@ impl ContextMenuState {
                 display_name,
                 user_id,
                 channel,
-                source_split_id,
+                source_split_id: None,
                 show_user_card,
             },
             ..Self::default()
         }
+    }
+
+    /// Type a user menu's mention into this split.
+    pub fn mentioning_in(mut self, split_id: SplitId) -> Self {
+        if let ContextMenuType::Chatter {
+            source_split_id, ..
+        } = &mut self.menu_type
+        {
+            *source_split_id = Some(split_id);
+        }
+        self
     }
 
     /// Stack several menus into one, in the given order, at the first part's position.

@@ -522,29 +522,33 @@ impl CanvasMessageList {
                     user_id,
                     ..
                 } => {
-                    show_menu(ContextMenuState::open_chatter(
-                        x,
-                        y,
-                        login.to_string(),
-                        display_name.to_string(),
-                        user_id.as_ref().map(ToString::to_string),
-                        self.channel_name.clone(),
-                        Some(self.source_split_id),
-                        false,
-                    ));
+                    show_menu(
+                        ContextMenuState::open_chatter(
+                            x,
+                            y,
+                            login.to_string(),
+                            display_name.to_string(),
+                            user_id.as_ref().map(ToString::to_string),
+                            self.channel_name.clone(),
+                            false,
+                        )
+                        .mentioning_in(self.source_split_id),
+                    );
                     return;
                 }
                 HitboxKind::Mention { username } => {
-                    show_menu(ContextMenuState::open_chatter(
-                        x,
-                        y,
-                        username.to_string(),
-                        username.to_string(),
-                        None,
-                        self.channel_name.clone(),
-                        Some(self.source_split_id),
-                        false,
-                    ));
+                    show_menu(
+                        ContextMenuState::open_chatter(
+                            x,
+                            y,
+                            username.to_string(),
+                            username.to_string(),
+                            None,
+                            self.channel_name.clone(),
+                            false,
+                        )
+                        .mentioning_in(self.source_split_id),
+                    );
                     return;
                 }
                 HitboxKind::ReplyIndicator { parent_msg_id, .. } => {

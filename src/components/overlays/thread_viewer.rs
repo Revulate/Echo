@@ -1697,7 +1697,6 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
                                 card_display_name.clone(),
                                 card_user_id.clone(),
                                 card_channel.clone(),
-                                None,
                                 true,
                             );
                             backend::push_ui_action(backend::UiAction::ShowContextMenu(menu));
@@ -1927,7 +1926,6 @@ fn render_slot_content(
                                 mention_display.clone(),
                                 None,
                                 mention_channel.clone(),
-                                None,
                                 true,
                             );
                             backend::push_ui_action(backend::UiAction::ShowContextMenu(menu));
