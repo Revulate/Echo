@@ -958,6 +958,7 @@ impl TabBarRenderer {
         }
         if let Some(column) = self.column {
             self.reveal_active_row(column, &visible_tabs, active_idx);
+            self.reveal_renamed_row(&visible_tabs);
             self.inline_tab_demand = InlineTabDemand::default();
         } else {
             self.publish_inline_tab_demand(&visible_tabs, &tab_theme, &overflow_mode);

@@ -294,6 +294,19 @@ impl TabBarRenderer {
         }
     }
 
+    /// Hold the row being renamed in view. The list builds only the rows that
+    /// show, so scrolling this one out would drop its focused field and commit
+    /// a half-typed title.
+    pub(super) fn reveal_renamed_row(&self, tabs: &[(usize, &TabState)]) {
+        let rename = &self.tab_manager.rename_state;
+        if rename.is_active
+            && let Some(row) = tabs.iter().position(|(_, tab)| tab.id == rename.tab_id)
+        {
+            self.column_scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
     /// The column as a child view, cached unless `prepare` reported it stale.
     pub fn column_element(entity: &Entity<Self>, column: TabColumn, stale: bool) -> AnyElement {
         Self::cached_view_element(
