@@ -122,6 +122,14 @@ impl FilterStore {
         !self.compiled_rules().rules.is_empty()
     }
 
+    /// Whether any enabled filter highlights messages.
+    pub fn has_enabled_highlight_rules(&self) -> bool {
+        self.compiled_rules()
+            .rules
+            .iter()
+            .any(|(action, _)| *action == FilterAction::Highlight)
+    }
+
     /// The costly variables any enabled rule reads.
     pub fn costly_variables(&self) -> CostlyVariables {
         self.compiled_rules().costly_variables

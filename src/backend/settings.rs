@@ -5986,6 +5986,18 @@ impl HighlightRuleSet {
     }
 }
 
+/// Whether an enabled highlight rule still produces `origin`, a reason
+/// recorded on a chat row.
+pub fn has_enabled_highlight_rule_for_origin(
+    origin: echo_core::highlight_explanation::HighlightRuleOrigin<'_>,
+) -> bool {
+    SETTINGS
+        .lock_or_recover()
+        .highlight_rules
+        .iter()
+        .any(|rule| rule.enabled && highlight_matcher::rule_produces_origin(rule, origin))
+}
+
 /// The saved highlight rule that produced `origin`, a reason recorded on a
 /// chat row. Rows keep the matched pattern, sender or badge rather than a rule
 /// id, so this returns `None` when no saved rule could have produced it (it was

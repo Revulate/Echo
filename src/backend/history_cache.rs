@@ -316,6 +316,7 @@ impl StoredMessage {
                 is_elevated_message: self.is_elevated_message,
                 is_hype_chat: self.is_hype_chat,
                 is_cheer: self.is_cheer,
+                is_from_cache: true,
                 is_automod: false,
                 is_automod_pending: false,
                 is_suspicious_user: false,
@@ -333,9 +334,10 @@ impl StoredMessage {
     }
 }
 
-/// The highlight a cached row shows to `username`. The saved one is kept,
-/// except that what depends on the account is decided again: another account
-/// may be signed in now, and older formats saved no highlight at all.
+/// The highlight a cached row shows to `username`. The saved one is kept while
+/// the settings can still produce it. What depends on the account is decided
+/// again: another one may be signed in now, and older formats saved no
+/// highlight at all.
 fn restored_highlight(
     saved: Option<HighlightType>,
     content: &str,
@@ -344,13 +346,16 @@ fn restored_highlight(
     username: &str,
 ) -> Option<HighlightType> {
     let own_sender = !username.is_empty() && sender.eq_ignore_ascii_case(username);
-    let saved = saved.filter(|saved| match saved {
-        HighlightType::Mention => false,
-        HighlightType::SelfMessage => own_sender,
-        HighlightType::ParticipatedReply { username: joined } => {
-            joined.eq_ignore_ascii_case(username)
-        }
-        _ => true,
+    let saved = saved.filter(|saved| {
+        let applies = match saved {
+            HighlightType::Mention => false,
+            HighlightType::SelfMessage => own_sender,
+            HighlightType::ParticipatedReply { username: joined } => {
+                joined.eq_ignore_ascii_case(username)
+            }
+            _ => true,
+        };
+        applies && super::highlight_decision::highlight_still_enabled(saved)
     });
     saved.or_else(|| {
         let mentions_user = !username.is_empty()
@@ -1125,6 +1130,7 @@ pub fn save_all_channels() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::settings;
     use core::prelude::v1::test;
 
     #[test]
@@ -1933,7 +1939,7 @@ mod tests {
             }),
             flags: MessageFlags {
                 highlight_type: Some(HighlightType::CustomPhrase {
-                    pattern: "drops".to_string(),
+                    pattern: "cachedrops".to_string(),
                     color: Some("#112233".to_string()),
                 }),
                 is_first_message: true,
@@ -1944,19 +1950,49 @@ mod tests {
         };
         let payload = encode_stored_messages(&[StoredMessage::from_chat_message(&message)])
             .expect("history should encode");
-        let restored = decode_stored_messages(&payload)
-            .expect("history should decode")
-            .pop()
-            .expect("one row")
-            .into_chat_message("host", false);
+        let restore = || {
+            decode_stored_messages(&payload)
+                .expect("history should decode")
+                .pop()
+                .expect("one row")
+                .into_chat_message("host", false)
+        };
+        let _switches = crate::backend::highlight_decision::tests::SWITCHES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let rule_id = "history-cache-test-rule";
+        settings::add_highlight_rule(settings::HighlightRule {
+            id: rule_id.to_string(),
+            target: settings::HighlightRuleTarget::Phrase,
+            pattern: "cachedrops".to_string(),
+            regex: false,
+            case_sensitive: false,
+            show_in_mentions: false,
+            play_sound: false,
+            alert: false,
+            sound_path: None,
+            enabled: true,
+            color: Some("#112233".to_string()),
+        });
+        let restored = restore();
+        settings::remove_highlight_rule(rule_id);
+        assert_eq!(
+            restore().flags.highlight_type,
+            None,
+            "the rule is gone, and with it the highlight"
+        );
         assert_eq!(restored.flags.highlight_type, message.flags.highlight_type);
+        assert!(restored.flags.is_from_cache);
         assert!(restored.flags.is_first_message && restored.flags.is_cheer);
         assert!(!restored.flags.is_hype_chat);
         assert_eq!(restored.reply, message.reply);
     }
 
     #[test]
-    fn cached_highlights_are_decided_again_for_the_signed_in_account() {
+    fn cached_highlights_are_checked_against_the_account_and_settings() {
+        let _switches = crate::backend::highlight_decision::tests::SWITCHES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let restore = |saved: Option<HighlightType>, content: &str, sender: &str, parent: &str| {
             let reply = ReplyInfo {
                 parent_user_login: Arc::from(parent),
@@ -1980,10 +2016,17 @@ mod tests {
         assert_eq!(restore(joined("bob"), "sure", "luna", "dan"), None);
         assert_eq!(restore(joined("ann"), "sure", "luna", "dan"), joined("ann"));
         let own = Some(HighlightType::SelfMessage);
+        settings::set_enable_self_message_highlight(true);
         assert_eq!(restore(own.clone(), "hi", "luna", "dan"), None);
         assert_eq!(restore(own.clone(), "hi", "ann", "dan"), own);
+        settings::set_enable_self_message_highlight(false);
+        assert_eq!(restore(own, "hi", "ann", "dan"), None);
         let first = Some(HighlightType::FirstMessage);
         assert_eq!(restore(first.clone(), "hi", "luna", "dan"), first);
+        settings::set_builtin_highlight_enabled("first_message", false);
+        assert_eq!(restore(first.clone(), "hi", "luna", "dan"), None);
+        assert_eq!(restore(first, "hi ann", "luna", "dan"), mention);
+        settings::set_builtin_highlight_enabled("first_message", true);
     }
 
     #[test]

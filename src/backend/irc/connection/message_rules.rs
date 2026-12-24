@@ -462,15 +462,9 @@ pub(crate) fn shown_usernotice_highlight(
     use crate::backend::settings::is_builtin_highlight_enabled;
 
     let enabled = highlight_type.filter(|highlight| {
-        let key = match highlight {
-            HighlightType::Subscription => "subscription",
-            HighlightType::Raid => "raid",
-            HighlightType::Announcement { .. } => "announcement",
-            HighlightType::BitsBadge => "bits",
-            HighlightType::WatchStreak => "watchstreak",
-            _ => return true,
-        };
-        is_builtin_highlight_enabled(key)
+        is_builtin_highlight_enabled(crate::backend::highlight_decision::highlight_switch(
+            highlight,
+        ))
     });
     if enabled.is_some() || !is_builtin_highlight_enabled("filter") {
         return enabled;

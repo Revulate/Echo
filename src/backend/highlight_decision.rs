@@ -70,6 +70,46 @@ pub fn is_mention_highlight(blacklisted_sender: bool, account_name_mention: bool
     !blacklisted_sender && account_name_mention
 }
 
+/// The switch (see [`super::settings::is_builtin_highlight_enabled`]) that
+/// turns a kind of highlight on.
+pub fn highlight_switch(highlight: &HighlightType) -> &'static str {
+    match highlight {
+        HighlightType::Whisper => "whisper",
+        HighlightType::Mention => "mention",
+        HighlightType::ParticipatedReply { .. } => "thread",
+        HighlightType::Phrase { .. } | HighlightType::HighlightedMessage => "filter",
+        HighlightType::CustomPhrase { .. }
+        | HighlightType::CustomUser { .. }
+        | HighlightType::User { .. } => "custom_rule",
+        HighlightType::CustomBadge { .. } | HighlightType::Badge { .. } => "custom_badge",
+        HighlightType::FirstMessage => "first_message",
+        HighlightType::ReturningChatter => "returning_chatter",
+        HighlightType::Subscription => "subscription",
+        HighlightType::Raid => "raid",
+        HighlightType::BitsBadge => "bits",
+        HighlightType::Announcement { .. } => "announcement",
+        HighlightType::WatchStreak => "watchstreak",
+        HighlightType::ChannelPointRedeem { .. } => "redeem",
+        HighlightType::SelfMessage => "self_message",
+        HighlightType::Elevated => "elevated",
+    }
+}
+
+/// Whether the current settings can still produce a highlight decided earlier:
+/// its switch is on, and a rule or filter of its kind is still there.
+pub fn highlight_still_enabled(highlight: &HighlightType) -> bool {
+    use super::settings::{has_enabled_highlight_rule_for_origin, is_builtin_highlight_enabled};
+
+    is_builtin_highlight_enabled(highlight_switch(highlight))
+        && match highlight {
+            HighlightType::Phrase { .. } | HighlightType::HighlightedMessage => {
+                super::filters::FILTER_STORE.has_enabled_highlight_rules()
+            }
+            _ => echo_core::highlight_explanation::highlight_rule_origin(highlight)
+                .is_none_or(has_enabled_highlight_rule_for_origin),
+        }
+}
+
 /// Whether a phrase, user or badge rule would highlight the message, for
 /// `flags.highlighted`. Filter rules are left out: they can read that flag
 /// themselves. `matches` runs the rules with the given targets.

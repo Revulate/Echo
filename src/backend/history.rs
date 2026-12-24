@@ -55,11 +55,13 @@ pub struct HistoryRows {
     pub messages: Vec<ChatMessage>,
     /// Ids of the rows that belong in Activity Mentions.
     pub mention_ids: HashSet<Arc<str>>,
+    /// Login the highlights and `mention_ids` were just decided for, empty
+    /// when signed out. `None` for rows of the local cache, whose highlights
+    /// date from when they were saved and which name no mentions.
+    pub decided_for: Option<String>,
 }
 
 pub struct HistoryFetchResult {
-    /// Rows of the local cache name no mentions: Activity took those in when
-    /// the rows first arrived.
     pub rows: HistoryRows,
     pub cache_fallback_error: Option<String>,
 }
@@ -383,6 +385,7 @@ pub async fn fetch_recent_messages_with_limit_tokenized(
         HistoryRows {
             messages: apply_blocked_visibility(messages, &channel_owned),
             mention_ids,
+            decided_for: Some(username_lower),
         }
     })
     .await

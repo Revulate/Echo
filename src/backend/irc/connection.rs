@@ -1323,9 +1323,7 @@ fn handle_session_channel_joined(channel: String, announce: bool) {
                 );
 
                 let rows = result.rows;
-                if merge_visible_history_messages(&channel, rows.messages, &rows.mention_ids).await
-                    > 0
-                {
+                if merge_visible_history_messages(&channel, rows).await > 0 {
                     crate::backend::history_cache::persist_channel_history_soon(&channel);
                 }
                 record_history_loaded_now(&channel);
@@ -1875,22 +1873,20 @@ mod tests {
         active_emote_lookup_channels, apply_pending_message_emote_scope,
         ensure_channel_emotes_ready_for_history, insert_confirmed_local_row,
         message_emote_lookup_channel, publish_resolved_message_emote_scope,
-        retain_history_rows_not_buffered, select_shared_chat_emote_lookup, store_received_chat_row,
+        select_shared_chat_emote_lookup, store_received_chat_row, take_buffered_history_rows,
         update_buffered_message_emote_lookup_scope,
     };
     use core::prelude::v1::test;
 
     #[test]
-    fn history_rows_already_buffered_are_dropped_before_parsing() {
-        let channel = format!("history-prefilter-{}", std::process::id());
+    fn history_rows_already_buffered_are_taken_out_before_parsing() {
         let row = |id: &str| ChatMessage {
             id: id.into(),
-            channel: channel.clone().into(),
             content: id.into(),
             ..Default::default()
         };
         let mut batch = vec![row("a"), row("c"), row("c"), row("d")];
-        retain_history_rows_not_buffered(&mut batch, &channel);
+        assert!(take_buffered_history_rows(&mut batch, None).is_empty());
         let ids = |batch: &[ChatMessage]| {
             batch
                 .iter()
@@ -1902,11 +1898,10 @@ mod tests {
         let mut buffer = echo_core::message_buffer::MessageBuffer::with_default_capacity();
         buffer.push(row("a"));
         buffer.push(row("b"));
-        super::CHAT_MESSAGES.insert(channel.clone(), buffer);
         let mut batch = vec![row("a"), row("b"), row("c"), row("d"), row("d")];
-        retain_history_rows_not_buffered(&mut batch, &channel);
-        super::CHAT_MESSAGES.remove(&channel);
+        let buffered = take_buffered_history_rows(&mut batch, Some(&buffer));
         assert_eq!(ids(&batch), ["c", "d"], "buffered rows go, in batch order");
+        assert_eq!(ids(&buffered), ["a", "b"]);
     }
 
     #[tokio::test]

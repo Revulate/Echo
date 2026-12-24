@@ -1,6 +1,7 @@
 //! Loading recent-message history and filling gaps after a reconnect.
 
 use super::*;
+use crate::backend::history::HistoryRows;
 
 /// When each channel's history last finished loading. Used to skip the
 /// connect-time streaming reload right after the startup prefetch while still
@@ -115,34 +116,94 @@ pub(super) fn seed_chatters_from_visible_buffer(channel: &str) {
     }
 }
 
-/// Drop the rows of a history batch that the channel's buffer already holds,
-/// and repeats within the batch: the commit would drop them anyway, after
-/// parsing them. The commit still checks again under the gate, for rows that
-/// arrive meanwhile.
-pub(super) fn retain_history_rows_not_buffered(messages: &mut Vec<ChatMessage>, channel: &str) {
-    let buffer = CHAT_MESSAGES.get(channel);
+/// Take the rows the channel's buffer already holds out of a history batch and
+/// return them; repeats within the batch are dropped.
+pub(super) fn take_buffered_history_rows(
+    messages: &mut Vec<ChatMessage>,
+    buffer: Option<&MessageBuffer>,
+) -> Vec<ChatMessage> {
     let mut seen_ids = HashSet::with_capacity(messages.len());
-    messages.retain(|message| {
-        !buffer
-            .as_ref()
-            .is_some_and(|buffer| buffer.contains_id(message.id.as_ref()))
-            && seen_ids.insert(message.id.clone())
+    let mut buffered = Vec::new();
+    for message in std::mem::take(messages) {
+        if !seen_ids.insert(message.id.clone()) {
+            continue;
+        }
+        if buffer.is_some_and(|buffer| buffer.contains_id(message.id.as_ref())) {
+            buffered.push(message);
+        } else {
+            messages.push(message);
+        }
+    }
+    buffered
+}
+
+/// Give the buffer's rows from the disk cache what was just decided about the
+/// same messages: their highlights follow rules and switches changed since they
+/// were saved, and rows of older cache formats get the flags those did not
+/// hold. Rows that arrived live keep theirs. Returns the ids of the rows that
+/// changed.
+fn adopt_history_decisions(
+    buffer: &mut MessageBuffer,
+    decided: &[ChatMessage],
+) -> HashSet<Arc<str>> {
+    let decided: HashMap<&str, &ChatMessage> = decided
+        .iter()
+        .map(|message| (message.id.as_ref(), message))
+        .collect();
+    let mut changed_ids = HashSet::new();
+    if decided.is_empty() {
+        return changed_ids;
+    }
+    buffer.reconcile(|row| {
+        let Some(decided) = decided
+            .get(row.id.as_ref())
+            .filter(|_| row.flags.is_from_cache)
+        else {
+            return MessageReconcileAction::Keep;
+        };
+        let flags = crate::backend::models::MessageFlags {
+            highlight_type: decided.flags.highlight_type.clone(),
+            is_first_message: decided.flags.is_first_message,
+            is_shared_chat: decided.flags.is_shared_chat,
+            is_elevated_message: decided.flags.is_elevated_message,
+            is_hype_chat: decided.flags.is_hype_chat,
+            is_cheer: decided.flags.is_cheer,
+            ..row.flags.clone()
+        };
+        let mut changed = flags != row.flags;
+        row.flags = flags;
+        if let (Some(reply), Some(decided)) = (row.reply.as_mut(), decided.reply.as_ref())
+            && reply.thread_root_id != decided.thread_root_id
+        {
+            reply.thread_root_id = decided.thread_root_id.clone();
+            changed = true;
+        }
+        if !changed {
+            return MessageReconcileAction::Keep;
+        }
+        changed_ids.insert(row.id.clone());
+        MessageReconcileAction::Mutated
     });
+    changed_ids
 }
 
 /// Merge history rows into the channel's buffer and return how many joined it.
-/// Those of them in `mention_ids` are offered to Activity Mentions.
-pub(super) async fn merge_visible_history_messages(
-    channel: &str,
-    messages: Vec<ChatMessage>,
-    mention_ids: &HashSet<Arc<str>>,
-) -> usize {
+/// Rows it already holds from the disk cache take over what was decided about
+/// them now. The mentions among those that joined are offered to Activity.
+pub(super) async fn merge_visible_history_messages(channel: &str, rows: HistoryRows) -> usize {
     if READ_SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
         return 0;
     }
-    let mut messages = messages;
+    let HistoryRows {
+        mut messages,
+        mention_ids,
+        decided_for,
+    } = rows;
     prepare_history_emote_scopes(&mut messages, channel).await;
-    retain_history_rows_not_buffered(&mut messages, channel);
+    // Rows the buffer holds need no parsing. The commit checks again under the
+    // gate, for rows that arrive meanwhile.
+    let mut buffered =
+        take_buffered_history_rows(&mut messages, CHAT_MESSAGES.get(channel).as_deref());
     // Retokenize before taking the gate: every live PRIVMSG commit and the
     // UI's visible-row reads wait on it, and a large history batch takes
     // milliseconds to parse, so it runs on the blocking pool rather than a
@@ -203,66 +264,69 @@ pub(super) async fn merge_visible_history_messages(
         );
         return 0;
     }
+    if messages.is_empty() && buffered.is_empty() {
+        return 0;
+    }
+    let decided_now = decided_for
+        .as_deref()
+        .is_some_and(|account| account == get_username_lowercase());
     let defer_visibility = crate::backend::blocked_users::initial_visibility_pending();
     let mut inserted_ids = Vec::new();
-    if !messages.is_empty() {
-        let mut buffer = CHAT_MESSAGES
-            .entry(channel.to_string())
-            .or_insert_with(MessageBuffer::with_default_capacity);
-        let existing_ids: HashSet<Arc<str>> =
-            buffer.iter().map(|message| message.id.clone()).collect();
-        let mut seen_ids = HashSet::new();
-        messages.retain(|message| {
-            !existing_ids.contains(&message.id) && seen_ids.insert(message.id.clone())
-        });
-        if defer_visibility {
-            let remaining =
-                crate::backend::blocked_users::pending_channel_capacity_remaining_commit_held(
-                    &visibility_commit,
-                );
-            if remaining == 0 {
-                pending_channel_row_capacity_available_commit_held(&visibility_commit);
-                drop(buffer);
-                drop(visibility_commit);
-                return 0;
-            }
-
-            if messages.len() > remaining {
-                let drop_count = messages.len() - remaining;
-                messages.drain(..drop_count);
-                log_pending_channel_overflow();
-            }
-            inserted_ids.extend(messages.iter().map(|message| message.id.clone()));
-        }
-        let admitted = messages.len();
-        if !defer_visibility {
-            for message in &messages {
-                track_visible_history_chatter(channel, message);
-            }
-        }
-        let mentions: Vec<ChatMessage> = messages
-            .iter()
-            .filter(|message| mention_ids.contains(&message.id))
-            .cloned()
-            .collect();
-        buffer.merge_history(messages);
-        if defer_visibility {
-            inserted_ids.retain(|id| buffer.contains_id(id.as_ref()));
-        }
-        drop(buffer);
-        for message_id in inserted_ids {
-            defer_buffered_row_visibility_commit_held(
+    let mut buffer = CHAT_MESSAGES
+        .entry(channel.to_string())
+        .or_insert_with(MessageBuffer::with_default_capacity);
+    buffered.extend(take_buffered_history_rows(&mut messages, Some(&buffer)));
+    let changed_ids = if decided_now {
+        adopt_history_decisions(&mut buffer, &buffered)
+    } else {
+        HashSet::new()
+    };
+    if defer_visibility {
+        let remaining =
+            crate::backend::blocked_users::pending_channel_capacity_remaining_commit_held(
                 &visibility_commit,
-                channel,
-                message_id.as_ref(),
             );
+        if messages.len() > remaining {
+            let drop_count = messages.len() - remaining;
+            messages.drain(..drop_count);
+            log_pending_channel_overflow();
         }
-        record_history_mentions_visibility_commit_held(&visibility_commit, channel, mentions);
-        drop(visibility_commit);
-        return admitted;
+        inserted_ids.extend(messages.iter().map(|message| message.id.clone()));
     }
+    let admitted = messages.len();
+    if !defer_visibility {
+        for message in &messages {
+            track_visible_history_chatter(channel, message);
+        }
+    }
+    let mentions: Vec<ChatMessage> = messages
+        .iter()
+        .filter(|message| mention_ids.contains(&message.id))
+        .cloned()
+        .collect();
+    buffer.merge_history(messages);
+    if defer_visibility {
+        inserted_ids.retain(|id| buffer.contains_id(id.as_ref()));
+    }
+    drop(buffer);
+    for message_id in inserted_ids {
+        defer_buffered_row_visibility_commit_held(&visibility_commit, channel, message_id.as_ref());
+    }
+    record_history_mentions_visibility_commit_held(&visibility_commit, channel, mentions);
     drop(visibility_commit);
-    0
+    if !changed_ids.is_empty() {
+        crate::components::chat::canvas_renderer::global_layout_cache::clear_layouts_for_messages(
+            &changed_ids,
+        );
+        crate::backend::history_cache::persist_channel_history_soon(channel);
+        bump_chat_version();
+        // `HistoryLoaded` only adds rows; this one replaces changed ones.
+        crate::backend::observers::get_observer_registry().notify(
+            channel,
+            crate::backend::observers::ChannelEvent::MessagesRetokenized,
+        );
+    }
+    admitted
 }
 
 pub(super) fn history_emote_versions(channel: &str) -> (u32, u32) {
@@ -400,7 +464,11 @@ pub(super) async fn load_channel_history_async(channel: &str) {
         if local.is_empty() {
             return;
         }
-        let n = merge_visible_history_messages(channel, local, &HashSet::new()).await;
+        let rows = HistoryRows {
+            messages: local,
+            ..Default::default()
+        };
+        let n = merge_visible_history_messages(channel, rows).await;
         if n > 0 && notify_visible_history_loaded(channel) {
             bump_chat_version();
             crate::diagnostics::startup_metrics::record(
@@ -435,9 +503,7 @@ pub(super) async fn load_channel_history_async(channel: &str) {
                 );
 
                 let rows = result.rows;
-                if merge_visible_history_messages(channel, rows.messages, &rows.mention_ids).await
-                    > 0
-                {
+                if merge_visible_history_messages(channel, rows).await > 0 {
                     crate::backend::history_cache::persist_channel_history_soon(channel);
                 }
                 record_history_loaded_now(&channel_lower);
@@ -554,8 +620,11 @@ pub(super) async fn fill_in_missing_messages(channel: &str) -> Result<usize, Str
         return Ok(0);
     }
 
-    let gap_count =
-        merge_visible_history_messages(&channel_lower, gap_messages, &fetched.mention_ids).await;
+    let gap_rows = HistoryRows {
+        messages: gap_messages,
+        ..fetched
+    };
+    let gap_count = merge_visible_history_messages(&channel_lower, gap_rows).await;
     if gap_count == 0 {
         crate::log_irc!(
             debug,
@@ -578,4 +647,74 @@ pub(super) async fn fill_in_missing_messages(channel: &str) -> Result<usize, Str
     );
 
     Ok(gap_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::models::MessageFlags;
+    use core::prelude::v1::test;
+
+    fn row(id: &str, highlight_type: Option<HighlightType>, is_from_cache: bool) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            reply: Some(ReplyInfo {
+                parent_msg_id: "parent".into(),
+                ..Default::default()
+            }),
+            flags: MessageFlags {
+                highlight_type,
+                is_from_cache,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn cached_rows_take_over_what_was_just_decided() {
+        let first = || Some(HighlightType::FirstMessage);
+        let mut buffer = MessageBuffer::with_default_capacity();
+        buffer.merge_history(vec![
+            // First message was switched off since.
+            row("off", first(), true),
+            // A rule was added since, and the old format held no flags.
+            row("on", None, true),
+            row("same", first(), true),
+            row("live", first(), false),
+        ]);
+        let rule = Some(HighlightType::CustomPhrase {
+            pattern: "drops".to_string(),
+            color: None,
+        });
+        let mut on = row("on", rule.clone(), false);
+        on.flags.is_cheer = true;
+        on.reply.as_mut().expect("a reply").thread_root_id = Some("root".into());
+        let mut batch = vec![
+            row("off", None, false),
+            on,
+            row("same", first(), false),
+            row("live", None, false),
+            row("new", None, false),
+            row("new", None, false),
+        ];
+
+        let buffered = take_buffered_history_rows(&mut batch, Some(&buffer));
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id.as_ref(), "new");
+        let mut changed: Vec<_> = adopt_history_decisions(&mut buffer, &buffered)
+            .into_iter()
+            .collect();
+        changed.sort();
+        assert_eq!(changed, ["off".into(), "on".into()]);
+
+        let held = |id: &str| buffer.iter().find(|row| row.id.as_ref() == id).unwrap();
+        assert_eq!(held("off").flags.highlight_type, None);
+        assert_eq!(held("on").flags.highlight_type, rule);
+        assert!(held("on").flags.is_cheer);
+        let reply = held("on").reply.as_ref().expect("a reply");
+        assert_eq!(reply.root_id(), "root");
+        assert_eq!(held("same").flags.highlight_type, first());
+        assert_eq!(held("live").flags.highlight_type, first());
+    }
 }

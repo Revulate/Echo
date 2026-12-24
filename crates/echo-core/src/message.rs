@@ -275,6 +275,9 @@ pub struct MessageFlags {
     pub is_hype_chat: bool,
     /// Sent with Bits, whatever highlight the row ended up with.
     pub is_cheer: bool,
+    /// Read back from the disk history cache: the highlight and the flags
+    /// above date from when the row was saved.
+    pub is_from_cache: bool,
     /// AutoMod held/updated system row.
     pub is_automod: bool,
     /// AutoMod hold awaiting a moderator decision (renders inline Allow/Deny).
