@@ -299,7 +299,7 @@ fn render_header_metadata_density(
         })
 }
 
-fn header_stream_status_label(is_live: bool) -> &'static str {
+pub fn header_stream_status_label(is_live: bool) -> &'static str {
     if is_live { "LIVE" } else { "OFFLINE" }
 }
 

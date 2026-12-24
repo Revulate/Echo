@@ -9,8 +9,9 @@
 use super::chat_settings_bar::{active_room_state_label_count, render_chat_settings_tags_inline};
 use super::chat_ui::{
     HEADER_STATUS_DOT_SIZE_PX, HeaderMetadataPlan, estimate_header_text_width,
-    header_channel_label, render_header_metadata, render_header_metadata_compact,
-    render_header_metadata_planned, render_header_stream_status, render_header_title,
+    header_channel_label, header_stream_status_label, render_header_metadata,
+    render_header_metadata_compact, render_header_metadata_planned, render_header_stream_status,
+    render_header_title,
 };
 use crate::backend::irc::room_state::RoomState;
 use crate::backend::{self, StreamInfo};
@@ -390,22 +391,30 @@ pub fn render_split_header_context(
             band.metadata_plan(),
         )
     });
-    let status_chip = (band.shows_status_chip(one_line) && !is_feed)
-        .then(|| render_header_stream_status(stream_info, is_placeholder))
-        .flatten();
+    let chip_allowed = band.shows_status_chip(one_line) && !is_feed;
     // A status chip with nothing beside it shares the channel row instead of
     // spending a second row on what the status dot already says.
     let one_line = one_line || metadata.is_none();
+    let beside_chip = if one_line {
+        channel_min_width + Spacing::XS_PLUS
+    } else {
+        0.0
+    };
+    let status_chip = (chip_allowed && status_chip_fits(is_live, info_width - beside_chip))
+        .then(|| render_header_stream_status(stream_info, is_placeholder))
+        .flatten();
 
     let context = div()
         .id(tooltip_source.clone())
         .flex()
-        .justify_center()
         .when(one_line, |element| {
             element.flex_row().items_center().gap(px(Spacing::XS_PLUS))
         })
         .when(!one_line, |element| {
-            element.flex_col().gap(px(Spacing::HAIRLINE))
+            element
+                .flex_col()
+                .justify_center()
+                .gap(px(Spacing::HAIRLINE))
         })
         .flex_1()
         .min_w_0()
@@ -426,7 +435,9 @@ pub fn render_split_header_context(
         div()
             .flex_1()
             .min_w_0()
-            .when(one_line, |title| title.min_w(px(channel_min_width)))
+            .when(one_line, |title| {
+                title.min_w(px(channel_min_width.min(info_width)))
+            })
             .overflow_hidden()
             .child(render_header_title(
                 channel,
@@ -479,7 +490,17 @@ fn header_metadata_has_content(
     has_category || has_live_stats
 }
 
-const MOD_MODE_CHIP_WIDTH_PX: f32 = 36.0;
+/// Whether the whole LIVE/OFFLINE chip fits in `width`. It repeats the status
+/// dot, so a header too narrow for all of it goes without.
+fn status_chip_fits(is_live: bool, width: f32) -> bool {
+    /// The chip's font is semibold and its label all capitals.
+    const CAPITALS_PER_ESTIMATE: f32 = 1.15;
+    let label = estimate_header_text_width(header_stream_status_label(is_live), FontSize::XS);
+    label * CAPITALS_PER_ESTIMATE + HEADER_TEXT_BUTTON_CHROME_PX <= width
+}
+
+/// The MOD chip and the gap after it.
+const MOD_MODE_CHIP_WIDTH_PX: f32 = 48.0;
 
 /// Marks a split whose inline moderation buttons are on; a click turns them
 /// off.
@@ -1489,6 +1510,15 @@ mod tests {
         };
         assert!(shows(false));
         assert!(!shows(true), "its rows have no moderation buttons");
+    }
+
+    #[test]
+    fn a_status_chip_is_whole_or_absent() {
+        // `ChipSize::Sm` draws OFFLINE about 56px wide and LIVE about 35px.
+        for (is_live, drawn) in [(false, 56.0), (true, 35.0)] {
+            assert!(!status_chip_fits(is_live, drawn));
+            assert!(status_chip_fits(is_live, drawn + 16.0));
+        }
     }
 
     #[test]
