@@ -63,6 +63,13 @@ public static class EchoBenchWin {
     if (GetThreadDescription(h, out d) >= 0 && d != IntPtr.Zero) { s = Marshal.PtrToStringUni(d); LocalFree(d); }
     CloseHandle(h); return s;
   }
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+  // Machine-wide { idle, total } processor time in 100 ns units. Kernel time includes idle time.
+  public static long[] SystemTimes() {
+    long idle, kernel, user;
+    if (!GetSystemTimes(out idle, out kernel, out user)) return new long[] { 0, 0 };
+    return new long[] { idle, kernel + user };
+  }
 }
 "@
 
@@ -158,6 +165,45 @@ function Get-LogTimestamp([string] $line) {
     [datetime]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal)
 }
 
+function Get-SystemCpuPct([long[]] $From, [long[]] $To) {
+    $total = $To[1] - $From[1]
+    if ($total -le 0) { return $null }
+    [math]::Round(100 * ($total - ($To[0] - $From[0])) / $total, 1)
+}
+
+# Totals of the main window's "GPUI frame stages" lines. Each line covers the
+# time since the one before it, so the first only marks where the span starts.
+function Get-FrameStageSummary([string[]] $Lines) {
+    $stages = [ordered]@{ lines = $Lines.Count }
+    if ($Lines.Count -lt 2) { return $stages }
+    $span = ((Get-LogTimestamp $Lines[-1]) - (Get-LogTimestamp $Lines[0])).TotalSeconds
+    if ($span -le 0) { return $stages }
+    $presents = 0.0; $patchPresents = 0.0; $patches = 0.0; $frames = 0.0
+    $presentCallMs = 0.0; $presentMs = 0.0; $drawMs = 0.0
+    foreach ($line in $Lines[1..($Lines.Count - 1)]) {
+        $values = Get-LogKeyValues $line
+        $linePresents = [double]$values.gpui_presents; $lineFrames = [double]$values.gpui_frames
+        $presents += $linePresents; $frames += $lineFrames
+        $patchPresents += [double]$values.gpui_patch_presents
+        $patches += [double]$values.gpui_animation_patches
+        $presentCallMs += $linePresents * [double]$values.renderer_present_call_ms
+        $presentMs += $linePresents * [double]$values.gpui_present_ms
+        $drawMs += $lineFrames * [double]$values.gpui_draw_ms
+    }
+    $stages.span_s = [math]::Round($span, 2)
+    $stages.presents_per_s = [math]::Round($presents / $span, 2)
+    $stages.patch_presents_per_s = [math]::Round($patchPresents / $span, 2)
+    # A line never reports fewer than one drawn frame, so this has a floor of about 0.5.
+    $stages.drawn_frames_per_s = [math]::Round($frames / $span, 2)
+    $stages.animation_patches_per_s = [math]::Round($patches / $span, 1)
+    if ($presents -gt 0) {
+        $stages.mean_renderer_present_call_ms = [math]::Round($presentCallMs / $presents, 3)
+        $stages.mean_gpui_present_ms = [math]::Round($presentMs / $presents, 3)
+    }
+    if ($frames -gt 0) { $stages.mean_gpui_draw_ms = [math]::Round($drawMs / $frames, 3) }
+    $stages
+}
+
 $template = Join-Path $WorkDir "profile-warm-$($commit.Substring(0,8))"
 if (Test-Path $template) { Remove-Item -Recurse -Force $template }
 New-Item -ItemType Directory -Force $template | Out-Null
@@ -197,15 +243,20 @@ $gpuRunTimeStart = Get-GpuRunTime $echoProcess.Id; $gpuWindowStart = Get-Date
 $threadCpuStart = Get-ThreadCpu $echoProcess
 $echoProcess.Refresh(); $cpuStartMs = $echoProcess.TotalProcessorTime.TotalMilliseconds; $windowStart = Get-Date
 $samples = @()
+$systemTimesStart = [EchoBenchWin]::SystemTimes(); $systemTimesBefore = $systemTimesStart
 $deadline = $windowStart.AddSeconds($WindowSeconds)
 while ((Get-Date) -lt $deadline) {
     Start-Sleep -Seconds ([math]::Min($SampleSeconds, [math]::Max(1, ($deadline - (Get-Date)).TotalSeconds)))
     $echoProcess.Refresh()
+    $systemTimesNow = [EchoBenchWin]::SystemTimes()
+    $systemCpuPct = Get-SystemCpuPct $systemTimesBefore $systemTimesNow
+    $systemTimesBefore = $systemTimesNow
     $samples += [pscustomobject]@{
         t_s = [math]::Round(((Get-Date) - $windowStart).TotalSeconds, 1)
         cpu_ms = [math]::Round($echoProcess.TotalProcessorTime.TotalMilliseconds - $cpuStartMs)
         ws_mb = [math]::Round($echoProcess.WorkingSet64 / 1MB, 1)
         private_mb = [math]::Round($echoProcess.PrivateMemorySize64 / 1MB, 1)
+        system_cpu_pct = $systemCpuPct
         foreground = ([EchoBenchWin]::GetForegroundWindow() -eq $mainWindow)
     }
 }
@@ -242,7 +293,7 @@ if (Test-Path $logPath) {
         if ($line -cmatch 'Z ERROR ') { $errorCount++ }
         if ($line -match 'panicked') { $panic = $true }
         if ($line -match 'Joined channel: ') { $ircJoins++ }
-        if ($line -notmatch 'cadence_fps=|Canvas render/layout aggregate|memory breakdown') { continue }
+        if ($line -notmatch 'cadence_fps=|GPUI frame stages|Canvas render/layout aggregate|memory breakdown') { continue }
         $perfLines.Add($line)
         if ($line -match '^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?)Z') {
             $timestamp = [datetime]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal)
@@ -284,6 +335,8 @@ if ($cadenceLines.Count -ge 2) {
         $profiler.gpui_draw_p50_ms = [double]$Matches[1]; $profiler.gpui_draw_p95_ms = [double]$Matches[2]
     }
 }
+
+$frameStages = Get-FrameStageSummary @($inWindow | Where-Object { $_ -match 'GPUI frame stages' })
 
 $aggregateLines = @($inWindow | Where-Object { $_ -match 'Canvas render/layout aggregate' })
 $canvas = [ordered]@{}
@@ -342,7 +395,10 @@ $run = [ordered]@{
     working_set_mb_mean = [math]::Round(($samples | Measure-Object ws_mb -Average).Average, 1)
     private_mb_mean = [math]::Round(($samples | Measure-Object private_mb -Average).Average, 1)
     foreground_samples = "$foregroundSamples/$($samples.Count)"
+    system_cpu_pct_mean = Get-SystemCpuPct $systemTimesStart $systemTimesBefore
+    system_cpu_pct_max = ($samples | Measure-Object system_cpu_pct -Maximum).Maximum
     gpu_engine_running_time = $gpuEngines
+    frame_stages = $frameStages
     profiler = $profiler
     canvas_per_split = $canvas
     memory_breakdown = $memory
@@ -380,7 +436,7 @@ $summary = [ordered]@{
     run = $run
 }
 $summary | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $OutDir 'summary.json')
-'{0}: cpu {1}% main {2}% presents/s {3} profiler frames/s {4} private {5} MB ws {6} MB fg {7}' -f $run.scenario, $run.cpu_pct_one_core, $run.main_thread_pct_one_core, $run.profiler.presents_per_s, $run.profiler.profiler_frames_per_s, $run.private_mb_end, $run.working_set_mb_end, $run.foreground_samples
+'{0}: cpu {1}% main {2}% presents/s {3} drawn frames/s {4} private {5} MB ws {6} MB fg {7} machine cpu {8}%' -f $run.scenario, $run.cpu_pct_one_core, $run.main_thread_pct_one_core, $run.frame_stages.presents_per_s, $run.frame_stages.drawn_frames_per_s, $run.private_mb_end, $run.working_set_mb_end, $run.foreground_samples, $run.system_cpu_pct_mean
 if ($run.counter_rates_per_s.Count) {
     'counters/s: {0}' -f (($run.counter_rates_per_s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ')
 }
