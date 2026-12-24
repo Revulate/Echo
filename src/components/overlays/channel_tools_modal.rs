@@ -79,6 +79,9 @@ pub struct ChannelToolsModal {
     error_message: Option<String>,
     focus_handle: FocusHandle,
     focus_on_open: bool,
+    /// Held while open: puts the keyboard back on the card when the control it
+    /// was on goes away.
+    focus_lost: Option<Subscription>,
 
     inputs: Option<ModalInputs>,
     pending_sync: PendingInputSync,
@@ -113,6 +116,7 @@ impl ChannelToolsModal {
             error_message: None,
             focus_handle: cx.focus_handle(),
             focus_on_open: false,
+            focus_lost: None,
             inputs: None,
             pending_sync: PendingInputSync::default(),
             stream_info: None,
@@ -216,10 +220,14 @@ impl ChannelToolsModal {
             |input| input.read(cx).focus_handle().clone(),
         );
         window.focus(&focus, cx);
+        self.focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| {
+            window.focus(&this.focus_handle, cx);
+        }));
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.is_open = false;
+        self.focus_lost = None;
         self.error_message = None;
         self.status_message = None;
         cx.notify();
@@ -787,6 +795,10 @@ impl ChannelToolsModal {
                                                 inputs.category.update(cx, |i, cx| {
                                                     i.set_value(picked.name.clone(), window, cx);
                                                 });
+                                                // The picked chip goes away with the list.
+                                                let field =
+                                                    inputs.category.read(cx).focus_handle().clone();
+                                                window.focus(&field, cx);
                                             }
                                             this.category_results.clear();
                                             cx.notify();
@@ -1435,7 +1447,7 @@ fn action_btn(
         .text_color(accent)
         .child(label);
     if disabled {
-        base.disabled_button()
+        base.disabled_tab_stop()
     } else {
         base.cursor_pointer()
             .hover(move |s| s.bg(accent.opacity(0.24)))

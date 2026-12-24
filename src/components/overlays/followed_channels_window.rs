@@ -83,6 +83,7 @@ struct FollowedChannelsWindow {
     /// Why Refresh fetched nothing, and when it was pressed.
     refresh_note: Option<(&'static str, Instant)>,
     always_on_top: crate::components::ui::AlwaysOnTopFollower,
+    _focus_lost: Subscription,
 }
 
 impl Drop for FollowedChannelsWindow {
@@ -127,6 +128,11 @@ impl FollowedChannelsWindow {
             refreshing: followed_live::is_refreshing(),
             refresh_note: None,
             always_on_top: Default::default(),
+            // The focused row or button can go away with a newer list, and
+            // keys reach the window only while something in it has focus.
+            _focus_lost: cx.on_focus_lost(window, |this, window, cx| {
+                window.focus(&this.focus_handle, cx);
+            }),
         }
     }
 
@@ -501,6 +507,15 @@ impl Render for FollowedChannelsWindow {
         } else {
             "Refresh"
         };
+        let refresh = Button::new("followed-window-refresh", refresh_label);
+        let refresh = if self.refreshing {
+            refresh.disabled_tab_stop()
+        } else {
+            refresh.on_accessible_activate_if(
+                sign_in_label.is_none(),
+                cx.listener(|this, _, _, cx| this.refresh(cx)),
+            )
+        };
 
         div()
             .track_focus(&self.focus_handle)
@@ -529,13 +544,7 @@ impl Render for FollowedChannelsWindow {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(Input::new(&search_input)))
-                    .child(
-                        Button::new("followed-window-refresh", refresh_label)
-                            .on_accessible_activate_if(
-                                sign_in_label.is_none() && !self.refreshing,
-                                cx.listener(|this, _, _, cx| this.refresh(cx)),
-                            ),
-                    ),
+                    .child(refresh),
             )
             .child(list)
     }

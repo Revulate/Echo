@@ -128,6 +128,7 @@ pub struct Button {
     size: ButtonSize,
     selected: bool,
     disabled: bool,
+    disabled_tab_stop: bool,
     surface: Option<Hsla>,
     children: Vec<AnyElement>,
 }
@@ -180,6 +181,7 @@ impl Button {
             size: ButtonSize::default(),
             selected: false,
             disabled: false,
+            disabled_tab_stop: false,
             surface: None,
             children: Vec::new(),
         }
@@ -271,6 +273,16 @@ impl Button {
             }
         }
     }
+
+    /// [`ButtonExt::disabled_tab_stop`]: a disabled button that keeps keyboard
+    /// focus, for one waiting on the request it started.
+    pub fn disabled_tab_stop(self) -> Self {
+        Self {
+            disabled: true,
+            disabled_tab_stop: true,
+            ..self
+        }
+    }
 }
 
 impl Styled for Button {
@@ -295,6 +307,7 @@ impl RenderOnce for Button {
             size,
             selected,
             disabled,
+            disabled_tab_stop,
             surface,
             children,
         } = self;
@@ -332,7 +345,13 @@ impl RenderOnce for Button {
         if disabled {
             state = colors::disabled_control(variant.is_filled());
             button = button
-                .disabled_button()
+                .map(|button| {
+                    if disabled_tab_stop {
+                        button.disabled_tab_stop()
+                    } else {
+                        button.disabled_button()
+                    }
+                })
                 // The disabled colours replace `disabled_button`'s fade.
                 .opacity(1.0)
                 .bg(state.fill)

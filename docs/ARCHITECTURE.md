@@ -430,7 +430,9 @@ New buttons, chips and empty states use the builders in
   assistive technology); `.surface(..)` names the surface it sits on for its
   focus ring. Activation is `ButtonExt`'s (completed click, Enter/Space, the
   accessibility Click action, tab stop); `on_accessible_activate_if(false, ..)`
-  builds the disabled form (announced as disabled, not a tab stop, no hover).
+  builds the disabled form (announced as disabled, not a tab stop, no hover),
+  and `disabled_tab_stop()` the same for a button that is only waiting, so it
+  keeps keyboard focus while its own request runs.
   The button owns its hover, pressed and focus styles and exposes only
   `Styled`, children and a few interactive methods; other styles set on it
   override the variant's.

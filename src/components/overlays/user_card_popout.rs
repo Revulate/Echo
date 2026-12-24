@@ -83,7 +83,7 @@ pub fn open_user_card_popout(state: UserCardState, cx: &mut App) {
         },
         move |window, cx| {
             USER_CARD_POPOUT.set_handle(window.window_handle());
-            let popout = cx.new(|cx| UserCardPopout::new(state.clone(), cx));
+            let popout = cx.new(|cx| UserCardPopout::new(state.clone(), window, cx));
             let focus_handle = popout.read(cx).focus_handle.clone();
             window.focus(&focus_handle, cx);
             popout
@@ -153,6 +153,7 @@ pub struct UserCardPopout {
     last_persisted_position: Option<(f32, f32)>,
     last_persisted_size: (f32, f32),
     always_on_top: crate::components::ui::AlwaysOnTopFollower,
+    _focus_lost: Subscription,
 }
 
 impl Drop for UserCardPopout {
@@ -162,7 +163,7 @@ impl Drop for UserCardPopout {
 }
 
 impl UserCardPopout {
-    fn new(state: UserCardState, cx: &mut Context<Self>) -> Self {
+    fn new(state: UserCardState, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let window_title = user_card_window_title(&state);
         let focus_handle = cx.focus_handle();
         let card = cx.new(|_cx| {
@@ -179,6 +180,11 @@ impl UserCardPopout {
             ),
             last_persisted_size: crate::backend::settings::get_user_card_popout_window_size(),
             always_on_top: Default::default(),
+            // A row's buttons go away once its message is deleted, and keys
+            // reach the card only while something in it has focus.
+            _focus_lost: cx.on_focus_lost(window, |this, window, cx| {
+                window.focus(&this.focus_handle, cx);
+            }),
         }
     }
 

@@ -131,6 +131,17 @@ pub trait ButtonExt: PressToClick + Styled + Sized {
             })
     }
 
+    /// [`ButtonExt::disabled_button`] that stays a tab stop. For a button that
+    /// is off only until a request ends or something is selected: keyboard
+    /// focus on it is not dropped when it turns off, and can wait on it.
+    fn disabled_tab_stop(self) -> Self {
+        let ring = focus_ring(colors::bg_surface());
+        self.disabled_button()
+            .tab_index(0)
+            .focus_visible(move |style| style.shadow(ring))
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+    }
+
     fn on_activate_if(
         self,
         enabled: bool,
