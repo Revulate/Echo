@@ -1753,7 +1753,9 @@ impl SplitLayoutManager {
                     .text_size(px(FontSize::MD))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::text_primary())
-                    .child(channel.to_string()),
+                    .child(crate::components::chat::chat_ui::header_channel_label(
+                        channel, false,
+                    )),
             )
     }
 }

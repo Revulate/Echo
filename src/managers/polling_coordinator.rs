@@ -62,7 +62,7 @@ fn stream_info_refresh_snapshot(state: &AppState) -> (Vec<String>, Vec<(String, 
     let mut channels: Vec<String> = state
         .all_active_channels()
         .into_iter()
-        .filter(|channel| !backend::whispers::is_whispers_channel(channel))
+        .filter(|channel| !echo_core::channel_identity::is_feed_channel(channel))
         .collect();
     channels.sort_unstable();
     channels.dedup();

@@ -49,7 +49,7 @@ fn normalize_recent_channels(recent_channels: Vec<String>) -> Vec<String> {
 
     for channel in recent_channels {
         let channel = echo_core::channel_identity::normalize_channel_key(channel.trim());
-        if channel.is_empty() || channel == "whisper" {
+        if channel.is_empty() || echo_core::channel_identity::is_feed_channel(&channel) {
             continue;
         }
         if seen.insert(channel.clone()) {

@@ -242,11 +242,21 @@ fn first_channel_target_with(
         return Some(preferred);
     }
     tabs_active_first(tabs, active_idx).find_map(|(index, tab)| {
-        let (path, label) = tab.channel_targets().into_iter().find(|(path, label)| {
-            label.eq_ignore_ascii_case(channel) && accepts(tab.layout.filters_at_path(path))
+        let (path, _) = tab.channel_targets().into_iter().find(|(path, _)| {
+            tab.layout
+                .channel_ref_at_path(path)
+                .is_some_and(|stored| stored.eq_ignore_ascii_case(channel))
+                && accepts(tab.layout.filters_at_path(path))
         })?;
-        Some((index, path, label))
+        let resolved = tab.layout.channel_at_path(&path)?;
+        Some((index, path, resolved))
     })
+}
+
+/// Whether a split of `channel` has room for a composer of its own. Mentions
+/// come from many channels, so there is no one of them to write to.
+pub(crate) fn has_split_input(channel: &str) -> bool {
+    !echo_core::channel_identity::is_mentions_channel(channel)
 }
 
 /// Locate an open split by id, with the channel its layout leaf stores (the
@@ -300,6 +310,9 @@ fn tab_active_split_target(
 /// Reconnect to Twitch and rejoin `channel`, and ask for its stream info again.
 pub(crate) fn reconnect_channel(channel: &str, app_state: &AppState) {
     backend::irc::reconnect_with_current_auth();
+    if echo_core::channel_identity::is_feed_channel(channel) {
+        return;
+    }
     backend::connect_channel(channel);
     let last_hashes = app_state
         .stream_info
@@ -2034,7 +2047,7 @@ impl EchoApp {
         }
         let Some(focus_handle) = self
             .composer_focus_handle(split_id, cx)
-            .or_else(|| self.signed_out_canvas_focus(split_id, cx))
+            .or_else(|| self.canvas_focus_without_composer(split_id, cx))
         else {
             return false;
         };
@@ -2046,9 +2059,9 @@ impl EchoApp {
         .is_some()
     }
 
-    /// Focus for a split whose composer shows only the Log in row: its chat
-    /// canvas, where scrolling and copying keys work.
-    fn signed_out_canvas_focus(
+    /// Focus for a split whose composer takes no text: its chat canvas, where
+    /// scrolling and copying keys work.
+    fn canvas_focus_without_composer(
         &self,
         split_id: SplitId,
         cx: &Context<Self>,
@@ -2204,7 +2217,11 @@ impl EchoApp {
             let split_id = tab
                 .layout
                 .split_id_at_path(&tab.valid_active_split_path())?;
-            Some((split_id, self.signed_out_canvas_focus(split_id, cx)?, false))
+            Some((
+                split_id,
+                self.canvas_focus_without_composer(split_id, cx)?,
+                false,
+            ))
         });
         let Some((split_id, focus_handle, placeholder)) = target else {
             self.pending_active_input_focus = false;
@@ -2353,8 +2370,7 @@ impl EchoApp {
         };
 
         let app_state = self.app_state.clone();
-        crate::components::chat::open_channel_popup(channel, app_state, cx);
-        true
+        crate::components::chat::open_channel_popup(channel, app_state, cx)
     }
 
     pub fn popup_active_tab(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2398,6 +2414,7 @@ impl EchoApp {
         };
         let chooser_channel =
             crate::backend::browser_watching::resolve_layout_channel(&current_channel)
+                .filter(|channel| !echo_core::channel_identity::is_mentions_channel(channel))
                 .unwrap_or_default();
 
         let placeholder = crate::state::new_placeholder();
@@ -2693,7 +2710,7 @@ impl EchoApp {
             .layout
             .split_id_at_path(&active_path);
         if let Some(canvas) =
-            split_id.and_then(|split_id| self.signed_out_canvas_focus(split_id, cx))
+            split_id.and_then(|split_id| self.canvas_focus_without_composer(split_id, cx))
         {
             canvas.focus(window, cx);
             return;
@@ -3819,9 +3836,10 @@ impl EchoApp {
         let header_height = main_split_header_height(backend::settings::get_compact_split_header());
         let chat_height = crate::components::chat::canvas_renderer::layout::line_height();
         self.split_layout.update(cx, |manager, cx| {
-            let split_input = !manager.is_unified_input_mode();
+            let split_inputs = !manager.is_unified_input_mode();
             let active_split = layout.split_id_at_path(manager.get_active_split_path());
             manager.update_split_minimums(layout, |split_id, channel, header_collapsed| {
+                let split_input = split_inputs && has_split_input(channel);
                 let header = if header_collapsed { 0.0 } else { header_height };
                 let chrome = self.split_vertical_chrome(
                     SplitChromeQuery {
@@ -4428,9 +4446,12 @@ impl EchoApp {
 
     /// Toggle moderation mode (inline mod buttons) for the active split.
     pub fn toggle_active_split_mod_mode(&mut self, cx: &mut Context<Self>) {
-        let Some((_, path, split_id)) = self.active_split_target(cx) else {
+        let Some((channel, path, split_id)) = self.active_split_target(cx) else {
             return;
         };
+        if echo_core::channel_identity::is_feed_channel(&channel) {
+            return;
+        }
         let enabled = !self.split_mod_mode(split_id, cx);
         self.set_split_mod_mode(path, enabled, cx);
     }
@@ -4555,7 +4576,7 @@ impl EchoApp {
         let channel = concrete_channel.as_deref().unwrap_or(channel);
         let header_collapsed = header_height == 0.0;
         let pinned = if pane.is_none()
-            || backend::whispers::is_whispers_channel(channel)
+            || echo_core::channel_identity::is_feed_channel(channel)
             || crate::components::chat::chat_pane::pinned_chat_bubble_max_width(
                 pane_width,
                 header_collapsed,
@@ -4612,7 +4633,7 @@ impl EchoApp {
         let (show_split_input, is_active, drag_mode) = {
             let split_layout = self.split_layout.read(cx);
             (
-                !split_layout.is_unified_input_mode(),
+                !split_layout.is_unified_input_mode() && has_split_input(channel),
                 split_layout.get_active_split_path() == path,
                 split_layout.is_drag_mode_active(),
             )
@@ -4644,11 +4665,16 @@ impl EchoApp {
                 None,
             ),
         };
-        let click_focus = if show_split_input {
-            input_focus.clone()
-        } else {
-            self.input_focus.clone()
-        };
+        let click_focus = (!ChatInputRenderer::composer_accepts_input(channel))
+            .then(|| self.canvas_focus_without_composer(split_id, cx))
+            .flatten()
+            .unwrap_or_else(|| {
+                if show_split_input {
+                    input_focus.clone()
+                } else {
+                    self.input_focus.clone()
+                }
+            });
 
         let compact_split_header = backend::settings::get_compact_split_header();
         let header_height = if header_collapsed {
@@ -5246,7 +5272,7 @@ impl EchoApp {
                 if let Some(concrete_channel) = concrete_channel
                     && !crate::bench::ui_fixture::disposable_workspace_enabled()
                 {
-                    if !backend::whispers::is_whispers_channel(&concrete_channel) {
+                    if !echo_core::channel_identity::is_feed_channel(&concrete_channel) {
                         backend::preload_channel_emotes_predictive(&concrete_channel);
                     }
 
@@ -6638,6 +6664,20 @@ mod tests {
     use super::*;
     use crate::state::TabState;
     use core::prelude::v1::test;
+
+    #[test]
+    fn a_channel_named_like_a_special_split_is_not_that_split() {
+        let tabs = vec![TabState::with_layout(SplitNode::leaf(
+            echo_core::channel_identity::MENTIONS_CHANNEL.to_string(),
+        ))];
+        let target = |channel: &str| first_channel_target_with(&tabs, 0, channel, |_| true);
+        assert_eq!(target("mentions"), None);
+        assert!(target(echo_core::channel_identity::MENTIONS_CHANNEL).is_some());
+        assert!(!has_split_input(
+            echo_core::channel_identity::MENTIONS_CHANNEL
+        ));
+        assert!(has_split_input("mentions"));
+    }
 
     #[test]
     fn a_channel_target_can_be_limited_to_splits_whose_filters_accept() {

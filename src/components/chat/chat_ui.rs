@@ -25,8 +25,8 @@ pub fn estimate_header_text_width(text: &str, font_px: f32) -> f32 {
 pub fn header_channel_label(channel: &str, is_placeholder: bool) -> String {
     if is_placeholder {
         "Add channel".to_string()
-    } else if crate::backend::whispers::is_whispers_channel(channel) {
-        "Whispers".to_string()
+    } else if let Some(label) = echo_core::channel_identity::special_channel_label(channel) {
+        label.to_string()
     } else {
         channel.trim_start_matches('#').to_string()
     }

@@ -246,6 +246,8 @@ enum EmptyChatState {
     HistoryUnavailable,
     NotFound,
     Suspended,
+    /// A Mentions split without any, or whose mentions streamer mode hides.
+    NoMentions,
 }
 
 /// Fallback for a joined channel whose recent-messages pass never reports
@@ -324,7 +326,8 @@ fn empty_chat_state_settled(channel: &str, state: Option<EmptyChatState>, observ
             | EmptyChatState::LoadingSlow
             | EmptyChatState::HistoryUnavailable
             | EmptyChatState::NotFound
-            | EmptyChatState::Suspended,
+            | EmptyChatState::Suspended
+            | EmptyChatState::NoMentions,
         ) => false,
     }
 }
@@ -398,6 +401,10 @@ impl SplitLeafView {
             return;
         }
         let chat = chat_state_entity(&self.handles, &channel, cx);
+        if echo_core::channel_identity::is_mentions_channel(&channel) {
+            self.empty_chat = chat.map(|chat| Self::watch_mentions(channel, &chat, cx));
+            return;
+        }
         let mut connected_at = None;
         let Some(state) = empty_chat_state(&channel, chat.as_ref(), &mut connected_at, cx) else {
             return;
@@ -458,6 +465,39 @@ impl SplitLeafView {
             _observer: observer,
             _recheck: recheck,
         });
+    }
+
+    /// Unlike a channel's rows the mentions can all go again, when they are
+    /// cleared or streamer mode hides them, so a Mentions split is watched for
+    /// as long as it is shown.
+    fn watch_mentions(
+        channel: String,
+        chat: &Entity<crate::state::ChatState>,
+        cx: &mut Context<Self>,
+    ) -> EmptyChatWatch {
+        let state = |chat: &Entity<crate::state::ChatState>, cx: &App| {
+            chat.read(cx)
+                .messages
+                .is_empty()
+                .then_some(EmptyChatState::NoMentions)
+        };
+        EmptyChatWatch {
+            channel,
+            state: state(chat, cx),
+            _observer: Some(cx.subscribe(
+                chat,
+                move |view, chat, _: &crate::state::ChatStateEvent, cx| {
+                    let next = state(&chat, cx);
+                    if let Some(watch) = view.empty_chat.as_mut()
+                        && watch.state != next
+                    {
+                        watch.state = next;
+                        cx.notify();
+                    }
+                },
+            )),
+            _recheck: Task::ready(()),
+        }
     }
 
     /// Whether the retained snapshot already reflects `gate`, so the parent can
@@ -721,6 +761,15 @@ fn render_empty_chat_notice(
                 "Twitch has suspended #{channel}. Check the name if you meant another channel."
             )),
         ),
+        EmptyChatState::NoMentions
+            if crate::backend::streamer_mode::should_hide_mention_content() =>
+        {
+            ("Mentions are hidden in streamer mode".to_string(), None)
+        }
+        EmptyChatState::NoMentions => (
+            "No mentions yet".to_string(),
+            Some("Mentions from every open channel appear here.".to_string()),
+        ),
     };
     div()
         .absolute()
@@ -771,7 +820,7 @@ fn render_pinned_chat_bubble<T: 'static>(
     header_collapsed: bool,
     cx: &mut Context<T>,
 ) -> Option<AnyElement> {
-    if crate::backend::whispers::is_whispers_channel(channel) {
+    if echo_core::channel_identity::is_feed_channel(channel) {
         return None;
     }
 
@@ -1117,7 +1166,7 @@ fn pinned_header_toggle<T: 'static>(
     header_collapsed: bool,
     cx: &Context<T>,
 ) -> Option<PinnedHeaderToggle> {
-    if crate::backend::whispers::is_whispers_channel(channel)
+    if echo_core::channel_identity::is_feed_channel(channel)
         || is_placeholder(channel)
         || crate::backend::browser_watching::is_watching_channel(channel)
     {
@@ -1412,7 +1461,7 @@ pub fn render_chat_pane(
     let (show_split_input, is_active, drag_mode) = {
         let split_layout = app.split_layout.read(cx);
         (
-            !split_layout.is_unified_input_mode(),
+            !split_layout.is_unified_input_mode() && crate::app::has_split_input(channel),
             split_layout.get_active_split_path() == path,
             split_layout.is_drag_mode_active(),
         )

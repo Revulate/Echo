@@ -73,7 +73,13 @@ impl ChatBackend {
             return entity.clone();
         }
 
-        let channel_entity = cx.new(|_cx| ChatState::new(channel_lower.clone()));
+        let channel_entity = cx.new(|_cx| {
+            let mut state = ChatState::new(channel_lower.clone());
+            if is_mentions_channel(&channel_lower) {
+                state.set_message_capacity(backend::irc::MAX_ACTIVITY_MENTIONS);
+            }
+            state
+        });
 
         if !self.observers.contains_key(&channel_lower) {
             self.create_observer_for_channel(channel_lower.clone(), cx);
@@ -516,12 +522,14 @@ impl ChatBackend {
         for (channel, entity) in channels {
             // The mentions are bounded where they are kept, and nothing would
             // bring trimmed ones back when the tab is shown again.
-            let target_capacity =
-                if active_channels.contains(&channel) || is_mentions_channel(&channel) {
-                    full_capacity
-                } else {
-                    inactive_capacity
-                };
+            if is_mentions_channel(&channel) {
+                continue;
+            }
+            let target_capacity = if active_channels.contains(&channel) {
+                full_capacity
+            } else {
+                inactive_capacity
+            };
 
             let changed =
                 entity.update(cx, |state, _cx| state.set_message_capacity(target_capacity));

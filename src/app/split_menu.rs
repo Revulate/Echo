@@ -432,7 +432,7 @@ impl EchoApp {
             || crate::state::is_placeholder(&channel);
         let notifications_muted = backend::sounds::SOUND_STORE.is_channel_muted(&channel);
         let channel_rows =
-            !backend::whispers::is_whispers_channel(&channel) && !is_placeholder_split;
+            !echo_core::channel_identity::is_feed_channel(&channel) && !is_placeholder_split;
         let saved_filters = backend::settings::get_split_filters();
         let attached_filters = self
             .app_state

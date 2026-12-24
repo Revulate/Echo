@@ -26,6 +26,9 @@ pub fn connect_channel(channel: &str) {
             });
         return;
     }
+    if echo_core::channel_identity::is_mentions_channel(channel) {
+        return;
+    }
     crate::backend::irc::note_channel_opened(channel);
     if crate::bench::network_lanes_suppressed() {
         crate::log_irc!(
@@ -502,6 +505,10 @@ fn submit_message_or_command(
     text: impl Future<Output = Result<String, &'static str>> + Send + 'static,
 ) {
     let mut completion = ComposerSendCompletion::new(&channel, "Command", origin);
+    if echo_core::channel_identity::is_mentions_channel(&channel) {
+        completion.failed(&"Mentions come from many channels. Open the one you mean first.".into());
+        return;
+    }
     if let Err(error) = crate::bench::reject_live_outbound_user_action("chat submission") {
         crate::log_irc!(warn, "{error}");
         completion.failed(&error.into());

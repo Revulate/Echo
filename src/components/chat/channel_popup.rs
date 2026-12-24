@@ -244,7 +244,7 @@ fn popup_header_tooltip_source(popup_id: u64) -> String {
 
 pub fn open_channel_popup(channel: String, app_state: Entity<AppState>, cx: &mut App) -> bool {
     let channel = channel.trim_start_matches('#').to_lowercase();
-    if channel.is_empty() {
+    if channel.is_empty() || echo_core::channel_identity::is_mentions_channel(&channel) {
         return false;
     }
 

@@ -134,6 +134,14 @@ impl ChannelPopup {
                         .update(cx, |list, _| list.copy_selection_to_clipboard())
                 });
             }
+            // Whispers has no Twitch channel behind it for these to act on.
+            HotkeyAction::ClearChat
+            | HotkeyAction::ReloadEmotes
+            | HotkeyAction::OpenChannelInBrowser
+            | HotkeyAction::OpenPlayerInBrowser
+            | HotkeyAction::OpenModViewInBrowser
+            | HotkeyAction::OpenSubscriptionPage
+                if echo_core::channel_identity::is_feed_channel(&self.channel) => {}
             HotkeyAction::ClearChat => backend::clear_chat(&self.channel),
             HotkeyAction::ReloadEmotes => backend::bridge::reload_channel_emotes(&self.channel),
             HotkeyAction::ReconnectActiveChannel => {

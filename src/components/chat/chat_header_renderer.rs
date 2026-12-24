@@ -347,13 +347,13 @@ pub fn render_split_header_context(
     is_active_split: bool,
     tooltip_source: String,
 ) -> AnyElement {
-    let is_whispers = backend::whispers::is_whispers_channel(channel);
+    let is_feed = echo_core::channel_identity::is_feed_channel(channel);
     let is_live = stream_info.is_some_and(|info| info.is_live);
     let viewer_count = stream_info.map_or(0, |info| info.viewer_count);
     let game_name = stream_info.and_then(|info| info.game_name.clone());
     let started_at = stream_info.map(|info| info.started_at);
     let hide_viewer_stats = backend::streamer_mode::should_hide_viewer_count();
-    let shows_status_dot = band.shows_status_dot() && !is_whispers;
+    let shows_status_dot = band.shows_status_dot() && !is_feed;
 
     let channel_label = header_channel_label(channel, is_placeholder);
     let channel_label_max_width = (info_width * band.channel_width_fraction()).clamp(72.0, 220.0);
@@ -369,7 +369,7 @@ pub fn render_split_header_context(
         .map(|info| info.title.clone())
         .filter(|_| band.shows_title() && !is_placeholder);
     let show_metadata = !is_placeholder
-        && !is_whispers
+        && !is_feed
         && stream_info.is_some_and(|info| {
             header_metadata_has_content(
                 info.game_name.as_deref(),
@@ -390,7 +390,7 @@ pub fn render_split_header_context(
             band.metadata_plan(),
         )
     });
-    let status_chip = (band.shows_status_chip(one_line) && !is_whispers)
+    let status_chip = (band.shows_status_chip(one_line) && !is_feed)
         .then(|| render_header_stream_status(stream_info, is_placeholder))
         .flatten();
     // A status chip with nothing beside it shares the channel row instead of
@@ -410,7 +410,7 @@ pub fn render_split_header_context(
         .flex_1()
         .min_w_0()
         .overflow_hidden();
-    let context = if is_whispers {
+    let context = if is_feed {
         context
     } else {
         with_header_stream_tooltip(
@@ -670,7 +670,7 @@ impl ChatHeaderRenderer {
             width: available_width,
             compact: compact_one_line,
             is_placeholder,
-            is_whispers: backend::whispers::is_whispers_channel(channel),
+            is_feed: echo_core::channel_identity::is_feed_channel(channel),
             layout_locked,
             has_pin: pinned.is_some(),
             wants_edit: show_edit_button,
@@ -1220,7 +1220,7 @@ struct HeaderActionInputs {
     width: f32,
     compact: bool,
     is_placeholder: bool,
-    is_whispers: bool,
+    is_feed: bool,
     layout_locked: bool,
     /// The channel has a pinned message.
     has_pin: bool,
@@ -1239,7 +1239,7 @@ struct HeaderActionInputs {
 ///
 /// This is the one place the header's action rule lives:
 /// - the pin toggle is shown in every band whenever a channel chat (not a
-///   placeholder or whispers) has a pinned message, and gives way to nothing;
+///   placeholder or one of Echo's own feeds) has a pinned message, and gives way to nothing;
 /// - chatters, add split and close move into the ellipsis menu by band;
 /// - the filter mark, the MOD chip, `Shared N` and `Edit` are kept while the
 ///   row has room for them, claimed in that order, so `Edit` (also in the split menu) is the
@@ -1263,7 +1263,7 @@ struct HeaderActionPlan {
 impl HeaderActionPlan {
     fn new(inputs: HeaderActionInputs) -> Self {
         let band = HeaderWidthBand::for_width(inputs.width);
-        let channel_chat = !inputs.is_placeholder && !inputs.is_whispers;
+        let channel_chat = !inputs.is_placeholder && !inputs.is_feed;
         let pin = inputs.has_pin && channel_chat;
         let chatters = band.shows_chatters_button() && channel_chat;
         let add_split =
@@ -1402,7 +1402,7 @@ mod tests {
             width,
             compact,
             is_placeholder: false,
-            is_whispers: false,
+            is_feed: false,
             layout_locked: false,
             has_pin: true,
             wants_edit: true,
@@ -1470,7 +1470,7 @@ mod tests {
                     ..inputs
                 }));
                 assert!(without(HeaderActionInputs {
-                    is_whispers: true,
+                    is_feed: true,
                     ..inputs
                 }));
                 assert!(without(HeaderActionInputs {

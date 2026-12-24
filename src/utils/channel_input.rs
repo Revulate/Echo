@@ -49,8 +49,8 @@ impl ChannelInputError {
 
 /// Turn `#name`, `@name`, `name`, or a `twitch.tv/name` URL into a Twitch login.
 ///
-/// Empty input stays empty. Echo's own layout values (the Watching sentinel and
-/// the Whispers channel) pass through unchanged.
+/// Empty input stays empty. Echo's own layout values (the Watching sentinel, the
+/// Whispers channel and the Mentions feed) pass through unchanged.
 pub fn normalize_channel_input(raw: &str) -> Result<String, ChannelInputError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -58,6 +58,9 @@ pub fn normalize_channel_input(raw: &str) -> Result<String, ChannelInputError> {
     }
     if echo_core::channel_identity::is_watching_channel(trimmed) {
         return Ok(trimmed.to_string());
+    }
+    if echo_core::channel_identity::is_mentions_channel(trimmed) {
+        return Ok(echo_core::channel_identity::MENTIONS_CHANNEL.to_string());
     }
     if echo_core::channel_identity::is_whispers_channel(trimmed) {
         return Ok(echo_core::channel_identity::WHISPERS_CHANNEL.to_string());
@@ -220,5 +223,11 @@ mod tests {
             normalize_channel_input(echo_core::channel_identity::WATCHING_CHANNEL),
             Ok(echo_core::channel_identity::WATCHING_CHANNEL.to_string())
         );
+        assert_eq!(
+            normalize_channel_input(echo_core::channel_identity::MENTIONS_CHANNEL),
+            Ok(echo_core::channel_identity::MENTIONS_CHANNEL.to_string())
+        );
+        // Someone's login, which is not the Mentions feed.
+        assert_eq!(normalize_channel_input("mentions"), Ok("mentions".into()));
     }
 }

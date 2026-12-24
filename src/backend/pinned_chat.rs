@@ -172,7 +172,7 @@ pub fn queue_refresh(channel: &str) {
     let Some(channel) = normalize_channel(channel) else {
         return;
     };
-    if crate::backend::whispers::is_whispers_channel(&channel) {
+    if echo_core::channel_identity::is_feed_channel(&channel) {
         return;
     }
     let Some(resource) = crate::backend::auth::capture_authenticated_user_resource() else {

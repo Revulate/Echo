@@ -205,12 +205,9 @@ pub fn accessible_split_divider(
 fn pane_label(node: &SplitNode) -> String {
     match node {
         SplitNode::Leaf { channel, .. } if is_placeholder(channel) => "empty split".into(),
-        SplitNode::Leaf { channel, .. }
-            if crate::backend::browser_watching::is_watching_channel(channel) =>
-        {
-            "Watching".into()
+        SplitNode::Leaf { channel, .. } => {
+            crate::components::chat::chat_ui::header_channel_label(channel, false)
         }
-        SplitNode::Leaf { channel, .. } => channel.to_string(),
         SplitNode::Split { children, .. } => children.first().map_or_else(
             || "split group".into(),
             |child| format!("{} group", pane_label(child)),

@@ -275,6 +275,7 @@ fn local_channel_suggestions(
         .filter_map(|channel| {
             let login = crate::utils::channel_input::normalize_channel_input(&channel).ok()?;
             (crate::utils::channel_input::is_valid_twitch_login(&login)
+                && !echo_core::channel_identity::is_mentions_channel(&login)
                 && login.contains(&query)
                 && !skip(&login)
                 && seen.insert(login.clone()))
@@ -289,6 +290,8 @@ fn local_channel_suggestions(
 const CHOOSER_LIVE_ROWS: usize = 8;
 
 const WATCHING_BUTTON_TOOLTIP: &str = "Follow the Twitch channel playing in your browser; the split switches when you change streams.";
+const MENTIONS_BUTTON_TOOLTIP: &str =
+    "List your mentions from every open channel; click one to go to it.";
 
 /// The chooser's Live now rows for the typed query.
 fn chooser_live_rows(query: &str, streamer_mode: bool) -> ChooserLiveRows {
@@ -501,8 +504,6 @@ pub fn render_placeholder_pane(
         },
     );
     let can_submit = typed_channel_valid || selected.is_some();
-    let path_for_watching = path.clone();
-    let watching_tooltip_source = format!("placeholder-watching-{}", split_id.as_u64());
     let bounds_path_key = crate::managers::SplitLayoutManager::path_key(&path);
     let bounds_entity = cx.entity().clone();
     let keyboard_input = input.clone();
@@ -652,41 +653,31 @@ pub fn render_placeholder_pane(
                             div()
                                 .w_full()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
                                 .child(
-                                    Button::new(
-                                        ("placeholder-watching", split_id.as_u64() as usize),
-                                        "Watching",
-                                    )
-                                        .size(ButtonSize::Lg)
-                                        .aria_description(WATCHING_BUTTON_TOOLTIP)
-                                        .on_hover(move |hovered, window, _cx| {
-                                            if *hovered {
-                                                show_text_tooltip(
-                                                    window.window_handle(),
-                                                    watching_tooltip_source.clone(),
-                                                    WATCHING_BUTTON_TOOLTIP.to_string(),
-                                                    window.mouse_position(),
-                                                );
-                                            } else {
-                                                clear_global_tooltip_if_source_in_window(
-                                                    window.window_handle(),
-                                                    &watching_tooltip_source,
-                                                );
-                                            }
-                                        })
-                                        .on_accessible_activate(cx.listener(move |this, _, _, cx| {
-                                            crate::components::overlays::clear_global_tooltip();
-                                            this.set_active_split(path_for_watching.clone(), cx);
-                                            this.set_channel_for_path(
-                                                path_for_watching.clone(),
-                                                crate::backend::browser_watching::WATCHING_CHANNEL
-                                                    .to_string(),
-                                                cx,
-                                            );
-                                        })),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(special_split_button(
+                                            "placeholder-watching",
+                                            crate::backend::browser_watching::WATCHING_CHANNEL,
+                                            WATCHING_BUTTON_TOOLTIP,
+                                            split_id,
+                                            &path,
+                                            cx,
+                                        ))
+                                        .child(special_split_button(
+                                            "placeholder-mentions",
+                                            echo_core::channel_identity::MENTIONS_CHANNEL,
+                                            MENTIONS_BUTTON_TOOLTIP,
+                                            split_id,
+                                            &path,
+                                            cx,
+                                        )),
                                 )
                                 .child(
                                     Button::new(
@@ -739,6 +730,41 @@ pub fn render_placeholder_pane(
             .inset_0(),
         )
         .into_any_element()
+}
+
+/// A chooser button that makes the split show `channel`, one of Echo's own
+/// split kinds.
+fn special_split_button(
+    id: &'static str,
+    channel: &'static str,
+    tooltip: &'static str,
+    split_id: SplitId,
+    path: &[usize],
+    cx: &Context<EchoApp>,
+) -> Button {
+    let tooltip_source = format!("{id}-{}", split_id.as_u64());
+    let path = path.to_vec();
+    let label = echo_core::channel_identity::special_channel_label(channel).unwrap_or_default();
+    Button::new((id, split_id.as_u64() as usize), label)
+        .size(ButtonSize::Lg)
+        .aria_description(tooltip)
+        .on_hover(move |hovered, window, _cx| {
+            if *hovered {
+                show_text_tooltip(
+                    window.window_handle(),
+                    tooltip_source.clone(),
+                    tooltip.to_string(),
+                    window.mouse_position(),
+                );
+            } else {
+                clear_global_tooltip_if_source_in_window(window.window_handle(), &tooltip_source);
+            }
+        })
+        .on_accessible_activate(cx.listener(move |this, _, _, cx| {
+            crate::components::overlays::clear_global_tooltip();
+            this.set_active_split(path.clone(), cx);
+            this.set_channel_for_path(path.clone(), channel.to_string(), cx);
+        }))
 }
 
 /// What the chooser's suggestion list shows: recent channels first, then the

@@ -18,8 +18,9 @@ Echo is an independent project and is not affiliated with or endorsed by Twitch.
 - Quick channel switcher (Ctrl+K) with a "Live now" list of followed channels
 - A Watching split (Windows) that follows the channel open in your browser,
   through a browser extension
-- Replies and reply threads, whispers with a dedicated conversation split, and
-  an Activity view of mentions and whispers across channels
+- Replies and reply threads, whispers with a dedicated conversation split, a
+  Mentions split that lists your mentions from every open channel, and an
+  Activity view of mentions and whispers across channels
 - Recent-message history when joining a channel, with a local per-channel
   history cache and optional plain-text chat logs
 - Timestamps in custom formats, new-day dividers, and a choice of how deleted

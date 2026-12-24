@@ -314,7 +314,7 @@ pub fn reload_channel_emotes(channel_login: &str) {
     static RELOADING: LazyLock<DashSet<String>> = LazyLock::new(DashSet::new);
 
     let channel_login = channel_login.trim().trim_start_matches('#').to_lowercase();
-    if channel_login.is_empty() || crate::backend::whispers::is_whispers_channel(&channel_login) {
+    if channel_login.is_empty() || echo_core::channel_identity::is_feed_channel(&channel_login) {
         return;
     }
     if !RELOADING.insert(channel_login.clone()) {

@@ -791,7 +791,7 @@ impl SearchModal {
             return false;
         };
 
-        backend::push_pending_search_jump(msg.channel.to_string(), msg.id.to_string());
+        backend::push_pending_search_jump(self.jump_channel(msg), msg.id.to_string());
         self.close_and_restore_focus(window, cx);
         true
     }
@@ -801,8 +801,18 @@ impl SearchModal {
             return false;
         };
 
-        backend::push_pending_search_jump(msg.channel.to_string(), msg.id.to_string());
+        backend::push_pending_search_jump(self.jump_channel(msg), msg.id.to_string());
         true
+    }
+
+    /// Where to show a result: in its channel, or in the Mentions split the bar
+    /// is docked in.
+    fn jump_channel(&self, msg: &ChatMessage) -> String {
+        self.docked_channel
+            .as_deref()
+            .filter(|channel| echo_core::channel_identity::is_mentions_channel(channel))
+            .unwrap_or(&msg.channel)
+            .to_string()
     }
 
     fn get_page_results(&self) -> &[ChatMessage] {

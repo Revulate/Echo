@@ -12,7 +12,7 @@
 
 use super::traits::{Openable, OverlayPointerIsolation};
 use crate::backend::bridge::followed_live::{self, FollowedLiveStatus, FollowedLiveStream};
-use crate::components::chat::chat_ui::{format_uptime, format_viewer_count};
+use crate::components::chat::chat_ui::{format_uptime, format_viewer_count, header_channel_label};
 use crate::components::common::count_label::capped_count_label;
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
@@ -107,8 +107,7 @@ impl TypedChannelRow {
 fn unlisted_login(query: &str, is_listed: impl Fn(&str) -> bool) -> Option<String> {
     let login = normalize_channel_input(query).ok()?;
     (is_valid_twitch_login(&login)
-        && !echo_core::channel_identity::is_whispers_channel(&login)
-        && !echo_core::channel_identity::is_watching_channel(&login)
+        && echo_core::channel_identity::special_channel_label(&login).is_none()
         && !is_listed(&login))
     .then_some(login)
 }
@@ -1116,7 +1115,10 @@ impl Render for QuickSwitcher {
                                                             } else {
                                                                 colors::text_primary()
                                                             })
-                                                            .child(item.channel.clone()),
+                                                            .child(header_channel_label(
+                                                                &item.channel,
+                                                                false,
+                                                            )),
                                                     )
                                                     .child(
                                                         div()
@@ -1180,6 +1182,7 @@ mod tests {
             "naïve",
             "whispers",
             echo_core::channel_identity::WATCHING_CHANNEL,
+            echo_core::channel_identity::MENTIONS_CHANNEL,
         ] {
             assert_eq!(unlisted_login(query, none_listed), None, "{query}");
         }

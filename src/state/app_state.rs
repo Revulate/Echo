@@ -348,7 +348,7 @@ impl AppState {
                 let priority = tab_load_priority(idx, active_tab_idx);
 
                 if priority != backend::channel_lifecycle::LoadPriority::Background
-                    && !backend::whispers::is_whispers_channel(&channel)
+                    && !echo_core::channel_identity::is_feed_channel(&channel)
                 {
                     startup_asset_channels.push(channel.clone());
                 }
@@ -363,7 +363,7 @@ impl AppState {
                     continue;
                 }
                 popup_only_channel_count += 1;
-                if !backend::whispers::is_whispers_channel(channel) {
+                if !echo_core::channel_identity::is_feed_channel(channel) {
                     startup_asset_channels.push(channel.clone());
                 }
                 request_channel_connection(
@@ -808,7 +808,7 @@ impl AppState {
         let lifecycle = backend::channel_lifecycle::get_lifecycle_manager();
         for channel in &active_channels {
             if !lifecycle.is_connected(channel) {
-                if !backend::whispers::is_whispers_channel(channel) {
+                if !echo_core::channel_identity::is_feed_channel(channel) {
                     backend::preload_channel_emotes_predictive(channel);
                 }
                 request_channel_connection(
@@ -890,12 +890,12 @@ impl AppState {
         let mut all_channels = Vec::new();
 
         for channel in self.tabs[idx].channels() {
-            if !backend::whispers::is_whispers_channel(&channel) {
+            if !echo_core::channel_identity::is_feed_channel(&channel) {
                 all_channels.push(channel.clone());
             }
 
             if self.ensure_chat_channel(&channel, cx) {
-                if !backend::whispers::is_whispers_channel(&channel) {
+                if !echo_core::channel_identity::is_feed_channel(&channel) {
                     backend::preload_channel_emotes_predictive(&channel);
                 }
 
@@ -1179,7 +1179,7 @@ impl AppState {
                     continue;
                 }
                 if priority != backend::channel_lifecycle::LoadPriority::Background
-                    && !backend::whispers::is_whispers_channel(&channel)
+                    && !echo_core::channel_identity::is_feed_channel(&channel)
                 {
                     asset_channels.push(channel.clone());
                 }

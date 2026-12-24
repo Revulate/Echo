@@ -56,6 +56,8 @@ fn open_search_for_all_tabs(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
         .read(cx)
         .all_active_channels()
         .into_iter()
+        // Its rows are found in the channels they are from.
+        .filter(|channel| !echo_core::channel_identity::is_mentions_channel(channel))
         .collect();
     channels.sort();
     let selection = app.active_chat_search_text(cx);
@@ -109,6 +111,7 @@ fn execute_custom_hotkey_action(app: &mut EchoApp, command: &str, cx: &mut Conte
         active_tab
             .layout
             .channel_at_path(&active_path)
+            .filter(|channel| !echo_core::channel_identity::is_mentions_channel(channel))
             .zip(active_tab.layout.split_id_at_path(&active_path))
     };
 
@@ -820,7 +823,9 @@ pub fn dispatch_hotkey_action(
         HotkeyAction::SelectTab8 => app.select_tab_by_number(8, cx),
         HotkeyAction::SelectTab9 => app.select_tab_by_number(9, cx),
         HotkeyAction::PopupActiveSplit => {
-            app.popup_active_split(cx);
+            if !app.popup_active_split(cx) {
+                warn_no_active_channel(app, cx, "Popup active split");
+            }
         }
         HotkeyAction::PopupActiveTab => {
             app.popup_active_tab(cx);
@@ -849,7 +854,7 @@ pub fn dispatch_hotkey_action(
             app.toggle_emote_picker(&split_path, window, cx);
         }
         HotkeyAction::ClearChat => {
-            if let Some(ch) = get_active_channel(app, cx) {
+            if let Some(ch) = get_normalized_active_channel(app, cx) {
                 backend::clear_chat(&ch);
                 cx.notify();
             }
@@ -1158,7 +1163,7 @@ pub fn dispatch_hotkey_action(
             cx.notify();
         }
         HotkeyAction::ReloadEmotes => {
-            if let Some(ch) = get_active_channel(app, cx) {
+            if let Some(ch) = get_normalized_active_channel(app, cx) {
                 backend::bridge::reload_channel_emotes(&ch);
                 app.overlay_manager.update(cx, |mgr, cx| {
                     mgr.toast_manager.update(cx, |m, cx| {
@@ -1427,9 +1432,12 @@ fn get_normalized_active_channel(app: &EchoApp, cx: &Context<EchoApp>) -> Option
     get_active_channel(app, cx).and_then(|channel| normalize_twitch_channel(&channel))
 }
 
+/// The Twitch channel a split's channel value stands for. Whispers and Mentions
+/// have none, so nothing that acts on a channel starts from them.
 fn normalize_twitch_channel(channel: &str) -> Option<String> {
     let channel = channel.trim().trim_start_matches('#').to_lowercase();
-    (!channel.is_empty()).then_some(channel)
+    (!channel.is_empty() && !echo_core::channel_identity::is_feed_channel(&channel))
+        .then_some(channel)
 }
 
 fn warn_no_active_channel(app: &mut EchoApp, cx: &mut Context<EchoApp>, action: &'static str) {

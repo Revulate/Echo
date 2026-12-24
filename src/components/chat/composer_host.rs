@@ -1239,7 +1239,7 @@ pub(crate) trait ComposerHost: Sized + 'static {
         let Some(channel) = self.composer_channel(split_id, cx) else {
             return;
         };
-        if channel.is_empty() || backend::whispers::is_whispers_channel(&channel) {
+        if channel.is_empty() || echo_core::channel_identity::is_feed_channel(&channel) {
             return;
         }
         // A split with filters of its own offers the rows it shows.

@@ -2108,7 +2108,8 @@ impl ChatInputRenderer {
         let eligibility_text = eligibility_block.map(|block| block.text(channel));
         if !Self::composer_accepts_input(channel) {
             self.composer_draft_scratch = input_text;
-            return self.render_signed_out_composer(
+            return self.render_closed_composer(
+                channel,
                 split_id,
                 is_active_split,
                 reply_visible,
@@ -2915,10 +2916,13 @@ impl ChatInputRenderer {
     }
 
     /// Whether the composer for `channel` shows its text field. Without a
-    /// Twitch account it shows only a Log in row, so nothing may focus it, put
-    /// text in its draft, or draw its reply bar and completions.
+    /// Twitch account it shows only a Log in row, and a Mentions split has no
+    /// channel to write to, so nothing may focus it, put text in its draft, or
+    /// draw its reply bar and completions.
     pub(crate) fn composer_accepts_input(channel: &str) -> bool {
-        channel.is_empty() || !Self::composers_need_login()
+        channel.is_empty()
+            || !(echo_core::channel_identity::is_mentions_channel(channel)
+                || Self::composers_need_login())
     }
 
     /// No Twitch account is signed in, so every channel composer shows the
@@ -2953,12 +2957,13 @@ impl ChatInputRenderer {
         }
     }
 
-    /// The composer while no Twitch account is signed in: one row with the
-    /// notice and a "Log in" action where the text field and its actions
-    /// would be, so there is no caret to type into and no emote picker to
-    /// open.
-    fn render_signed_out_composer(
+    /// The composer that takes no text: one row with a notice where the text
+    /// field and its actions would be, so there is no caret to type into and no
+    /// emote picker to open. While no Twitch account is signed in it has a
+    /// "Log in" action; the unified composer of a Mentions split has none.
+    fn render_closed_composer(
         &mut self,
+        channel: &str,
         split_id: SplitId,
         is_active_split: bool,
         reply_visible: bool,
@@ -2974,6 +2979,19 @@ impl ChatInputRenderer {
         }
         let composer_height = Self::composer_surface_height(1, false);
         self.record_composer_height(split_id, composer_height, reply_visible, host, cx);
+        let needs_login = Self::composers_need_login();
+        let (text, color) = if needs_login {
+            (
+                Self::send_block_status_text(&backend::irc::SendBlock::NoAccount),
+                colors::warning(),
+            )
+        } else {
+            debug_assert!(echo_core::channel_identity::is_mentions_channel(channel));
+            (
+                "Reply from a message's menu to write in its channel",
+                colors::text_muted(),
+            )
+        };
         let element = div()
             .id("chat-input-container")
             .font_family(echo_chat_render::text_run_intern::ui_font_family())
@@ -2993,24 +3011,24 @@ impl ChatInputRenderer {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(COMPOSER_PRIMARY_TEXT_PX))
-                    .text_color(colors::warning())
+                    .text_color(color)
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .child(Self::send_block_status_text(
-                        &backend::irc::SendBlock::NoAccount,
-                    )),
+                    .child(text),
             )
-            .child(
-                composer_action_slot().child(
-                    Button::new("chat-input-log-in", "Log in")
-                        .variant(ButtonVariant::Primary)
-                        .size(COMPOSER_ACTION_BUTTON_SIZE)
-                        .aria_label("Log in to Twitch")
-                        .on_accessible_activate(|_, _, _| {
-                            backend::ui_actions::push_pending_open_login();
-                        }),
-                ),
-            )
+            .when(needs_login, |composer| {
+                composer.child(
+                    composer_action_slot().child(
+                        Button::new("chat-input-log-in", "Log in")
+                            .variant(ButtonVariant::Primary)
+                            .size(COMPOSER_ACTION_BUTTON_SIZE)
+                            .aria_label("Log in to Twitch")
+                            .on_accessible_activate(|_, _, _| {
+                                backend::ui_actions::push_pending_open_login();
+                            }),
+                    ),
+                )
+            })
             .into_any_element();
         RenderedComposer {
             element,

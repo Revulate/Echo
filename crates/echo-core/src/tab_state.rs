@@ -1416,6 +1416,38 @@ mod tests {
     }
 
     #[test]
+    fn a_mentions_split_is_saved_and_moved_like_a_channel() {
+        use crate::channel_identity::MENTIONS_CHANNEL;
+
+        let source = TabState::with_layout(SplitNode::split(
+            SplitOrientation::Horizontal,
+            vec![
+                SplitNode::leaf(MENTIONS_CHANNEL.into()),
+                SplitNode::leaf("a".into()),
+            ],
+            vec![0.5, 0.5],
+        ));
+        assert_eq!(source.display_title(), "Mentions +1");
+        let mut tabs = vec![
+            source,
+            TabState::with_layout(SplitNode::leaf("mentions".into())),
+        ];
+        move_split_between_tabs(&mut tabs, 0, &[0], 1).expect("the split moves");
+
+        // A plain channel value, which builds without Mentions splits read too.
+        let saved = serde_json::to_string(tabs[1].layout.as_ref()).unwrap();
+        assert!(saved.contains(&format!("\"channel\":\"{MENTIONS_CHANNEL}\"")));
+        let restored = TabState::with_layout(serde_json::from_str(&saved).unwrap());
+        assert_eq!(restored.channels(), ["mentions", MENTIONS_CHANNEL]);
+        let labels: Vec<_> = restored
+            .channel_targets()
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect();
+        assert_eq!(labels, ["mentions", "Mentions"]);
+    }
+
+    #[test]
     fn moving_the_only_split_closes_its_tab() {
         let lone = TabState::with_layout(SplitNode::leaf("a".into()));
         let moved = lone.layout.split_id();

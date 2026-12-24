@@ -91,7 +91,7 @@ pub(crate) fn contains_account_mention(text: &str, login: &str) -> bool {
     matched
 }
 
-pub(super) const MAX_ACTIVITY_MENTIONS: usize = 500;
+pub(crate) const MAX_ACTIVITY_MENTIONS: usize = 500;
 
 /// The retained mentions of every channel, oldest first. Activity lists them
 /// and a Mentions split shows them as chat rows, so each change to them is

@@ -60,8 +60,9 @@ pub struct OverlayTarget {
 
 impl OverlayTarget {
     /// The target for a split whose layout value is `stored` and that has
-    /// `filters` attached. `None` for an empty split and for a Watching split
-    /// with nothing to show yet.
+    /// `filters` attached. `None` for an empty split, for Whispers and Mentions,
+    /// which are not the stream's chat, and for a Watching split with nothing to
+    /// show yet.
     pub fn for_split(stored: &str, filters: &[String]) -> Option<Self> {
         Self::resolve(stored, filters, browser_watching::current_channel)
     }
@@ -71,7 +72,7 @@ impl OverlayTarget {
         filters: &[String],
         watched: impl FnOnce() -> Option<String>,
     ) -> Option<Self> {
-        if is_placeholder(stored) {
+        if is_placeholder(stored) || echo_core::channel_identity::is_feed_channel(stored) {
             return None;
         }
         let follows_watching = browser_watching::is_watching_channel(stored);
@@ -876,6 +877,12 @@ mod tests {
         };
 
         assert_eq!(resolve("__empty_0__", Some("beta")), None);
+        for feed in [
+            echo_core::channel_identity::MENTIONS_CHANNEL,
+            echo_core::channel_identity::WHISPERS_CHANNEL,
+        ] {
+            assert_eq!(resolve(feed, None), None, "{feed}");
+        }
         assert_eq!(resolve(watching, None), None);
         assert_eq!(resolve("#", None), None);
         assert_eq!(resolve(watching, Some("beta")), Some(target("beta", true)));

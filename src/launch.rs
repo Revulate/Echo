@@ -81,8 +81,7 @@ fn channel_argument(value: &str) -> Option<String> {
 /// A Twitch login that is not one of the names Echo's own views use.
 fn is_channel(login: &str) -> bool {
     is_valid_twitch_login(login)
-        && !echo_core::channel_identity::is_whispers_channel(login)
-        && !echo_core::channel_identity::is_watching_channel(login)
+        && echo_core::channel_identity::special_channel_label(login).is_none()
 }
 
 /// The most a running Echo reads of one request.
@@ -190,6 +189,7 @@ mod tests {
             &["-a", "--safe-mode"],
             &["-a", "t:a;t:b"],
             &["-a", "whispers"],
+            &["-a", "__echo_mentions__"],
             &["-a", echo_core::channel_identity::WATCHING_CHANNEL],
         ] {
             assert!(matches!(parse(args), LaunchOptions::Invalid(_)), "{args:?}");
