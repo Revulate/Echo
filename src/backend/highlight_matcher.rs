@@ -96,11 +96,15 @@ impl CompiledExcludedUsers {
         compiled
     }
 
+    fn matches_regex(&self, username: &str) -> bool {
+        self.regex.iter().any(|regex| regex.is_match(username))
+    }
+
     fn matches(&self, username: &str) -> bool {
         self.exact
             .iter()
             .any(|pattern| username.eq_ignore_ascii_case(pattern))
-            || self.regex.iter().any(|regex| regex.is_match(username))
+            || self.matches_regex(username)
     }
 }
 
@@ -114,6 +118,10 @@ pub(super) fn is_excluded_user(username: &str) -> bool {
         LazyLock::force(&super::SETTINGS);
     }
     COMPILED_EXCLUDED_USERS.load().matches(username)
+}
+
+pub(super) fn is_excluded_by_regex(username: &str) -> bool {
+    is_excluded_user(username) && COMPILED_EXCLUDED_USERS.load().matches_regex(username)
 }
 
 impl CompiledHighlightRules {
@@ -545,6 +553,44 @@ mod tests {
         assert!(!is_highlight_blacklisted_user("excl_second"));
         assert!(!is_highlight_blacklisted_user("excl_third"));
         assert!(!is_highlight_blacklisted_user(" "));
+    }
+
+    #[test]
+    fn ignoring_a_user_by_name_leaves_patterns_and_other_users_alone() {
+        use crate::backend::settings::{
+            HighlightIgnore, add_highlight_blacklist_user, get_highlight_blacklist_users,
+            highlight_ignore, remove_highlight_blacklist_user, set_user_highlights_ignored,
+        };
+
+        let entries_for = |name: &str| {
+            get_highlight_blacklist_users()
+                .into_iter()
+                .filter(|user| !user.regex && user.pattern.eq_ignore_ascii_case(name))
+                .count()
+        };
+
+        assert_eq!(highlight_ignore("ign_first"), HighlightIgnore::Off);
+        set_user_highlights_ignored("ign_first", true);
+        set_user_highlights_ignored("Ign_First", true);
+        assert_eq!(entries_for("ign_first"), 1);
+        assert_eq!(highlight_ignore("Ign_First"), HighlightIgnore::ByName);
+        set_user_highlights_ignored("IGN_first", false);
+        assert_eq!(entries_for("ign_first"), 0);
+        assert_eq!(highlight_ignore("ign_first"), HighlightIgnore::Off);
+
+        // A switched-off entry is switched on again, not doubled.
+        add_highlight_blacklist_user(excluded("ign-1", "Ign_Second", false, false));
+        set_user_highlights_ignored("ign_second", true);
+        assert_eq!(entries_for("ign_second"), 1);
+        assert_eq!(highlight_ignore("ign_second"), HighlightIgnore::ByName);
+
+        add_highlight_blacklist_user(excluded("ign-2", "^ign_sec", true, true));
+        assert_eq!(highlight_ignore("ign_second"), HighlightIgnore::ByPattern);
+        set_user_highlights_ignored("ign_second", false);
+        assert_eq!(entries_for("ign_second"), 0);
+        assert_eq!(highlight_ignore("ign_second"), HighlightIgnore::ByPattern);
+        remove_highlight_blacklist_user("ign-2");
+        assert_eq!(highlight_ignore("ign_second"), HighlightIgnore::Off);
     }
 
     #[test]

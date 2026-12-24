@@ -2,13 +2,17 @@
 //!
 //! Provides right-click context menus for:
 //! - Messages (copy, reply, message-scoped moderation)
-//! - Users (copy identity, mention, whisper, optional user-card access)
+//! - Users (copy identity, mention, whisper, open their chat, ignore their
+//!   highlights, broadcaster role changes, optional user-card access)
 //! - Emotes (copy code, open image/page, copy image/page links, display rules)
 //! - Links (open, copy)
 
 use super::traits::Openable;
 use crate::backend;
 use crate::components::chat::canvas_renderer::layout::{EmoteTooltipMeta, LayeredTooltipEmote};
+use crate::components::common::moderation_policy::{
+    can_manage_role_target, recheck_role_management_target,
+};
 use crate::components::ui::PressToClick;
 use crate::components::ui::menu::{
     MenuRow, menu_content_height, menu_divider, menu_panel, menu_rows, scroll_menu_row_into_view,
@@ -1530,6 +1534,27 @@ impl ContextMenu {
             }));
         }
 
+        let login = username.trim_start_matches('@').to_lowercase();
+        if utils::channel_input::is_valid_twitch_login(&login) {
+            let mut places = open_channel_items(&login, source_split_id);
+            places.push(ContextMenuItem::divider());
+            let url = format!("https://www.twitch.tv/popout/{login}/chat");
+            places.push(ContextMenuItem::action("Browser", move || {
+                queue_confirm_open_link(url.clone());
+            }));
+            items.push(ContextMenuItem::submenu("Open chat in", places));
+            if can_manage_role_target(&channel, &login) {
+                items.push(ContextMenuItem::submenu(
+                    "Role",
+                    role_items(&channel, &login),
+                ));
+            }
+            items.push(highlight_ignore_item(
+                &login,
+                backend::settings::highlight_ignore(&login),
+            ));
+        }
+
         items.extend(paint_item);
         if !extra_copy_items.is_empty() {
             items.push(ContextMenuItem::submenu(
@@ -1943,6 +1968,48 @@ fn open_channel_items(login: &str, source_split_id: Option<SplitId>) -> Vec<Cont
             });
         }),
     ]
+}
+
+/// The channel roles a broadcaster can give or take.
+fn role_items(channel: &str, login: &str) -> Vec<ContextMenuItem> {
+    let changes: [(&str, fn(&str, &str)); 4] = [
+        ("Mod", backend::bridge::mod_user),
+        ("Unmod", backend::bridge::unmod_user),
+        ("VIP", backend::bridge::vip_user),
+        ("Unvip", backend::bridge::unvip_user),
+    ];
+    changes
+        .into_iter()
+        .map(|(label, change)| {
+            let channel = channel.to_string();
+            let login = login.to_string();
+            ContextMenuItem::action(label, move || {
+                if recheck_role_management_target(&channel, &login) {
+                    change(&channel, &login);
+                }
+            })
+        })
+        .collect()
+}
+
+/// Turns highlights from `login` off or on. A user a pattern covers can only be
+/// changed in Settings.
+fn highlight_ignore_item(
+    login: &str,
+    state: backend::settings::HighlightIgnore,
+) -> ContextMenuItem {
+    use backend::settings::{HighlightIgnore, set_user_highlights_ignored};
+
+    let login = login.to_string();
+    match state {
+        HighlightIgnore::Off => ContextMenuItem::action("Ignore highlights", move || {
+            set_user_highlights_ignored(&login, true);
+        }),
+        HighlightIgnore::ByName => ContextMenuItem::action("Stop ignoring highlights", move || {
+            set_user_highlights_ignored(&login, false);
+        }),
+        HighlightIgnore::ByPattern => ContextMenuItem::disabled("Highlights ignored by pattern"),
+    }
 }
 
 /// The external players `login`'s stream can open in.

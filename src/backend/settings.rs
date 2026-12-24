@@ -5781,6 +5781,52 @@ pub fn is_highlight_blacklisted_user(username: &str) -> bool {
     !username.trim().is_empty() && highlight_matcher::is_excluded_user(username)
 }
 
+/// Whether highlights skip a user, and what decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HighlightIgnore {
+    Off,
+    ByName,
+    /// A regex entry matches, which only the Highlights settings can change.
+    ByPattern,
+}
+
+pub fn highlight_ignore(username: &str) -> HighlightIgnore {
+    if !is_highlight_blacklisted_user(username) {
+        HighlightIgnore::Off
+    } else if highlight_matcher::is_excluded_by_regex(username) {
+        HighlightIgnore::ByPattern
+    } else {
+        HighlightIgnore::ByName
+    }
+}
+
+/// Add or remove the entry that names exactly this user. Regex entries stay.
+pub fn set_user_highlights_ignored(username: &str, ignored: bool) {
+    let username = username.trim();
+    if username.is_empty() {
+        return;
+    }
+    let names_user = |entry: &HighlightBlacklistUser| {
+        !entry.regex && entry.pattern.trim().eq_ignore_ascii_case(username)
+    };
+    let mut settings = SETTINGS.lock_or_recover();
+    let users = &mut settings.highlight_blacklist_users;
+    if !ignored {
+        users.retain(|entry| !names_user(entry));
+    } else if let Some(existing) = users.iter_mut().find(|entry| names_user(entry)) {
+        existing.enabled = true;
+    } else {
+        users.push(HighlightBlacklistUser {
+            id: default_highlight_blacklist_id(),
+            pattern: username.to_string(),
+            regex: false,
+            enabled: true,
+        });
+    }
+    drop(settings);
+    highlight_blacklist_changed();
+}
+
 pub fn get_highlight_rules() -> Vec<HighlightRule> {
     SETTINGS.lock_or_recover().highlight_rules.clone()
 }
