@@ -487,6 +487,8 @@ pub struct EchoApp {
     last_bare_dialog_open: bool,
     /// What had the keyboard before a dialog took it.
     dialog_focus_return: Option<WeakFocusHandle>,
+    last_cheat_sheet_open: bool,
+    cheat_sheet_focus_return: Option<WeakFocusHandle>,
     /// Last inactive tab index prewarmed from hover state.
     last_hover_prewarm_tab_idx: Option<usize>,
     /// Stable ID of the tab whose retained chat views were last marked visible.
@@ -582,6 +584,20 @@ struct UnifiedInputTarget {
     room_state: Option<crate::backend::irc::room_state::RoomState>,
     pane_width: f32,
     metrics: crate::components::chat::chat_input_renderer::InputSurfaceMetrics,
+}
+
+/// What has the keyboard as `dialog` opens, to give it back on close. Not a
+/// menu the dialog was opened from: that is gone by then.
+fn focus_to_hand_back(
+    dialog: &FocusHandle,
+    menu: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> Option<WeakFocusHandle> {
+    window
+        .focused(cx)
+        .filter(|focused| focused != dialog && focused != menu)
+        .map(|focused| focused.downgrade())
 }
 
 impl EchoApp {
@@ -752,6 +768,8 @@ impl EchoApp {
             last_confirmation_open: false,
             last_bare_dialog_open: false,
             dialog_focus_return: None,
+            last_cheat_sheet_open: false,
+            cheat_sheet_focus_return: None,
             last_hover_prewarm_tab_idx: None,
             last_rendered_tab_id: None,
             last_split_reconcile_key: None,
@@ -3536,36 +3554,66 @@ impl EchoApp {
         };
         let was_open = std::mem::replace(&mut self.last_bare_dialog_open, open);
         if open && !was_open {
-            // The menu the dialog was opened from is gone by the time it closes.
-            self.dialog_focus_return = window
-                .focused(cx)
-                .filter(|focused| *focused != focus && *focused != menu_focus)
-                .map(|focused| focused.downgrade());
+            self.dialog_focus_return = focus_to_hand_back(&focus, &menu_focus, window, cx);
             window.focus(&focus, cx);
         } else if was_open && !open {
-            let previous = self
-                .dialog_focus_return
-                .take()
-                .and_then(|focus| focus.upgrade());
-            let left_focused = window.focused(cx);
-            if left_focused.is_some() && !focus.contains_focused(window, cx) {
-                return;
-            }
-            // After this draw, for two reasons: what was picked in the dialog
-            // may open something that takes the focus as it is drawn, and a text
-            // field focused while drawing has no input handler to type into.
-            cx.defer_in(window, move |this, window, cx| {
-                let focused = window.focused(cx);
-                let moved_on = focused.is_some()
-                    && focused != left_focused
-                    && focused.as_ref() != Some(&this.focus_handle);
-                match previous {
-                    _ if moved_on => {}
-                    Some(previous) => window.focus(&previous, cx),
-                    None => this.refocus_active_input(cx),
-                }
-            });
+            let previous = self.dialog_focus_return.take();
+            Self::hand_back_focus(&focus, previous, window, cx);
         }
+    }
+
+    /// The shortcuts sheet takes the keyboard while open, over chat or any
+    /// panel or dialog, and hands it back to what had it.
+    fn sync_cheat_sheet_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (open, focus, menu_focus) = {
+            let overlays = self.overlay_manager.read(cx);
+            let sheet = overlays.hotkey_cheat_sheet.read(cx);
+            (
+                sheet.is_open(),
+                sheet.focus_handle().clone(),
+                overlays.menu_focus.clone(),
+            )
+        };
+        let was_open = std::mem::replace(&mut self.last_cheat_sheet_open, open);
+        if open && !was_open {
+            self.cheat_sheet_focus_return = focus_to_hand_back(&focus, &menu_focus, window, cx);
+            window.focus(&focus, cx);
+        } else if was_open && !open {
+            let previous = self.cheat_sheet_focus_return.take();
+            Self::hand_back_focus(&focus, previous, window, cx);
+        }
+    }
+
+    /// Focus `previous`, or the active input without one, now that the dialog
+    /// around `dialog` closed, unless the keyboard has already moved on.
+    fn hand_back_focus(
+        dialog: &FocusHandle,
+        previous: Option<WeakFocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = previous.and_then(|focus| focus.upgrade());
+        let left_focused = window.focused(cx);
+        if left_focused.is_some() && !dialog.contains_focused(window, cx) {
+            return;
+        }
+        // After this draw, for two reasons: what was picked in the dialog
+        // may open something that takes the focus as it is drawn, and a text
+        // field focused while drawing has no input handler to type into.
+        cx.defer_in(window, move |this, window, cx| {
+            let focused = window.focused(cx);
+            let moved_on = focused.is_some()
+                && focused != left_focused
+                && focused.as_ref() != Some(&this.focus_handle);
+            match previous {
+                _ if moved_on => {}
+                Some(previous) if this.focus_handle.contains(&previous, window) => {
+                    window.focus(&previous, cx);
+                }
+                // Nothing had it, or it is gone, as after a tab switch.
+                _ => this.refocus_active_input(cx),
+            }
+        });
     }
 
     /// `dialog` as the element [`Self::sync_bare_dialog_focus`] focuses. Tab
@@ -3640,6 +3688,7 @@ impl EchoApp {
     ) -> Vec<AnyElement> {
         self.sync_chrome_menu_focus(window, cx);
         self.sync_bare_dialog_focus(window, cx);
+        self.sync_cheat_sheet_focus(window, cx);
         self.sync_confirmation_focus(window, cx);
         let overlay_mgr = self.overlay_manager.read(cx);
         let settings_open = overlay_mgr.settings_modal.read(cx).is_open;

@@ -73,7 +73,6 @@ impl HotkeyCategory {
 pub struct HotkeyCheatSheet {
     pub state: HotkeyCheatSheetState,
     focus_handle: FocusHandle,
-    focus_on_open: bool,
     scroll_handle: ScrollHandle,
 }
 
@@ -100,23 +99,22 @@ impl HotkeyCheatSheet {
         Self {
             state: HotkeyCheatSheetState::default(),
             focus_handle: cx.focus_handle(),
-            focus_on_open: false,
             scroll_handle: ScrollHandle::new(),
         }
     }
 
     pub fn open(&mut self) {
         self.state.is_open = true;
-        self.focus_on_open = true;
         self.scroll_handle.set_offset(Point::default());
     }
 
-    /// Close the sheet and give the keyboard back to the composer.
     pub fn close(&mut self) {
-        if self.state.is_open {
-            crate::backend::ui_actions::push_pending_refocus_active_input();
-        }
         self.state.close();
+    }
+
+    /// Focused by the app while the sheet is open.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -143,9 +141,6 @@ impl Render for HotkeyCheatSheet {
             return div().into_any_element();
         }
 
-        if std::mem::take(&mut self.focus_on_open) {
-            window.focus(&self.focus_handle, cx);
-        }
         super::clear_global_tooltip();
         let modal_fit =
             crate::utils::fit_overlay_to_viewport(window.viewport_size(), 600.0, 500.0, 12.0);
