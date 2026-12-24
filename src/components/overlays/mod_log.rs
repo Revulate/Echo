@@ -524,12 +524,14 @@ fn render_mod_action(index: usize, action: &ModAction) -> impl IntoElement + use
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap_1()
                         .items_baseline()
                         .child(
@@ -554,6 +556,7 @@ fn render_mod_action(index: usize, action: &ModAction) -> impl IntoElement + use
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap_2()
                         .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
