@@ -570,20 +570,11 @@ fn render_watching_and_connection_group<T: 'static>(
         (1800, "30m"),
         (3600, "60m"),
     ];
-    let mut detach_chips = div().flex().flex_wrap().items_center().gap_1();
-    for &(secs, label) in detach_presets {
-        let selected = detach_secs == secs;
-        detach_chips = detach_chips.child(quiet_action_button(
-            format!("watching-detach-{secs}"),
-            label,
-            selected,
-            cx,
-            move |cx| {
-                crate::backend::settings::set_watching_detach_timeout_secs(secs);
-                cx.notify();
-            },
-        ));
-    }
+    let detach_options: Vec<SelectOption> = detach_presets
+        .iter()
+        .map(|(secs, label)| SelectOption::new(secs.to_string(), *label))
+        .collect();
+    let detach_modified = detach_secs != defaults.watching_detach_timeout_secs;
 
     settings_group(
         "advanced-watching-connection",
@@ -656,9 +647,31 @@ fn render_watching_and_connection_group<T: 'static>(
                 "advanced-watching-detach-timeout",
                 "Auto-detach /watching after inactivity",
                 Some("Automatically clear the /watching split if no browser update arrives."),
-                detach_chips,
-                detach_secs != defaults.watching_detach_timeout_secs,
-                None,
+                select_buttons(
+                    "watching-detach",
+                    &detach_options,
+                    &detach_secs.to_string(),
+                    cx,
+                    |value, cx| {
+                        if let Ok(secs) = value.parse() {
+                            crate::backend::settings::set_watching_detach_timeout_secs(secs);
+                            cx.notify();
+                        }
+                    },
+                ),
+                detach_modified,
+                detach_modified.then(|| {
+                    let value = defaults.watching_detach_timeout_secs;
+                    setting_reset(
+                        "reset-watching-detach-timeout",
+                        "Auto-detach /watching after inactivity",
+                        cx,
+                        move |cx| {
+                            crate::backend::settings::set_watching_detach_timeout_secs(value);
+                            cx.notify();
+                        },
+                    )
+                }),
                 stacked,
             ))
             .child(crate::components::settings::widgets::setting_compact_row(
