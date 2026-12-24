@@ -972,6 +972,8 @@ fn render_highlights_priority_group<T: 'static>(
                         .gap_2()
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_size(px(FontSize::SM))
                                 .text_color(colors::text_secondary())
                                 .child(

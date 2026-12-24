@@ -643,7 +643,7 @@ fn render_watching_and_connection_group<T: 'static>(
                         .child(format!("Registration error: {err}")),
                 )
             })
-            .child(crate::components::settings::widgets::setting_compact_row(
+            .child(crate::components::settings::widgets::setting_row_with_enabled(
                 "advanced-watching-detach-timeout",
                 "Auto-detach /watching after inactivity",
                 Some("Automatically clear the /watching split if no browser update arrives."),
@@ -673,6 +673,10 @@ fn render_watching_and_connection_group<T: 'static>(
                     )
                 }),
                 stacked,
+                crate::components::settings::widgets::SettingsMetrics::ROW_CONTROL_WIDTH,
+                // The five choices take their own line where the row is narrow.
+                !stacked,
+                true,
             ))
             .child(crate::components::settings::widgets::setting_compact_row(
                 "advanced-bot-join-limits",

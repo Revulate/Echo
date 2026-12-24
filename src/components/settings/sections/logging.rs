@@ -1867,8 +1867,11 @@ fn render_latest_log_search_controls<T: 'static>(
                 .gap_3()
                 .child(
                     div()
+                        // Without a basis the buttons beside it would squeeze
+                        // it to a letter per line instead of wrapping.
+                        .flex_basis(px(crate::components::settings::widgets::SettingsMetrics::ROW_TEXT_BASIS))
+                        .flex_grow_1()
                         .min_w_0()
-                        .flex_1()
                         .flex()
                         .flex_col()
                         .gap_1()
