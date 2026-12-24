@@ -380,7 +380,9 @@ flowchart TD
   anything that assumes content starts at the window's left edge must read
   `TabBarRenderer::column`. The width and the collapsed state are layout state
   saved on release (`set_tab_column_layout`); the window-level drag tracker
-  follows the edge, as it does for split dividers.
+  follows the edge, as it does for split dividers. The list builds only the
+  rows that show, so `prepare` holds a row being renamed in view: unmounting
+  its focused field would commit the title.
 - **Moving a split to another tab.** The split menu's "Move to tab…" and a
   drop on a tab or the new-tab button both end in
   `AppState::move_split_to_tab`, which takes the layout leaf with its
@@ -557,7 +559,10 @@ renderer changes, check the relevant items:
   a dragged tab reorders and reaches tabs past either end, a dragged split
   drops on a tab and on the new-tab button, the edge resizes and collapses the
   column, renaming opens a collapsed one, and edge bands, menus, the emote
-  picker and the unified composer stay beside it;
+  picker and the unified composer stay beside it; the active tab stays in view
+  when a shortcut moves it or the window gets shorter, the wheel cannot scroll
+  a row out while it is being renamed, and a column squeezed by a narrow
+  window returns to its width when the window widens;
 - the same busy channel in two splits, one with a split filter: only that one
   narrows, its rows stay after the other has rotated them out, and jumping to
   a message, copying and scrolling back work in both, also after a restart and
