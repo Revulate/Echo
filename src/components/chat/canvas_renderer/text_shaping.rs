@@ -834,9 +834,11 @@ pub fn build_message_layout(
     // Walks `msg.slots` beside the render units so a text-shown emote can use
     // the text that was typed. Only the rule path advances it.
     let mut emote_slot_cursor = 0usize;
-    if let Some(lines) =
-        content_line_limit(settings::get_message_line_limit(), msg, layout.mod_buttons)
-    {
+    if let Some(lines) = content_line_limit(
+        settings::get_message_line_limit(),
+        msg,
+        layout.mode.mod_buttons,
+    ) {
         builder.limit_content_lines(lines);
     }
     builder.monospace_text = ascii_art.uses_art_layout();

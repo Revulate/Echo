@@ -3860,7 +3860,7 @@ mod exact_target_tests {
                 );
             }
         }
-        assert_eq!(actions, 100);
+        assert_eq!(actions, 101);
         for descriptor in COMMANDS_CUSTOM_SETTINGS {
             assert_eq!(
                 setting_target_by_id(descriptor.id)
@@ -4753,7 +4753,7 @@ mod exact_target_tests {
         let targets: Vec<_> = setting_targets()
             .filter(|target| target.location.section == SettingsSectionId::Moderation)
             .collect();
-        assert_eq!(targets.len(), 36);
+        assert_eq!(targets.len(), 37);
         for (id, anchor, chain) in [
             (
                 "moderation.show-pronouns",

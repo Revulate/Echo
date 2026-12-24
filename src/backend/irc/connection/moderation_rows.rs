@@ -652,9 +652,9 @@ mod tests {
             let shown = rows(&channel);
             // The stream overlay leaves out the row that quotes removed text.
             assert!(CHAT_MESSAGES.get(&channel).is_none_or(|buffer| {
-                buffer
-                    .iter()
-                    .all(|row| row.is_deletion_notice() == (report.kind == ModerationKind::Delete))
+                buffer.iter().all(|row| {
+                    row.reported_deletion_id().is_some() == (report.kind == ModerationKind::Delete)
+                })
             }));
             CHAT_MESSAGES.remove(&channel);
             (shown, logged.into_iter().next().unwrap())

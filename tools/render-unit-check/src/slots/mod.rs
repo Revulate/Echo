@@ -26,6 +26,8 @@ pub mod resolver {
             url: Arc<str>,
             alt_text: Arc<str>,
         },
+        // Named by the shared source; the check feeds no cheermotes.
+        #[allow(dead_code)]
         Cheermote(Arc<super::CheermoteData>),
     }
 

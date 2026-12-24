@@ -1152,7 +1152,7 @@ mod tests {
     #[test]
     fn test_default_hotkeys_count() {
         let defaults = default_hotkeys();
-        assert_eq!(defaults.len(), 97);
+        assert_eq!(defaults.len(), 98);
     }
 
     #[test]
