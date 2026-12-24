@@ -580,7 +580,167 @@ fn cached_auto_detection_active() -> bool {
     auto_detection_active(&DETECTION_CACHE.read_or_recover(), Instant::now())
 }
 
-fn detect_streaming_software_impl() -> DetectionResult {
+/// What the running processes' names say about streaming software.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ProcessMatches {
+    obs_running: bool,
+    discord_config_names: Vec<&'static str>,
+    generic_streaming_process: Option<String>,
+}
+
+impl ProcessMatches {
+    fn add(&mut self, process_name: &str) {
+        let normalized = normalize_process_name(process_name);
+
+        if is_obs_process_name(&normalized) {
+            self.obs_running = true;
+        } else if let Some(config_name) = discord_config_name(&normalized) {
+            if !self.discord_config_names.contains(&config_name) {
+                self.discord_config_names.push(config_name);
+            }
+        } else if self.generic_streaming_process.is_none()
+            && is_streaming_process_name(process_name)
+        {
+            self.generic_streaming_process = Some(process_name.to_string());
+        }
+    }
+}
+
+/// Windows' cheapest process listing: one kernel call that fills a buffer with
+/// every process's name and ids, without the thread snapshot and the handle
+/// per process the general listing takes.
+#[cfg(all(windows, target_pointer_width = "64"))]
+mod process_names {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Wdk::System::SystemInformation::{
+        NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS,
+    };
+    use windows::Win32::Foundation::{STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_INFO_CLASS};
+
+    /// `SystemBasicProcessInformation`. Undocumented and only in recent
+    /// Windows 11 builds; older ones answer `STATUS_INVALID_INFO_CLASS`.
+    const BASIC_PROCESS_INFORMATION: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(252);
+    /// About twice what 400 processes need.
+    const INITIAL_BUFFER_BYTES: usize = 64 * 1024;
+    /// The list can grow between a call that reports its size and the next.
+    const MAX_ATTEMPTS: usize = 4;
+
+    // One entry on 64-bit Windows: `NextEntryOffset: u32` (0), the process and
+    // parent ids (8, 16), `SequenceNumber: u64` (24), then `ImageName`, a
+    // `UNICODE_STRING`: its byte length `u16` (32) and buffer pointer (40).
+    const ENTRY_BYTES: usize = 48;
+    const NAME_LENGTH_AT: usize = 32;
+    const NAME_POINTER_AT: usize = 40;
+
+    /// Set once Windows says it does not know the class, so later scans go
+    /// straight to the general listing.
+    static UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+
+    /// Call `each` with every process name. False means the list is unusable
+    /// (unknown class, failed call, unexpected layout, or no names), and the
+    /// caller must discard what `each` saw and list processes another way.
+    pub(super) fn for_each(each: impl FnMut(&str)) -> bool {
+        if UNSUPPORTED.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut buffer = vec![0u64; INITIAL_BUFFER_BYTES / 8];
+        for _ in 0..MAX_ATTEMPTS {
+            let capacity = buffer.len() * 8;
+            let mut returned = 0u32;
+            // SAFETY: the pointer and length describe `buffer`, which outlives
+            // the call, is aligned to 8 bytes and may hold any bytes.
+            let status = unsafe {
+                NtQuerySystemInformation(
+                    BASIC_PROCESS_INFORMATION,
+                    buffer.as_mut_ptr().cast(),
+                    capacity as u32,
+                    &raw mut returned,
+                )
+            };
+            if status == STATUS_INFO_LENGTH_MISMATCH {
+                buffer = vec![0u64; ((returned as usize).max(capacity) + capacity / 2) / 8];
+                continue;
+            }
+            if status == STATUS_INVALID_INFO_CLASS {
+                UNSUPPORTED.store(true, Ordering::Relaxed);
+                return false;
+            }
+            return status.is_ok() && walk(&buffer, returned as usize, each);
+        }
+        false
+    }
+
+    /// Read the entries in the first `returned` bytes of `buffer`, checking
+    /// every offset and name pointer against them.
+    pub(super) fn walk(buffer: &[u64], returned: usize, mut each: impl FnMut(&str)) -> bool {
+        // SAFETY: any initialized u64 slice is readable as bytes.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size_of_val(buffer))
+        };
+        let Some(bytes) = bytes.get(..returned) else {
+            return false;
+        };
+        let base = bytes.as_ptr().addr();
+        let mut name = String::new();
+        let mut named = false;
+        let mut at = 0usize;
+        loop {
+            let Some(entry) = bytes.get(at..).and_then(|rest| rest.get(..ENTRY_BYTES)) else {
+                return false;
+            };
+            let next = u32::from_ne_bytes([entry[0], entry[1], entry[2], entry[3]]) as usize;
+            let length = usize::from(u16::from_ne_bytes([
+                entry[NAME_LENGTH_AT],
+                entry[NAME_LENGTH_AT + 1],
+            ]));
+            let mut pointer = [0u8; 8];
+            pointer.copy_from_slice(&entry[NAME_POINTER_AT..NAME_POINTER_AT + 8]);
+            let pointer = usize::from_ne_bytes(pointer);
+            // The idle process has no name.
+            if pointer != 0 && length != 0 {
+                let Some(utf16) = pointer
+                    .checked_sub(base)
+                    .and_then(|start| bytes.get(start..)?.get(..length))
+                else {
+                    return false;
+                };
+                name.clear();
+                name.extend(
+                    char::decode_utf16(
+                        utf16
+                            .chunks_exact(2)
+                            .map(|unit| u16::from_ne_bytes([unit[0], unit[1]])),
+                    )
+                    .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER)),
+                );
+                each(&name);
+                named = true;
+            }
+            if next == 0 {
+                return named;
+            }
+            if next < ENTRY_BYTES {
+                return false;
+            }
+            at += next;
+        }
+    }
+}
+
+/// Match every running process's name; `None` when they cannot be listed.
+fn running_process_matches() -> Option<ProcessMatches> {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    {
+        let mut matches = ProcessMatches::default();
+        if process_names::for_each(|name| matches.add(name)) {
+            return Some(matches);
+        }
+    }
+    sysinfo_process_matches()
+}
+
+/// The general listing: Linux, and Windows without the cheap one.
+fn sysinfo_process_matches() -> Option<ProcessMatches> {
     // Names only. `ProcessRefreshKind::nothing()` still lists every thread of
     // every process as an entry on Linux (`tasks` defaults to on), which costs
     // a `/proc/<pid>/task` listing and a read per thread; processes are listed
@@ -589,34 +749,30 @@ fn detect_streaming_software_impl() -> DetectionResult {
     // Linux a refresh rereads each process's `stat` and `status` anyway.
     let refresh_kind =
         RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing().without_tasks());
-    let Ok(sys) = System::new_with_specifics(refresh_kind) else {
-        return DetectionResult::default();
-    };
-
-    let mut obs_running = false;
-    let mut discord_config_names = Vec::new();
-    let mut generic_streaming_process = None;
+    let sys = System::new_with_specifics(refresh_kind).ok()?;
 
     // Kernel threads (and any thread entry) carry thread names, not process
     // names, so they never identify streaming software.
+    let mut matches = ProcessMatches::default();
     for process in sys
         .processes()
         .values()
         .filter(|process| process.thread_kind().is_none())
     {
-        let process_name = process.name().to_string_lossy();
-        let normalized = normalize_process_name(&process_name);
-
-        if is_obs_process_name(&normalized) {
-            obs_running = true;
-        } else if let Some(config_name) = discord_config_name(&normalized) {
-            if !discord_config_names.contains(&config_name) {
-                discord_config_names.push(config_name);
-            }
-        } else if generic_streaming_process.is_none() && is_streaming_process_name(&process_name) {
-            generic_streaming_process = Some(process_name.to_string());
-        }
+        matches.add(&process.name().to_string_lossy());
     }
+    Some(matches)
+}
+
+fn detect_streaming_software_impl() -> DetectionResult {
+    let Some(ProcessMatches {
+        obs_running,
+        discord_config_names,
+        generic_streaming_process,
+    }) = running_process_matches()
+    else {
+        return DetectionResult::default();
+    };
 
     {
         let mut probes = CAPTURE_PROBE_CACHE.lock_or_recover();
@@ -1085,6 +1241,137 @@ mod tests {
         DetectionOutcome::Recorded {
             forget_layout_state,
             broadcast,
+        }
+    }
+
+    #[test]
+    fn process_names_match_streaming_software_with_and_without_an_extension() {
+        let matches = |names: &[&str]| {
+            let mut matches = ProcessMatches::default();
+            for name in names {
+                matches.add(name);
+            }
+            matches
+        };
+        assert_eq!(
+            matches(&["explorer.exe", "obs64.exe", "Discord.exe", "Discord.exe"]),
+            matches(&["explorer", "obs64", "Discord"]),
+        );
+        let found = matches(&["obs64.exe", "DiscordPTB.exe", "xsplit.core.exe", "vmix.exe"]);
+        assert!(found.obs_running);
+        assert_eq!(found.discord_config_names, ["discordptb"]);
+        assert_eq!(
+            found.generic_streaming_process.as_deref(),
+            Some("xsplit.core.exe"),
+            "the first match names the source"
+        );
+        assert_eq!(matches(&["explorer.exe", ""]), ProcessMatches::default());
+    }
+
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    mod windows_process_names {
+        use super::super::process_names::{for_each, walk};
+        use core::prelude::v1::test;
+        use std::collections::HashSet;
+
+        const ENTRY_WORDS: usize = 6;
+
+        fn sysinfo_names() -> HashSet<String> {
+            let refresh = sysinfo::RefreshKind::nothing()
+                .with_processes(sysinfo::ProcessRefreshKind::nothing());
+            sysinfo::System::new_with_specifics(refresh)
+                .unwrap()
+                .processes()
+                .values()
+                .map(|process| process.name().to_string_lossy().into_owned())
+                .filter(|name| name.to_ascii_lowercase().ends_with(".exe"))
+                .collect()
+        }
+
+        /// A name listed both before and after the cheap listing belonged to a
+        /// process that ran throughout, unless one instance replaced another
+        /// in between; one clean attempt rules that out.
+        #[test]
+        fn the_cheap_listing_misses_no_process_the_general_one_lists() {
+            let exe = std::env::current_exe().unwrap();
+            let own_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+            let missed = |_| {
+                let before = sysinfo_names();
+                let mut names = HashSet::new();
+                if !for_each(|name| {
+                    names.insert(name.to_string());
+                }) {
+                    // This Windows does not have it; the fallback lists.
+                    assert!(before.contains(&own_name));
+                    return Vec::new();
+                }
+                assert!(names.contains(&own_name));
+                let after = sysinfo_names();
+                before
+                    .intersection(&after)
+                    .filter(|name| !names.contains(*name))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let attempts: Vec<_> = (0..3).map(missed).collect();
+            assert!(attempts.iter().any(Vec::is_empty), "{attempts:?}");
+        }
+
+        /// Entries chained as the kernel lays them out, each followed by its
+        /// name; `None` is a nameless entry like the idle process.
+        fn listing(names: &[Option<&str>]) -> Vec<u64> {
+            let encoded: Vec<Vec<u16>> = names
+                .iter()
+                .map(|name| name.unwrap_or_default().encode_utf16().collect())
+                .collect();
+            let sizes: Vec<usize> = encoded
+                .iter()
+                .map(|name| ENTRY_WORDS + name.len().div_ceil(4))
+                .collect();
+            let mut buffer = vec![0u64; sizes.iter().sum()];
+            let base = buffer.as_ptr().addr();
+            let mut at = 0;
+            for (index, name) in encoded.iter().enumerate() {
+                if index + 1 < names.len() {
+                    buffer[at] = (sizes[index] * 8) as u64;
+                }
+                if !name.is_empty() {
+                    buffer[at + 4] = (name.len() * 2) as u64;
+                    buffer[at + 5] = (base + (at + ENTRY_WORDS) * 8) as u64;
+                }
+                for (unit, value) in name.iter().enumerate() {
+                    buffer[at + ENTRY_WORDS + unit / 4] |= u64::from(*value) << (16 * (unit % 4));
+                }
+                at += sizes[index];
+            }
+            buffer
+        }
+
+        fn read(buffer: &[u64], returned: usize) -> Option<Vec<String>> {
+            let mut names = Vec::new();
+            walk(buffer, returned, |name| names.push(name.to_string())).then_some(names)
+        }
+
+        #[test]
+        fn a_malformed_listing_is_rejected() {
+            let good = listing(&[None, Some("obs64.exe"), Some("プロセス.exe")]);
+            let bytes = good.len() * 8;
+            assert_eq!(
+                read(&good, bytes).as_deref(),
+                Some(&["obs64.exe".to_string(), "プロセス.exe".to_string()][..])
+            );
+
+            assert_eq!(read(&good, 0), None, "nothing returned");
+            assert_eq!(read(&good, bytes + 8), None, "longer than the buffer");
+            assert_eq!(read(&good, bytes - 8), None, "the last name is cut off");
+            assert_eq!(read(&[0xa5a5_a5a5_a5a5_a5a5; 32], 256), None, "garbage");
+            assert_eq!(read(&listing(&[None]), 48), None, "no names at all");
+
+            let mut outside = good.clone();
+            // Cloning moved the buffer, so its name pointers point elsewhere.
+            assert_eq!(read(&outside, bytes), None);
+            outside[0] = 8;
+            assert_eq!(read(&outside, bytes), None, "overlapping entries");
         }
     }
 

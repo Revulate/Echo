@@ -13,3 +13,6 @@ echo-core.workspace = true
 serde.workspace = true
 sysinfo.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Wdk_System_SystemInformation"] }
