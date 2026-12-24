@@ -290,17 +290,15 @@ impl<'a> Evaluator<'a> {
     fn contains(&mut self, lhs: FilterValue, rhs: FilterValue) -> FilterValue {
         match (lhs, rhs) {
             (FilterValue::String(text), FilterValue::String(needle)) => {
-                let matched = contains_ignore_ascii_case(&text, &needle);
+                let matched = contains_ignore_case(&text, &needle);
                 if matched {
                     self.matched_text.get_or_insert(needle);
                 }
                 FilterValue::Bool(matched)
             }
-            (FilterValue::List(values), needle) => FilterValue::Bool(
-                values
-                    .iter()
-                    .any(|value| values_equal_loose(value, &needle)),
-            ),
+            (FilterValue::List(values), needle) => {
+                FilterValue::Bool(values.iter().any(|value| values_equal(value, &needle)))
+            }
             _ => FilterValue::Bool(false),
         }
     }
@@ -308,7 +306,7 @@ impl<'a> Evaluator<'a> {
     fn starts_with(&mut self, lhs: FilterValue, rhs: FilterValue) -> FilterValue {
         match (lhs, rhs) {
             (FilterValue::String(text), FilterValue::String(needle)) => {
-                let matched = starts_with_ignore_ascii_case(&text, &needle);
+                let matched = starts_with_ignore_case(&text, &needle);
                 if matched {
                     self.matched_text.get_or_insert(needle);
                 }
@@ -317,7 +315,7 @@ impl<'a> Evaluator<'a> {
             (FilterValue::List(values), needle) => FilterValue::Bool(
                 values
                     .first()
-                    .map(|value| values_equal_loose(value, &needle))
+                    .map(|value| values_equal(value, &needle))
                     .unwrap_or(false),
             ),
             _ => FilterValue::Bool(false),
@@ -327,7 +325,7 @@ impl<'a> Evaluator<'a> {
     fn ends_with(&mut self, lhs: FilterValue, rhs: FilterValue) -> FilterValue {
         match (lhs, rhs) {
             (FilterValue::String(text), FilterValue::String(needle)) => {
-                let matched = ends_with_ignore_ascii_case(&text, &needle);
+                let matched = ends_with_ignore_case(&text, &needle);
                 if matched {
                     self.matched_text.get_or_insert(needle);
                 }
@@ -336,7 +334,7 @@ impl<'a> Evaluator<'a> {
             (FilterValue::List(values), needle) => FilterValue::Bool(
                 values
                     .last()
-                    .map(|value| values_equal_loose(value, &needle))
+                    .map(|value| values_equal(value, &needle))
                     .unwrap_or(false),
             ),
             _ => FilterValue::Bool(false),
@@ -523,7 +521,7 @@ fn values_equal(lhs: &FilterValue, rhs: &FilterValue) -> bool {
     match (lhs, rhs) {
         (FilterValue::Bool(left), FilterValue::Bool(right)) => left == right,
         (FilterValue::Int(left), FilterValue::Int(right)) => left == right,
-        (FilterValue::String(left), FilterValue::String(right)) => left == right,
+        (FilterValue::String(left), FilterValue::String(right)) => equals_ignore_case(left, right),
         (FilterValue::Regex(left), FilterValue::Regex(right)) => left.pattern == right.pattern,
         (FilterValue::List(left), FilterValue::List(right)) => {
             left.len() == right.len()
@@ -537,37 +535,62 @@ fn values_equal(lhs: &FilterValue, rhs: &FilterValue) -> bool {
     }
 }
 
-fn values_equal_loose(lhs: &FilterValue, rhs: &FilterValue) -> bool {
-    match (lhs, rhs) {
-        (FilterValue::String(left), FilterValue::String(right)) => left.eq_ignore_ascii_case(right),
-        _ => values_equal(lhs, rhs),
-    }
+/// The characters of `text` lowercased one by one, so nothing is allocated and
+/// the original byte offsets are never mixed with lowercased ones.
+fn lowercase_chars(text: &str) -> impl DoubleEndedIterator<Item = char> + '_ {
+    text.chars().flat_map(char::to_lowercase)
 }
 
-fn contains_ignore_ascii_case(text: &str, needle: &str) -> bool {
+fn starts_with_chars(
+    mut text: impl Iterator<Item = char>,
+    mut prefix: impl Iterator<Item = char>,
+) -> bool {
+    prefix.all(|ch| text.next() == Some(ch))
+}
+
+fn equals_ignore_case(left: &str, right: &str) -> bool {
+    if left.is_ascii() || right.is_ascii() {
+        return left.eq_ignore_ascii_case(right);
+    }
+    lowercase_chars(left).eq(lowercase_chars(right))
+}
+
+// An ASCII needle is matched on bytes whatever the text holds, because an
+// ASCII byte never occurs inside a multi-byte character.
+
+fn contains_ignore_case(text: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
-    if text.len() < needle.len() {
-        return false;
+    if needle.is_ascii() {
+        return text
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()));
     }
-    text.as_bytes()
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+    text.char_indices().any(|(start, _)| {
+        starts_with_chars(lowercase_chars(&text[start..]), lowercase_chars(needle))
+    })
 }
 
-fn starts_with_ignore_ascii_case(text: &str, needle: &str) -> bool {
-    text.as_bytes()
-        .get(..needle.len())
-        .map(|prefix| prefix.eq_ignore_ascii_case(needle.as_bytes()))
-        .unwrap_or(false)
+fn starts_with_ignore_case(text: &str, needle: &str) -> bool {
+    if needle.is_ascii() {
+        return text
+            .as_bytes()
+            .get(..needle.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle.as_bytes()));
+    }
+    starts_with_chars(lowercase_chars(text), lowercase_chars(needle))
 }
 
-fn ends_with_ignore_ascii_case(text: &str, needle: &str) -> bool {
-    text.as_bytes()
-        .get(text.len().saturating_sub(needle.len())..)
-        .map(|suffix| suffix.eq_ignore_ascii_case(needle.as_bytes()))
-        .unwrap_or(false)
+fn ends_with_ignore_case(text: &str, needle: &str) -> bool {
+    if needle.is_ascii() {
+        return text
+            .len()
+            .checked_sub(needle.len())
+            .is_some_and(|start| text.as_bytes()[start..].eq_ignore_ascii_case(needle.as_bytes()));
+    }
+    starts_with_chars(lowercase_chars(text).rev(), lowercase_chars(needle).rev())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1171,6 +1194,70 @@ mod tests {
         ));
         assert!(evaluate(
             r#"channel.name == "somestreamer" && author.badges contains "moderator""#,
+            context
+        ));
+    }
+
+    #[test]
+    fn string_equality_ignores_case() {
+        let context = base_context();
+        assert!(evaluate(r#"author.login == "SomeViewer""#, context.clone()));
+        assert!(evaluate(
+            r#"channel.name == "SomeStreamer""#,
+            context.clone()
+        ));
+        assert!(!evaluate(
+            r#"channel.name != "SomeStreamer""#,
+            context.clone()
+        ));
+        assert!(evaluate(r##"author.color == "#ff0000""##, context.clone()));
+        assert!(evaluate(
+            r#"author.badges == {"Moderator", "Subscriber"}"#,
+            context.clone()
+        ));
+        assert!(!evaluate(r#"author.login == "someviewe""#, context.clone()));
+        assert!(evaluate(r#"author.login != "someviewe""#, context));
+        assert!(evaluate(
+            r#""Привет" == "ПРИВЕТ" && "É" == "é""#,
+            FilterContext::default()
+        ));
+        assert!(!evaluate(r#"r"a" == r"A""#, FilterContext::default()));
+    }
+
+    #[test]
+    fn string_operators_fold_unicode_case() {
+        let context = FilterContext {
+            content: "Привет, ЧАТ Élan".to_string(),
+            ..Default::default()
+        };
+        for matching in [
+            r#"message.content contains "чат""#,
+            r#"message.content contains "ÉLAN""#,
+            r#"message.content contains "éLAN""#,
+            r#"message.content contains "LAN""#,
+            r#"message.content startswith "привет""#,
+            r#"message.content endswith "чат éLAN""#,
+            r#"message.content endswith "lan""#,
+            r#"message.content contains """#,
+        ] {
+            assert!(evaluate(matching, context.clone()), "{matching}");
+        }
+        for other in [
+            r#"message.content contains "чаты""#,
+            r#"message.content startswith "чат""#,
+            r#"message.content endswith "привет""#,
+            r#"message.content startswith "Привет, ЧАТ Élan и ещё""#,
+            r#"message.content endswith "и Привет, ЧАТ Élan""#,
+        ] {
+            assert!(!evaluate(other, context.clone()), "{other}");
+        }
+        // Lowercasing this character yields two, so the text grows.
+        let context = FilterContext {
+            content: "İstanbul".to_string(),
+            ..Default::default()
+        };
+        assert!(evaluate(
+            r#"message.content startswith "İSTANBUL" && message.content endswith "İSTANBUL""#,
             context
         ));
     }
