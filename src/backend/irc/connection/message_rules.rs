@@ -394,6 +394,8 @@ pub(crate) struct UsernoticeFacts<'a> {
     /// What the user wrote with it.
     pub(crate) authored_text: Option<&'a str>,
     pub(crate) highlight_type: Option<&'a HighlightType>,
+    /// Mirrored from a Shared Chat partner's channel.
+    pub(crate) is_shared_chat: bool,
 }
 
 /// Twitch's notice text of a USERNOTICE.
@@ -442,6 +444,7 @@ pub(crate) fn run_usernotice_filters(facts: &UsernoticeFacts<'_>) -> PrivmsgFilt
         is_cheer: matches!(highlight_type, Some(HighlightType::BitsBadge)),
         is_sub_message: matches!(highlight_type, Some(HighlightType::Subscription)),
         is_watch_streak: matches!(highlight_type, Some(HighlightType::WatchStreak)),
+        is_shared_chat: facts.is_shared_chat,
         channel_watching: crate::backend::browser_watching::is_current_channel(facts.channel),
         channel_live: crate::backend::bridge::get_cached_channel_live_status(facts.channel),
         ..Default::default()

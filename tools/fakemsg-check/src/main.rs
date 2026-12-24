@@ -84,6 +84,12 @@ fn samples() -> Vec<Sample> {
             highlight: FakeIrcHighlight::BitsBadge,
         },
         Sample {
+            name: "usernotice-shared-announcement",
+            raw: "@msg-id=sharedchatnotice;source-msg-id=announcement;room-id=1;source-room-id=2;system-msg= :tmi.twitch.tv USERNOTICE #echo :hello both",
+            text: "Announcement: hello both",
+            highlight: FakeIrcHighlight::Announcement,
+        },
+        Sample {
             name: "usernotice-watch-streak",
             raw: "@msg-id=ritual;ritual-name=watch-streak;system-msg=SomeUser\\sis\\son\\sa\\s3-month\\swatch\\sstreak :tmi.twitch.tv USERNOTICE #echo",
             text: "SomeUser is on a 3-month watch streak",

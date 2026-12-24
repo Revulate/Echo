@@ -54,7 +54,13 @@ fn notice_event(msg: &IRCMessage) -> Option<FakeIrcSystemEvent> {
 }
 
 fn usernotice_event(msg: &IRCMessage) -> Option<FakeIrcSystemEvent> {
-    let msg_id = tag_value(msg, "msg-id").unwrap_or_default();
+    let mut msg_id = tag_value(msg, "msg-id").unwrap_or_default();
+    // A notice mirrored by Shared Chat names its real type separately.
+    if msg_id == "sharedchatnotice"
+        && let Some(source_msg_id) = tag_value(msg, "source-msg-id")
+    {
+        msg_id = source_msg_id;
+    }
     let system_message = match tag_value(msg, "system-msg").filter(|value| !value.is_empty()) {
         Some(message) => message,
         None if msg_id == "announcement" => {

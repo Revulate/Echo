@@ -236,53 +236,15 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         .collect();
 
     let source_room_id = privmsg_tag_owned(&msg, "source-room-id");
-    let source_broadcaster_login =
-        privmsg_tag(&msg, "source-broadcaster-user-login").map(str::to_lowercase);
-    let lookup_selection = select_shared_chat_emote_lookup(
+    let SharedChatEmoteLookupSelection {
+        channel_key: emote_lookup_channel,
+        unresolved_source_room_id,
+    } = resolve_live_emote_scope(
         &msg.channel_login,
         &msg.channel_id,
-        source_broadcaster_login.as_deref(),
-        source_room_id.as_deref(),
-        crate::backend::twitch_api::get_cached_channel_login_by_id,
+        &msg.message_id,
+        &msg.source.tags,
     );
-    if source_broadcaster_login.is_some()
-        && let Some(source_id) = source_room_id.as_deref()
-    {
-        crate::backend::twitch_api::cache_channel_id(&lookup_selection.channel_key, source_id);
-    }
-    let unresolved_source_room_id = lookup_selection.unresolved_source_room_id.clone();
-    if let Some(source_id_owned) = lookup_selection.unresolved_source_room_id {
-        crate::log_emotes!(
-            debug,
-            "[SHARED] Deferring source-room-id {} resolution for host channel {}",
-            source_id_owned,
-            msg.channel_login
-        );
-        if begin_source_room_lookup(&source_id_owned, &msg.channel_login, &msg.message_id) {
-            tokio::spawn(async move {
-                let resolved =
-                    crate::backend::twitch_api::get_channel_login_by_id_cached(&source_id_owned)
-                        .await;
-                let waiters = finish_source_room_lookup(&source_id_owned, resolved.is_some());
-                if let Some(resolved) = resolved {
-                    crate::backend::twitch_api::cache_channel_id(&resolved, &source_id_owned);
-                    for (host_channel, message_id) in waiters {
-                        publish_resolved_message_emote_scope(&host_channel, &message_id, &resolved);
-                    }
-                    ensure_channel_emotes_loaded(&resolved, Some(&source_id_owned)).await;
-                }
-            });
-        }
-    }
-    let emote_lookup_channel = lookup_selection.channel_key;
-
-    if !emote_lookup_channel.is_empty() && emote_lookup_channel != msg.channel_login {
-        let source_emote_channel = emote_lookup_channel.clone();
-        let source_room_id = source_room_id.clone();
-        tokio::spawn(async move {
-            ensure_channel_emotes_loaded(&source_emote_channel, source_room_id.as_deref()).await;
-        });
-    }
 
     let (clean_text, twitch_emotes, replaced_emote_tag) =
         match crate::backend::filters_replace::apply_ignore_replacements(

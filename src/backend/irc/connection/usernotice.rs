@@ -4,6 +4,24 @@ use super::*;
 
 /// Process a USERNOTICE message (sub/raid/etc)
 pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMessage) {
+    let tag = |key: &str| msg.source.tags.0.get(key).map(String::as_str);
+    let (notice_id, mirrored) = usernotice_core::resolve_notice(
+        tag("msg-id").unwrap_or_default(),
+        tag("source-msg-id"),
+        Some(&msg.channel_id),
+        tag("source-room-id"),
+    );
+    if !usernotice_core::shows_in_channel(notice_id, mirrored) {
+        crate::log_irc!(
+            debug,
+            "Skipping {} notice mirrored into #{} by Shared Chat",
+            usernotice_core::event_type_label(notice_id),
+            msg.channel_login
+        );
+        return;
+    }
+    let msg_id = notice_id.to_string();
+
     if should_hide_blocked_channel_message(
         Some(&msg.sender.id),
         &msg.sender.login,
@@ -17,8 +35,6 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         );
         return;
     }
-
-    let msg_id = msg.source.tags.0.get("msg-id").cloned().unwrap_or_default();
 
     let tag_value = |key: &str| msg.source.tags.0.get(key).cloned();
     let tags = UsernoticeTags {
@@ -58,6 +74,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         system_text,
         authored_text,
         highlight_type: highlight_type.as_ref(),
+        is_shared_chat: mirrored,
     });
     if filters.hide {
         crate::log_irc!(
@@ -100,6 +117,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
             &format!("{base_id}:content"),
             timestamp,
             highlight_type.clone(),
+            mirrored,
         ));
     }
     if let Some(system) = system_text {
@@ -111,6 +129,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
             system_id,
             timestamp,
             highlight_type.clone(),
+            mirrored,
         ));
     }
 
@@ -146,6 +165,9 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
     };
     if inserted.is_empty() {
         return;
+    }
+    for row in &inserted {
+        apply_pending_message_emote_scope(&msg.channel_login, row.id.as_ref());
     }
 
     if initial_visibility_pending {
@@ -192,6 +214,7 @@ pub(super) fn build_usernotice_content_row(
     id: &str,
     timestamp: i64,
     highlight_type: Option<HighlightType>,
+    is_shared_chat: bool,
 ) -> ChatMessage {
     let (content, is_action) = normalize_message_text(raw_content);
     let action_prefix_chars = if is_action {
@@ -215,9 +238,11 @@ pub(super) fn build_usernotice_content_row(
             ))
         })
         .collect();
+    let emote_scope =
+        resolve_live_emote_scope(&msg.channel_login, &msg.channel_id, id, &msg.source.tags);
     let slots: Vec<_> = parse_to_slots(
         &content,
-        &msg.channel_login,
+        &emote_scope.channel_key,
         crate::backend::emotes::EmoteSender::new(Some(&msg.sender.id), &msg.sender.login),
         &twitch_emotes,
     );
@@ -226,8 +251,9 @@ pub(super) fn build_usernotice_content_row(
     ChatMessage {
         id: Arc::from(id),
         channel: Arc::from(msg.channel_login.as_str()),
-        emote_lookup_channel: None,
-        emote_lookup_source_id: None,
+        emote_lookup_channel: (emote_scope.channel_key != msg.channel_login)
+            .then(|| Arc::from(emote_scope.channel_key.as_str())),
+        emote_lookup_source_id: emote_scope.unresolved_source_room_id.map(Arc::from),
         sender: Arc::from(msg.sender.login.as_str()),
         display_name: Arc::from(display_name),
         content: Arc::from(content),
@@ -247,6 +273,7 @@ pub(super) fn build_usernotice_content_row(
             is_action,
             highlight_type,
             is_usernotice: true,
+            is_shared_chat,
             ..Default::default()
         },
         twitch_gifs_tag: None,
@@ -268,6 +295,7 @@ pub(super) fn build_usernotice_system_row(
     id: String,
     timestamp: i64,
     highlight_type: Option<HighlightType>,
+    is_shared_chat: bool,
 ) -> ChatMessage {
     let recipient_display_name = msg
         .source
@@ -311,6 +339,7 @@ pub(super) fn build_usernotice_system_row(
             highlight_type,
             is_system: true,
             is_usernotice: true,
+            is_shared_chat,
             system_type: Some(SystemMessageType::Info),
             target_user: msg
                 .source
@@ -336,5 +365,60 @@ pub(super) fn usernotice_highlight_type(kind: UsernoticeHighlightKind) -> Highli
         UsernoticeHighlightKind::Announcement => HighlightType::Announcement { color: None },
         UsernoticeHighlightKind::BitsBadge => HighlightType::BitsBadge,
         UsernoticeHighlightKind::WatchStreak => HighlightType::WatchStreak,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn receive(raw: &str) {
+        let line = twitch_irc::message::IRCMessage::parse(raw).expect("valid IRC line");
+        let msg = twitch_irc::message::UserNoticeMessage::try_from(line).expect("valid notice");
+        process_usernotice_message(msg);
+    }
+
+    #[tokio::test]
+    async fn notices_mirrored_from_a_shared_chat_partner_stay_out_except_announcements() {
+        let channel = "usernotice_shared_host";
+        crate::backend::twitch_api::cache_channel_id("partner", "live-partner-room");
+        let notice = |id: &str, tags: &str, text: &str| {
+            receive(&format!(
+                "@badge-info=;badges=;color=#112233;display-name=Alice;emotes=;id={id};login=alice;mod=0;room-id=1;subscriber=0;tmi-sent-ts=1700000000000;user-id=7;user-type=;{tags} :tmi.twitch.tv USERNOTICE #{channel}{text}"
+            ));
+        };
+        let mirrored = "msg-id=sharedchatnotice;source-room-id=live-partner-room";
+        let resub = "msg-id=resub;msg-param-cumulative-months=3;msg-param-should-share-streak=0;msg-param-sub-plan=1000;msg-param-sub-plan-name=Tier;system-msg=resub";
+        notice(
+            "raid",
+            &format!("{mirrored};source-msg-id=raid;system-msg=raid"),
+            "",
+        );
+        notice("other", &format!("{resub};source-room-id=2"), "");
+        notice("own", &format!("{resub};source-room-id=1"), "");
+        notice(
+            "both",
+            &format!("{mirrored};source-msg-id=announcement;system-msg="),
+            " :hello both",
+        );
+
+        let (_, buffer) = CHAT_MESSAGES.remove(channel).expect("rows were added");
+        let rows: Vec<_> = buffer.iter().collect();
+        let ids: Vec<_> = rows.iter().map(|row| row.id.as_ref()).collect();
+        assert_eq!(ids, ["own", "both:content", "both"]);
+        assert!(!rows[0].flags.is_shared_chat);
+        assert_eq!(
+            rows[0].flags.highlight_type,
+            Some(HighlightType::Subscription)
+        );
+        for row in &rows[1..] {
+            assert!(row.flags.is_shared_chat);
+            assert!(matches!(
+                row.flags.highlight_type,
+                Some(HighlightType::Announcement { .. })
+            ));
+        }
+        assert_eq!(rows[1].emote_lookup_channel.as_deref(), Some("partner"));
+        assert_eq!(rows[2].content.as_ref(), "Announcement");
     }
 }

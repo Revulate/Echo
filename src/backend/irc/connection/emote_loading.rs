@@ -582,3 +582,62 @@ pub(crate) fn select_shared_chat_emote_lookup(
         }
     }
 }
+
+/// Choose the emote catalog for a live row from its Shared Chat tags and load
+/// it when it is another channel's. When only the source room id is known, the
+/// row `message_id` gets its scope once the login has been looked up.
+pub(super) fn resolve_live_emote_scope(
+    host_channel_login: &str,
+    host_channel_id: &str,
+    message_id: &str,
+    tags: &twitch_irc::message::IRCTags,
+) -> SharedChatEmoteLookupSelection {
+    let source_room_id = tags.0.get("source-room-id").map(String::as_str);
+    let source_broadcaster_login = tags
+        .0
+        .get("source-broadcaster-user-login")
+        .map(String::as_str);
+    let selection = select_shared_chat_emote_lookup(
+        host_channel_login,
+        host_channel_id,
+        source_broadcaster_login,
+        source_room_id,
+        crate::backend::twitch_api::get_cached_channel_login_by_id,
+    );
+    if source_broadcaster_login.is_some()
+        && let Some(source_id) = source_room_id
+    {
+        crate::backend::twitch_api::cache_channel_id(&selection.channel_key, source_id);
+    }
+    if let Some(source_id) = selection.unresolved_source_room_id.clone() {
+        crate::log_emotes!(
+            debug,
+            "[SHARED] Deferring source-room-id {} resolution for host channel {}",
+            source_id,
+            host_channel_login
+        );
+        if begin_source_room_lookup(&source_id, host_channel_login, message_id) {
+            tokio::spawn(async move {
+                let resolved =
+                    crate::backend::twitch_api::get_channel_login_by_id_cached(&source_id).await;
+                let waiters = finish_source_room_lookup(&source_id, resolved.is_some());
+                if let Some(resolved) = resolved {
+                    crate::backend::twitch_api::cache_channel_id(&resolved, &source_id);
+                    for (host_channel, message_id) in waiters {
+                        publish_resolved_message_emote_scope(&host_channel, &message_id, &resolved);
+                    }
+                    ensure_channel_emotes_loaded(&resolved, Some(&source_id)).await;
+                }
+            });
+        }
+    }
+
+    if !selection.channel_key.is_empty() && selection.channel_key != host_channel_login {
+        let source_channel = selection.channel_key.clone();
+        let source_room_id = source_room_id.map(str::to_string);
+        tokio::spawn(async move {
+            ensure_channel_emotes_loaded(&source_channel, source_room_id.as_deref()).await;
+        });
+    }
+    selection
+}

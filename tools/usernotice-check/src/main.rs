@@ -143,6 +143,46 @@ fn main() {
 
     assert_eq!(usernotice_core::highlight_kind(&tags("ritual")), None);
 
+    for (msg_id, source_msg_id, room, source_room, notice_id, shown) in [
+        (
+            "sharedchatnotice",
+            Some("raid"),
+            Some("1"),
+            Some("2"),
+            "raid",
+            false,
+        ),
+        (
+            "sharedchatnotice",
+            Some("announcement"),
+            Some("1"),
+            Some("2"),
+            "announcement",
+            true,
+        ),
+        (
+            "sharedchatnotice",
+            None,
+            Some("1"),
+            None,
+            "sharedchatnotice",
+            false,
+        ),
+        ("resub", None, Some("1"), Some("2"), "resub", false),
+        ("resub", None, Some("1"), Some("1"), "resub", true),
+        ("resub", None, Some("1"), None, "resub", true),
+        ("resub", None, None, Some("2"), "resub", true),
+    ] {
+        let (resolved, mirrored) =
+            usernotice_core::resolve_notice(msg_id, source_msg_id, room, source_room);
+        assert_eq!(resolved, notice_id);
+        assert_eq!(
+            usernotice_core::shows_in_channel(resolved, mirrored),
+            shown,
+            "{msg_id} {source_msg_id:?} {room:?} {source_room:?}"
+        );
+    }
+
     println!("{FIXTURE_HEADER}");
     print_smoke_rows();
 }

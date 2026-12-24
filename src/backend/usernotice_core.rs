@@ -86,6 +86,40 @@ pub fn usernotice_system_slots(text: &str, names: &[&str]) -> Vec<MessageSlot> {
     }
 }
 
+/// The notice a USERNOTICE is about, and whether a Shared Chat partner channel
+/// sent it. A mirrored notice has `msg-id=sharedchatnotice` with the real id
+/// in `source-msg-id`, or its own id and a foreign `source-room-id`; the
+/// channel's own notices during a session carry their own room there.
+pub fn resolve_notice<'a>(
+    msg_id: &'a str,
+    source_msg_id: Option<&'a str>,
+    room_id: Option<&str>,
+    source_room_id: Option<&str>,
+) -> (&'a str, bool) {
+    let shared_notice = msg_id == "sharedchatnotice";
+    let foreign_room = matches!(
+        (non_blank(room_id), non_blank(source_room_id)),
+        (Some(room), Some(source)) if room != source
+    );
+    let notice_id = if shared_notice {
+        non_blank(source_msg_id).unwrap_or(msg_id)
+    } else {
+        msg_id
+    };
+    (notice_id, shared_notice || foreign_room)
+}
+
+/// Whether a notice belongs in this channel's chat. Of the mirrored notices
+/// only announcements do: a partner's subs, gifts and raids would read as this
+/// channel's own.
+pub fn shows_in_channel(notice_id: &str, mirrored: bool) -> bool {
+    !mirrored || notice_id == "announcement"
+}
+
+fn non_blank(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !value.trim().is_empty())
+}
+
 pub fn event_type_label(msg_id: &str) -> &'static str {
     match msg_id {
         "sub" | "resub" => "subscription",

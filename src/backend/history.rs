@@ -760,6 +760,19 @@ fn convert_history_usernotice(
     tokenize: bool,
     source: MessageSource,
 ) -> Option<ChatMessage> {
+    let msg_id = tag_value(msg, "msg-id").unwrap_or_default();
+    let source_msg_id = tag_value(msg, "source-msg-id");
+    let room_id = tag_value(msg, "room-id");
+    let source_room_id = tag_value(msg, "source-room-id");
+    let (notice_id, is_shared_chat) = crate::backend::usernotice_core::resolve_notice(
+        &msg_id,
+        source_msg_id.as_deref(),
+        room_id.as_deref(),
+        source_room_id.as_deref(),
+    );
+    if !crate::backend::usernotice_core::shows_in_channel(notice_id, is_shared_chat) {
+        return None;
+    }
     let sender_login = tag_value(msg, "login")
         .filter(|login| !login.trim().is_empty())
         .or_else(|| irc_sender_login(msg));
@@ -787,6 +800,7 @@ fn convert_history_usernotice(
         system_text: usernotice_system_text(&msg.tags),
         authored_text: authored_text.map(String::as_str),
         highlight_type: highlight_type.as_ref(),
+        is_shared_chat,
     });
     if filters.hide && source != MessageSource::Fake {
         return None;
@@ -804,13 +818,20 @@ fn convert_history_usernotice(
         } else {
             (raw_content.clone(), false, 0)
         };
+        let emote_scope = crate::backend::irc::select_shared_chat_emote_lookup(
+            channel,
+            room_id.as_deref().unwrap_or_default(),
+            tag_value(msg, "source-broadcaster-user-login").as_deref(),
+            source_room_id.as_deref().filter(|_| is_shared_chat),
+            crate::backend::twitch_api::get_cached_channel_login_by_id,
+        );
         let (slots, structure_hash): (std::sync::Arc<[_]>, u64) = if tokenize {
             let twitch_emotes = tag_value(msg, "emotes")
                 .map(|tag| parse_emotes_tag_with_offset(&tag, action_offset))
                 .unwrap_or_default();
             let parsed: Vec<_> = parse_to_slots(
                 &content,
-                channel,
+                &emote_scope.channel_key,
                 crate::backend::emotes::EmoteSender::new(user_id.as_deref(), &sender_login),
                 &twitch_emotes,
             );
@@ -826,8 +847,11 @@ fn convert_history_usernotice(
         return Some(ChatMessage {
             id: format!("{base_id}:content").into(),
             channel: std::sync::Arc::clone(channel_arc),
-            emote_lookup_channel: None,
-            emote_lookup_source_id: None,
+            emote_lookup_channel: (emote_scope.channel_key != channel)
+                .then(|| std::sync::Arc::from(emote_scope.channel_key.as_str())),
+            emote_lookup_source_id: emote_scope
+                .unresolved_source_room_id
+                .map(std::sync::Arc::from),
             sender: sender_login.into(),
             display_name: display_name.into(),
             content: content.into(),
@@ -843,6 +867,7 @@ fn convert_history_usernotice(
                 is_action,
                 highlight_type,
                 is_usernotice: true,
+                is_shared_chat,
                 ..Default::default()
             },
             twitch_gifs_tag: None,
@@ -877,6 +902,7 @@ fn convert_history_usernotice(
     message.structure_hash = compute_structure_hash(&slots);
     message.slots = slots.into();
     message.flags.is_usernotice = true;
+    message.flags.is_shared_chat = is_shared_chat;
     Some(message)
 }
 
@@ -1218,5 +1244,57 @@ mod tests {
             ["subscriber/24".into(), "vip/1".into()]
         );
         assert!(row.flags.is_first_message);
+    }
+
+    fn convert(raw: &str) -> Option<ChatMessage> {
+        let msg = twitch_irc::message::IRCMessage::parse(raw).expect("valid IRC line");
+        convert_irc_message(
+            msg,
+            "host",
+            &std::sync::Arc::from("host"),
+            "",
+            true,
+            MessageSource::History,
+        )
+        .map(|(message, _)| message)
+    }
+
+    #[test]
+    fn notices_mirrored_from_a_shared_chat_partner_stay_out_except_announcements() {
+        crate::backend::twitch_api::cache_channel_id("partner", "history-partner-room");
+        let notice = |tags: &str, text: &str| {
+            convert(&format!(
+                "@{tags};login=alice;display-name=Alice;user-id=7;id=n1;room-id=1 :tmi.twitch.tv USERNOTICE #host{text}"
+            ))
+        };
+        let mirrored = "msg-id=sharedchatnotice;source-room-id=history-partner-room";
+        assert!(
+            notice(
+                &format!("{mirrored};source-msg-id=raid;system-msg=raid"),
+                ""
+            )
+            .is_none()
+        );
+        assert!(notice("msg-id=resub;source-room-id=2;system-msg=resub", "").is_none());
+
+        let own = notice("msg-id=resub;source-room-id=1;system-msg=resub", "").expect("own resub");
+        assert!(!own.flags.is_shared_chat);
+        assert_eq!(own.flags.highlight_type, Some(HighlightType::Subscription));
+
+        let announcement = notice(
+            &format!("{mirrored};source-msg-id=announcement;system-msg="),
+            " :hello both",
+        )
+        .expect("mirrored announcement");
+        assert!(announcement.flags.is_shared_chat);
+        assert!(matches!(
+            announcement.flags.highlight_type,
+            Some(HighlightType::Announcement { .. })
+        ));
+        assert_eq!(announcement.content.as_ref(), "hello both");
+        assert_eq!(
+            announcement.emote_lookup_channel.as_deref(),
+            Some("partner")
+        );
     }
 }
