@@ -1,0 +1,203 @@
+From 0c6e58ea3c6da8ae14321c5ba3fbb7d222c26296 Mon Sep 17 00:00:00 2001
+From: Echo GPUI fork <gpui-fork@echo.invalid>
+Date: Wed, 23 Dec 2026 19:18:52 -0700
+Subject: [PATCH] perf(gpui_platform_windows): park the vsync worker while
+ windows are cloaked
+
+A window on another virtual desktop is shown but cloaked by DWM. The vsync
+worker kept the compositor clock for it, because uncloaking sends the window no
+message, so it woke at the full refresh rate, checked the device and queried
+every window for as long as the window stayed there.
+
+The scan now reports cloaked windows separately. After one second, which covers
+a window cloaked only while it opens or during a desktop switch, the worker
+parks and looks for uncloaking every 100 ms. DWM shows the last composed frame
+meanwhile, so content can be up to 100 ms late after switching back.
+---
+ .../gpui_platform_windows/src/vsync_worker.rs | 69 ++++++++++++++++++-
+ .../src/window/registry.rs                    |  9 ++-
+ 2 files changed, 73 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/vsync_worker.rs b/crates/gpui_platform_windows/src/vsync_worker.rs
+index 32fd8b80..18f19089 100644
+--- a/crates/gpui_platform_windows/src/vsync_worker.rs
++++ b/crates/gpui_platform_windows/src/vsync_worker.rs
+@@ -12,6 +12,14 @@ use parking_lot::{Condvar, Mutex, WaitTimeoutResult};
+ // Keep checking for device loss and missed native notifications while idle.
+ const IDLE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+ 
++/// How often a parked worker looks whether DWM uncloaked a window, which sends
++/// the window no message.
++const CLOAKED_CHECK_INTERVAL: Duration = Duration::from_millis(100);
++
++/// How long the worker keeps the compositor clock for a cloaked window, so a
++/// window cloaked only while it opens or during a desktop switch resumes at once.
++const CLOAKED_GRACE_PERIOD: Duration = Duration::from_secs(1);
++
+ /// How often the vsync worker invalidates every presentable window even when
+ /// none asked for a frame. Keeps missed demand sources and software-adapter
+ /// probes bounded.
+@@ -62,6 +70,9 @@ pub(crate) struct VsyncScan {
+     pub(crate) needs_vsync: bool,
+     /// Earliest deadline of a pending deferred frame on a presentable window.
+     pub(crate) next_deadline: Option<Instant>,
++    /// Whether DWM cloaks a window that is otherwise shown, such as one on
++    /// another virtual desktop.
++    pub(crate) cloaked: bool,
+ }
+ 
+ /// Per-window frame demand shared between the UI thread and the vsync worker.
+@@ -321,6 +332,7 @@ impl VsyncWorker {
+     ) {
+         let mut active = false;
+         let mut last_safety_frame = Instant::now();
++        let mut cloaked_since = None;
+         while !self.is_stopped() {
+             let source = if active {
+                 wait_for_vsync()
+@@ -345,13 +357,26 @@ impl VsyncWorker {
+             let Some(scan) = request_frames(at, source, safety_frame) else {
+                 break;
+             };
+-            active = scan.needs_vsync;
++            if scan.cloaked {
++                cloaked_since.get_or_insert(now);
++            } else {
++                cloaked_since = None;
++            }
++            active = scan.needs_vsync
++                || cloaked_since.is_some_and(|since| {
++                    now.saturating_duration_since(since) < CLOAKED_GRACE_PERIOD
++                });
+             if !active {
+                 let safety_at = last_safety_frame + SAFETY_FRAME_INTERVAL;
+                 let wake_at = scan.next_deadline.map_or(safety_at, |d| d.min(safety_at));
++                let check_interval = if scan.cloaked {
++                    CLOAKED_CHECK_INTERVAL
++                } else {
++                    IDLE_CHECK_INTERVAL
++                };
+                 let timeout = wake_at
+                     .saturating_duration_since(Instant::now())
+-                    .min(IDLE_CHECK_INTERVAL);
++                    .min(check_interval);
+                 self.wait_while_idle(generation, timeout);
+             }
+         }
+@@ -387,6 +412,7 @@ mod tests {
+                 needs_vsync.map(|needs_vsync| VsyncScan {
+                     needs_vsync,
+                     next_deadline: None,
++                    cloaked: false,
+                 })
+             },
+         );
+@@ -436,6 +462,7 @@ mod tests {
+                 Some(VsyncScan {
+                     needs_vsync: true,
+                     next_deadline: None,
++                    cloaked: false,
+                 })
+             },
+         );
+@@ -467,6 +494,7 @@ mod tests {
+                 (scans.len() < 2).then(|| VsyncScan {
+                     needs_vsync: false,
+                     next_deadline: Some(now + ms(30)),
++                    cloaked: false,
+                 })
+             },
+         );
+@@ -479,6 +507,43 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_cloaked_window_parks_the_worker_after_a_grace_period() {
++        let worker = VsyncWorker::default();
++        let vblanks = std::cell::Cell::new(0);
++        let started = Instant::now();
++        let mut parked = Vec::new();
++        worker.run(
++            || {
++                vblanks.set(vblanks.get() + 1);
++                std::thread::sleep(Duration::from_millis(10));
++                gpui::FrameRequestSource::NativeCallback
++            },
++            || Ok(None),
++            |_, source, _| {
++                if source == gpui::FrameRequestSource::LocalSchedule {
++                    parked.push((started.elapsed(), vblanks.get()));
++                }
++                // The first scan, then two scans after parking.
++                (parked.len() < 4).then_some(VsyncScan {
++                    needs_vsync: false,
++                    next_deadline: None,
++                    cloaked: true,
++                })
++            },
++        );
++        assert!(parked[0].1 == 0 && parked[1].1 > 1, "{parked:?}");
++        assert!(parked[1].0 >= CLOAKED_GRACE_PERIOD, "{parked:?}");
++        for scans in parked[1..].windows(2) {
++            assert_eq!(scans[0].1, scans[1].1, "a parked worker waited for vsync");
++            let interval = scans[1].0 - scans[0].0;
++            assert!(
++                interval >= CLOAKED_CHECK_INTERVAL.mul_f32(0.9) && interval < IDLE_CHECK_INTERVAL,
++                "checked for uncloaking after {interval:?}"
++            );
++        }
++    }
++
+     const IDLE: VSyncWindowAction = VSyncWindowAction {
+         invalidate: false,
+         delivered: false,
+diff --git a/crates/gpui_platform_windows/src/window/registry.rs b/crates/gpui_platform_windows/src/window/registry.rs
+index 272998b7..c8753116 100644
+--- a/crates/gpui_platform_windows/src/window/registry.rs
++++ b/crates/gpui_platform_windows/src/window/registry.rs
+@@ -204,8 +204,8 @@ impl VsyncWindows {
+ 
+     /// Invalidate each presentable window that requested a frame or just
+     /// became presentable. Return whether any window needs the compositor
+-    /// clock: an invalidated window may request another frame, and a visible,
+-    /// cloaked window can uncloak without a window message.
++    /// clock: an invalidated window may request another frame. A visible,
++    /// cloaked window does not: the worker polls for its uncloaking.
+     #[cfg(test)]
+     pub(crate) fn request_frames(
+         &self,
+@@ -243,11 +243,13 @@ impl VsyncWindows {
+             return VsyncScan {
+                 needs_vsync: false,
+                 next_deadline: None,
++                cloaked: false,
+             };
+         }
+         let now = Instant::now();
+         let mut needs_vsync = false;
+         let mut next_deadline: Option<Instant> = None;
++        let mut cloaked = false;
+         for window in windows.iter() {
+             let hwnd = window.handle.as_raw();
+             let shown = is_shown_and_not_minimized(hwnd);
+@@ -266,7 +268,7 @@ impl VsyncWindows {
+                 .log_err();
+             }
+             if !presentable {
+-                needs_vsync |= shown;
++                cloaked |= shown;
+                 window.frame_signal.take();
+                 continue;
+             }
+@@ -293,6 +295,7 @@ impl VsyncWindows {
+         VsyncScan {
+             needs_vsync,
+             next_deadline,
++            cloaked,
+         }
+     }
+ }
+-- 
+2.56.1.windows.1
+

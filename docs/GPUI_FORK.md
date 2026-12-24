@@ -17,9 +17,9 @@ standalone GPUI (`gpui_platform_windows`, `gpui_platform_linux`,
   from there. Standalone `zed-industries/gpui` does not ship `reqwest_client`,
   so Echo provides its own `EchoGpuiHttpClient`.
 - Patch series and expected source tree: `scripts/gpui-fork-patches.txt` lists
-  the patch files in `patches/` (26 files, 27 commits) in application order and
+  the patch files in `patches/` (27 files, 28 commits) in application order and
   records the `fork-tree` the series must produce
-  (`fa38d4dba9389fa1294e6cdce3e2a7aa63915d4c`). The patch files are the source
+  (`a6c8eb0be3cdd5c6e0e42f75ac0b3bccb143006e`). The patch files are the source
   of record, so the fork is reconstructible from this repository plus the pinned
   upstream revision. The sections below describe each patch.
 - Wiring: the `[patch."https://github.com/zed-industries/gpui"]` section at the
@@ -479,7 +479,7 @@ the forwarded token to `xdg_activation_v1.activate` on Wayland, so the composito
 raises the window for the user's launch. X11, Windows, macOS, and compositors
 without `xdg_activation_v1` fall back to `activate`.
 
-### Frames on demand on Windows (`gpui-windows-frame-demand.patch`, `gpui-windows-frame-demand-tests.patch`, `gpui-windows-single-invalidation.patch`)
+### Frames on demand on Windows (`gpui-windows-frame-demand.patch`, `gpui-windows-frame-demand-tests.patch`, `gpui-windows-single-invalidation.patch`, `gpui-windows-cloaked-vsync-park.patch`)
 
 Upstream's Windows backend invalidated every window on every vsync, so each
 window got a `WM_PAINT` and ran GPUI's frame callback at the display rate even
@@ -526,6 +526,14 @@ Design:
   a request, the next deferred frame, the next safety frame or 500 ms pass.
   Woken by a request, it invalidates at once rather than first waiting on
   `DwmFlush`.
+- A window that DWM cloaks, usually because it is on another virtual desktop, is
+  shown but not presentable, and uncloaking sends it no message. Upstream keeps
+  the vsync thread at the refresh rate for as long as such a window exists. Here
+  the thread does so for one second, which covers a window cloaked only while it
+  opens or during a desktop switch, then parks and checks every 100 ms. DWM shows
+  the last composed frame meanwhile, so new content appears up to 100 ms late
+  after switching back. The thread's wake rate on another desktop has not been
+  measured.
 - `schedule_frame` keeps the deadline of a deferred frame; a wake
   (`WindowInvalidator::wake_platform`) overrides it. Anything that must reach
   the screen without waiting for a throttled frame therefore needs the wake.
@@ -604,7 +612,7 @@ Unit tests (`vsync_worker::tests`, `window::tests`,
 `animated_image_patch_tests::a_patch_wakes_the_frame_source`) cover deferred
 frames and which requests override them, immediate-paint pacing, ungated
 windows, restores and requests racing with the thread parking, how long the
-thread parks for a deferred frame, which windows a safety frame reaches, a failed
+thread parks for a deferred frame and for a cloaked window, which windows a safety frame reaches, a failed
 invalidation, and a present-only frame requesting no further one. They also cover
 requests that share an outstanding paint, and a draw deferred while serving one.
 
