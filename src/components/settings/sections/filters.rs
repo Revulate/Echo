@@ -215,39 +215,41 @@ pub fn render_filters_section<T: 'static>(
         update_editor(|editor| editor.focused = None);
     }
     let fields = FilterTextFields {
-        expression: filter_input(
-            FILTER_EXPRESSION.control_id,
-            FilterEditorField::Expression,
-            &editor.draft.expression,
-            if editor.draft.is_replace() {
-                "Pattern to match (literal text, or a regex when Regex is on)"
-            } else if editor.draft.split_only {
-                r#"Example: author.badges contains "moderator" || flags.highlighted"#
-            } else {
-                r#"Example: message.content contains "spoiler" && !author.subbed"#
-            },
-        )
-        .label("Filter expression")
-        .escape_focus(rules_disclosure.clone())
-        .prepare(window, cx),
-        name: filter_input(
-            FILTER_NAME.control_id,
-            FilterEditorField::Name,
-            &editor.draft.name,
-            "Name in the split menu (e.g. Moderators)",
-        )
-        .monospace(false)
-        .label(FILTER_NAME.label)
-        .escape_focus(rules_disclosure.clone())
-        .prepare(window, cx),
-        replacement: filter_input(
-            FILTER_REPLACEMENT.control_id,
-            FilterEditorField::Replacement,
-            &editor.draft.replacement,
-            "Replacement text (e.g. ***)",
-        )
-        .escape_focus(rules_disclosure.clone())
-        .prepare(window, cx),
+        rule: RuleTextFields {
+            expression: filter_input(
+                FILTER_EXPRESSION.control_id,
+                FilterEditorField::Expression,
+                &editor.draft.expression,
+                if editor.draft.is_replace() {
+                    "Pattern to match (literal text, or a regex when Regex is on)"
+                } else if editor.draft.split_only {
+                    r#"Example: author.badges contains "moderator" || flags.highlighted"#
+                } else {
+                    r#"Example: message.content contains "spoiler" && !author.subbed"#
+                },
+            )
+            .label("Filter expression")
+            .escape_focus(rules_disclosure.clone())
+            .prepare(window, cx),
+            name: filter_input(
+                FILTER_NAME.control_id,
+                FilterEditorField::Name,
+                &editor.draft.name,
+                "Name in the split menu (e.g. Moderators)",
+            )
+            .monospace(false)
+            .label(FILTER_NAME.label)
+            .escape_focus(rules_disclosure.clone())
+            .prepare(window, cx),
+            replacement: filter_input(
+                FILTER_REPLACEMENT.control_id,
+                FilterEditorField::Replacement,
+                &editor.draft.replacement,
+                "Replacement text (e.g. ***)",
+            )
+            .escape_focus(rules_disclosure.clone())
+            .prepare(window, cx),
+        },
         import_export: filter_input(
             FILTER_IMPORT_EXPORT.control_id,
             FilterEditorField::ImportExportJson,
@@ -290,10 +292,15 @@ pub fn render_filters_section<T: 'static>(
 
 /// Text inputs for the rule editor, prepared while the window is available.
 struct FilterTextFields<T> {
+    rule: RuleTextFields<T>,
+    import_export: DraftField<T>,
+}
+
+/// The inputs of one rule; which ones show depends on its action.
+struct RuleTextFields<T> {
     expression: DraftField<T>,
     name: DraftField<T>,
     replacement: DraftField<T>,
-    import_export: DraftField<T>,
 }
 
 fn render_filter_rules_settings<T: 'static>(
@@ -362,9 +369,7 @@ fn render_filter_rules_body<T: 'static>(
                     editor_draft,
                     editor_generation,
                     editor_needs_review,
-                    fields.expression,
-                    fields.name,
-                    fields.replacement,
+                    fields.rule,
                     action_select,
                     cx,
                 ))
@@ -834,9 +839,7 @@ fn render_editor<T: 'static>(
     editor: FilterEditorState,
     editor_generation: u64,
     editor_needs_review: bool,
-    expression_input: DraftField<T>,
-    name_input: DraftField<T>,
-    replacement_input: DraftField<T>,
+    fields: RuleTextFields<T>,
     action_select: &SettingsSelectState,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
@@ -855,7 +858,7 @@ fn render_editor<T: 'static>(
         )
         .child(setting_target(
             FILTER_EXPRESSION,
-            expression_input.render(cx),
+            fields.expression.render(cx),
         ))
         .when(
             !editor.is_replace() && !editor.split_only && reads_reward_details(&editor.expression),
@@ -914,7 +917,7 @@ fn render_editor<T: 'static>(
         .when(editor.split_only, |col| {
             col.child(setting_target(
                 FILTER_NAME,
-                render_split_filter_controls(name_input, cx),
+                render_split_filter_controls(fields.name, cx),
             ))
         })
         .when(!editor.split_only, |col| {
@@ -947,7 +950,7 @@ fn render_editor<T: 'static>(
         .when(editor.is_replace(), |col| {
             col.child(setting_target(
                 FILTER_REPLACEMENT,
-                render_replace_controls(&editor, replacement_input, cx),
+                render_replace_controls(&editor, fields.replacement, cx),
             ))
         })
         .child(

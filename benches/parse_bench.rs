@@ -137,6 +137,8 @@ fn set_regex_filters(count: usize) {
             enabled: true,
             replacement: None,
             pattern_is_regex: false,
+            name: None,
+            split_only: false,
         });
     }
 }
