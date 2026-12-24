@@ -28,6 +28,22 @@ fn shift_to_keep_viewport_top(offset: f32, row_y: f32, old_height: f32, new_heig
     (new_height - old_height) * scrolled_past
 }
 
+/// The scroll offset and the scroll target after the row at `row_y` changes
+/// height. Each keeps the text at its own top edge: while a view scrolls up,
+/// its target lies above the rows measured on the way and does not move.
+fn hold_viewport_and_target(
+    offset: f32,
+    target: f32,
+    row_y: f32,
+    old_height: f32,
+    new_height: f32,
+) -> (f32, f32) {
+    let hold = |position: f32| {
+        (position + shift_to_keep_viewport_top(position, row_y, old_height, new_height)).max(0.0)
+    };
+    (hold(offset), hold(target))
+}
+
 impl CanvasMessageList {
     /// Capture the first visible message and the relative position inside it.
     /// Pixel offsets and whole-buffer ratios both drift when a DPI/settings
@@ -93,24 +109,22 @@ impl CanvasMessageList {
             return false;
         };
 
-        let shift = if was_at_bottom || index > anchor_start_idx {
-            0.0
-        } else {
-            let row_y = self.message_model.height_tree.y_position(index);
-            let offset = self.scroll_controller.offset;
-            shift_to_keep_viewport_top(offset, row_y, old_height, new_height)
-        };
+        let row_y = self.message_model.height_tree.y_position(index);
 
         if !self.message_model.height_tree.update(index, new_height) {
             return false;
         }
         self.message_model.record_measured_height(new_height);
 
-        if shift != 0.0 {
-            self.scroll_controller.offset = (self.scroll_controller.offset + shift).max(0.0);
-            self.scroll_controller.state.scroll_desired =
-                (self.scroll_controller.state.scroll_desired + shift).max(0.0);
-            self.render_perf_frame_stats.height_anchor_adjustments += 1;
+        if !was_at_bottom && index <= anchor_start_idx {
+            let offset = self.scroll_controller.offset;
+            let target = self.scroll_controller.state.scroll_desired;
+            let held = hold_viewport_and_target(offset, target, row_y, old_height, new_height);
+            if held != (offset, target) {
+                self.scroll_controller.offset = held.0;
+                self.scroll_controller.state.scroll_desired = held.1;
+                self.render_perf_frame_stats.height_anchor_adjustments += 1;
+            }
         }
 
         true
@@ -119,7 +133,9 @@ impl CanvasMessageList {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeightTree, row_at_viewport_top, shift_to_keep_viewport_top};
+    use super::{
+        HeightTree, hold_viewport_and_target, row_at_viewport_top, shift_to_keep_viewport_top,
+    };
     use core::prelude::v1::test;
 
     #[test]
@@ -130,6 +146,34 @@ mod tests {
         // Above the edge and below it.
         assert_eq!(shift_to_keep_viewport_top(115.0, 80.0, 20.0, 60.0), 40.0);
         assert_eq!(shift_to_keep_viewport_top(115.0, 120.0, 20.0, 60.0), 0.0);
+    }
+
+    #[test]
+    fn scrolling_to_the_top_past_unmeasured_rows_reaches_it() {
+        let measured = |index: usize| [22.0, 42.0, 62.0][index * 7 % 3];
+        let mut tree = HeightTree::new();
+        for _ in 0..60 {
+            tree.push(30.0);
+        }
+        let (mut offset, mut target) = (1700.0, 0.0);
+        while offset - target > 0.5 {
+            offset += (target - offset) * 0.1;
+            let (index, _) = row_at_viewport_top(&tree, offset);
+            let (row_y, old) = (tree.y_position(index), tree.height_at(index).unwrap());
+            tree.update(index, measured(index));
+            (offset, target) =
+                hold_viewport_and_target(offset, target, row_y, old, measured(index));
+        }
+        assert_eq!(target, 0.0);
+    }
+
+    #[test]
+    fn a_scroll_target_moves_only_with_the_rows_above_it() {
+        // Rows of 20 px, the one at 100 growing to 60 with the edge halfway in.
+        let held = |target| hold_viewport_and_target(110.0, target, 100.0, 20.0, 60.0);
+        assert_eq!(held(40.0), (130.0, 40.0));
+        assert_eq!(held(110.0), (130.0, 130.0));
+        assert_eq!(held(300.0), (130.0, 340.0));
     }
 
     #[test]

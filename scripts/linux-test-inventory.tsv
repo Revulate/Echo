@@ -941,7 +941,9 @@ root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	hue_rot
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	phases_change_exactly_when_announced
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	the_modifier_cache_stays_within_its_byte_budget
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	the_still_image_is_not_the_first_animated_pose
+root_test	src/components/chat/canvas_renderer/painter/height_anchor.rs	a_scroll_target_moves_only_with_the_rows_above_it
 root_test	src/components/chat/canvas_renderer/painter/height_anchor.rs	measuring_a_row_keeps_the_text_at_the_viewport_top
+root_test	src/components/chat/canvas_renderer/painter/height_anchor.rs	scrolling_to_the_top_past_unmeasured_rows_reaches_it
 root_test	src/components/chat/canvas_renderer/painter/height_anchor.rs	the_anchor_row_gives_the_same_offset_back
 root_test	src/components/chat/canvas_renderer/painter/message_delta.rs	a_history_merge_after_two_appends_in_one_frame_keeps_the_waiting_rows
 root_test	src/components/chat/canvas_renderer/painter/message_delta.rs	a_rebuild_while_scrolled_away_marks_the_rows_after_the_last_kept_one
@@ -1436,7 +1438,7 @@ chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_force_
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_growth_respects_hysteresis_threshold
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_shrink_respects_hysteresis_threshold
 summary	contract_tools	38
-summary	root_tests	838
+summary	root_tests	840
 summary	cache_preload_tool_tests	1
 summary	autocomplete_core_tests	30
 summary	cache_policy_tests	20
