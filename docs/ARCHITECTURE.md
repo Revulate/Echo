@@ -194,6 +194,9 @@ flowchart TD
   opts into the segment heap) unless the `windows-mimalloc` feature is
   enabled, mimalloc on Linux, and the `dhat-heap`/`alloc-profile` features
   swap in profiling allocators.
+- `src/launch.rs`: the command line, and the activation request a second
+  launch hands to the running Echo (`WM_COPYDATA` on Windows, the activation
+  socket on Linux).
 - `src/storage_roots.rs`: every Echo-owned config, data, cache, log and
   runtime path (see Guard scripts).
 - `src/diagnostics/`: opt-in measurement: allocation and heap profiling,

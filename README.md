@@ -144,6 +144,15 @@ covers desktop behavior on Linux (KDE Plasma notes, notifications, where
 settings live), and [docs/LINUX_DEVELOPMENT.md](docs/LINUX_DEVELOPMENT.md)
 the build and test harness.
 
+## Command line
+
+`echo.exe --activate <channel>` opens a channel, or shows it if it is already
+open. A running Echo is used instead of starting another, so the command suits a
+shortcut or a stream-deck button. The channel can be written as `name`, `#name`
+or `t:name`. `--safe-mode` starts without the EventSub and 7TV real-time
+services, and `--help` lists the options. On Linux the installed command is
+`echo-gpui`.
+
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md) for the contribution workflow (small slices,

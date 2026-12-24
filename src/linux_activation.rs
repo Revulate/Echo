@@ -5,12 +5,14 @@
 //! the lock taken and forwards its launcher's `XDG_ACTIVATION_TOKEN` over the
 //! socket; once the first Echo acknowledges, the second exits and the first
 //! activates its main window with that token, which lets KWin raise it instead
-//! of only flagging it for attention. A first Echo that no longer acknowledges
+//! of only flagging it for attention. `--activate <channel>` goes the same way,
+//! and the first Echo then opens that channel. A first Echo that no longer acknowledges
 //! (it is shutting down) is waited for, so the relaunch then starts normally.
 //! Both files live under [`echo_gpui::storage_roots::runtime_root`], so a
 //! benchmark profile never collides with the user's own Echo.
 
 use echo_core::sync::MutexExt;
+use echo_gpui::launch::{ActivationRequest, MAX_ACTIVATION_REQUEST_BYTES, is_activation_token};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -22,9 +24,7 @@ use std::time::{Duration, Instant};
 
 const LOCK_FILE: &str = "instance.lock";
 const SOCKET_FILE: &str = "instance.sock";
-const ACTIVATE_REQUEST: &str = "activate";
 const ACTIVATE_ACK: &[u8] = b"ok\n";
-const MAX_REQUEST_BYTES: u64 = 4096;
 /// How long one activation attempt waits for the running Echo to answer. A
 /// running Echo still starting up answers once its main window exists.
 const ACK_TIMEOUT: Duration = Duration::from_secs(1);
@@ -39,7 +39,7 @@ static LISTENER: Mutex<Option<UnixListener>> = Mutex::new(None);
 /// Returns `false` when another Echo owns this profile, after that Echo has
 /// accepted the activation request. Any failure to create or lock the files
 /// fails open, so a broken runtime directory never stops Echo starting.
-pub fn acquire_single_instance() -> bool {
+pub fn acquire_single_instance(request: &ActivationRequest) -> bool {
     let Some(root) = echo_gpui::storage_roots::runtime_root() else {
         return true;
     };
@@ -69,12 +69,19 @@ pub fn acquire_single_instance() -> bool {
         }
     };
     let socket = root.join(SOCKET_FILE);
+    let request = ActivationRequest {
+        token: std::env::var("XDG_ACTIVATION_TOKEN")
+            .ok()
+            .filter(|token| is_activation_token(token)),
+        channel: request.channel.clone(),
+    }
+    .encode();
     let deadline = Instant::now() + HANDOFF_DEADLINE;
     loop {
         match lock.try_lock() {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) => {
-                if activation_acknowledged(&socket) {
+                if activation_acknowledged(&socket, &request) {
                     return false;
                 }
                 if Instant::now() >= deadline {
@@ -112,7 +119,7 @@ pub fn install(window: &gpui::Window, cx: &mut gpui::App) {
     let Some(listener) = LISTENER.lock_or_recover().take() else {
         return;
     };
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<ActivationRequest>();
     if let Err(error) = std::thread::Builder::new()
         .name("echo-activation".into())
         .spawn(move || serve(listener, sender))
@@ -122,8 +129,11 @@ pub fn install(window: &gpui::Window, cx: &mut gpui::App) {
     }
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
-        while let Some(token) = receiver.recv().await {
-            let activated = handle.update(cx, |_, window, _| match token.as_deref() {
+        while let Some(request) = receiver.recv().await {
+            if let Some(channel) = request.channel {
+                echo_gpui::launch::open_channel(channel);
+            }
+            let activated = handle.update(cx, |_, window, _| match request.token.as_deref() {
                 Some(token) => window.activate_window_with_token(token),
                 None => window.activate_window(),
             });
@@ -135,55 +145,36 @@ pub fn install(window: &gpui::Window, cx: &mut gpui::App) {
     .detach();
 }
 
-fn serve(listener: UnixListener, sender: tokio::sync::mpsc::UnboundedSender<Option<String>>) {
+fn serve(listener: UnixListener, sender: tokio::sync::mpsc::UnboundedSender<ActivationRequest>) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
             continue;
         };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-        let mut request = String::new();
+        let mut request = Vec::new();
         if (&stream)
-            .take(MAX_REQUEST_BYTES)
-            .read_to_string(&mut request)
+            .take(MAX_ACTIVATION_REQUEST_BYTES as u64)
+            .read_to_end(&mut request)
             .is_err()
         {
             continue;
         }
-        let mut lines = request.lines();
-        if lines.next() != Some(ACTIVATE_REQUEST) {
+        let Some(request) = ActivationRequest::decode(&request) else {
             continue;
-        }
-        let token = lines
-            .next()
-            .map(str::trim)
-            .filter(|token| is_activation_token(token))
-            .map(str::to_owned);
+        };
         // Once GPUI has stopped, Echo is quitting: close without an answer so
         // the relaunch waits for the lock instead.
-        if sender.send(token).is_err() {
+        if sender.send(request).is_err() {
             return;
         }
         let _ = (&stream).write_all(ACTIVATE_ACK);
     }
 }
 
-/// Activation tokens are opaque, but every compositor issues short printable
-/// ASCII; anything else is not forwarded to the compositor.
-fn is_activation_token(token: &str) -> bool {
-    !token.is_empty() && token.len() <= 512 && token.bytes().all(|byte| byte.is_ascii_graphic())
-}
-
 /// Ask the running Echo to activate its window; `true` once it has accepted.
-fn activation_acknowledged(socket: &Path) -> bool {
+fn activation_acknowledged(socket: &Path, request: &str) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket) else {
         return false;
-    };
-    let token = std::env::var("XDG_ACTIVATION_TOKEN")
-        .ok()
-        .filter(|token| is_activation_token(token));
-    let request = match &token {
-        Some(token) => format!("{ACTIVATE_REQUEST}\n{token}\n"),
-        None => format!("{ACTIVATE_REQUEST}\n"),
     };
     if stream.write_all(request.as_bytes()).is_err() || stream.shutdown(Shutdown::Write).is_err() {
         return false;

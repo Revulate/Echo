@@ -31,7 +31,7 @@ use echo_gpui::utils::main_window_restore_bounds;
 use echo_gpui::{EchoApp, identity};
 use echo_gpui::{
     backend, cache, components, diagnostics::demo, diagnostics::fps_profiler,
-    diagnostics::profiling, log, managers, state, theme,
+    diagnostics::profiling, launch, log, managers, state, theme,
 };
 use gpui::*;
 use std::{sync::Arc, time::Duration};
@@ -132,16 +132,32 @@ fn main() {
     if handle_version_command(&args) {
         return;
     }
+    let activation = match launch::parse_options(&args) {
+        launch::LaunchOptions::Run { activate } => launch::ActivationRequest {
+            token: None,
+            channel: activate,
+        },
+        launch::LaunchOptions::Help => {
+            attach_parent_console();
+            println!("{}", launch::HELP);
+            return;
+        }
+        launch::LaunchOptions::Invalid(reason) => {
+            attach_parent_console();
+            eprintln!("{reason}");
+            std::process::exit(2);
+        }
+    };
 
     #[cfg(windows)]
     if !echo_gpui::bench::ui_fixture::single_instance_bypass_enabled()
-        && !windows_activation::acquire_single_instance()
+        && !windows_activation::acquire_single_instance(&activation)
     {
         return;
     }
     #[cfg(target_os = "linux")]
     if !echo_gpui::bench::ui_fixture::single_instance_bypass_enabled()
-        && !linux_activation::acquire_single_instance()
+        && !linux_activation::acquire_single_instance(&activation)
     {
         return;
     }
@@ -375,6 +391,10 @@ fn main() {
                         }
                     }
 
+                    if let Some(channel) = activation.channel {
+                        launch::open_channel(channel);
+                    }
+
                     if !echo_gpui::bench::ui_fixture::disposable_workspace_enabled() {
                         cx.defer(move |cx| {
                             components::chat::restore_open_channel_popups(popup_app_state, cx);
@@ -560,6 +580,28 @@ mod allocator {
     pub(crate) fn start_trim_thread() {}
 }
 
+/// Print to the terminal that started Echo. A release build is a Windows GUI
+/// program and gets no console; output that is redirected already has a handle.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use std::os::windows::io::AsRawHandle;
+
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+
+    if std::io::stdout().as_raw_handle().is_null() {
+        // SAFETY: AttachConsole takes no pointers; it fails without a parent console.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
 fn handle_version_command(args: &[String]) -> bool {
     let is_version_command = matches!(
         args,
@@ -574,6 +616,7 @@ fn handle_version_command(args: &[String]) -> bool {
         return false;
     }
 
+    attach_parent_console();
     println!("{}", identity::VERSION_REPORT);
     true
 }

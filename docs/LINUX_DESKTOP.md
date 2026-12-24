@@ -43,7 +43,8 @@ the icon and name from the launcher entry.
 - Echo runs one instance per profile. The lock and the activation socket live
   in `$XDG_RUNTIME_DIR/echo/`. A second launch forwards its
   `XDG_ACTIVATION_TOKEN`, so KWin raises the running window instead of only
-  flagging it. Launching again while Echo is still shutting down waits up to
+  flagging it. `echo-gpui --activate <channel>` also opens that channel there, or
+  shows it if it is already open. Launching again while Echo is still shutting down waits up to
   10 seconds for it to exit, then starts normally. X11 sessions forward no
   startup id, so KWin may only flag the window there.
 - Closing the main window quits Echo even while popouts are open. SIGTERM,

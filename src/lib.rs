@@ -17,6 +17,7 @@ pub mod event_handlers;
 pub mod icons;
 pub mod identity;
 pub mod image_decode;
+pub mod launch;
 pub mod log;
 pub mod managers;
 pub mod state;
