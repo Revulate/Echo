@@ -21,9 +21,17 @@ const PING_INTERVAL: Duration = Duration::from_secs(60);
 const PONG_TIMEOUT: Duration = Duration::from_secs(15);
 /// Time between two channels' refreshes after a reconnect.
 const REFRESH_STAGGER: Duration = Duration::from_secs(1);
-/// How long a change is applied again on top of a fetched catalog. It covers
-/// a fetch that was already running, and BTTV's own response cache.
-const JOURNAL_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+/// Waits before a refresh asks again after a list that is older than the
+/// reconnect. BTTV's caches keep a list for 5 minutes, then may answer with it
+/// once more while they fetch the next one, and drop it after 15.
+const REFRESH_RETRIES: [Duration; 3] = [
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(30),
+    Duration::from_secs(10 * 60),
+];
+/// A list may lack changes reported up to this long before it was made, as
+/// its age is known in whole seconds.
+const LIST_AGE_TOLERANCE: Duration = Duration::from_secs(5);
 const JOURNAL_MAX_CHANGES: usize = 64;
 
 /// Open channels: login -> Twitch channel id.
@@ -33,11 +41,26 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static CHANNELS_CHANGED: Notify = Notify::const_new();
 /// Replace the socket at once.
 static RESTART: Notify = Notify::const_new();
-/// Recent changes by login. It is held while changes are applied, so a catalog
-/// load that puts its result in place and then calls [`reapply_recent`] cannot
-/// lose a change that arrived meanwhile, nor apply two of them out of order.
-static JOURNAL: LazyLock<tokio::sync::Mutex<HashMap<String, VecDeque<JournalEntry>>>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
+/// Channel ids whose emotes are being refreshed, with when each was joined. A
+/// later join takes over from the refresh of an earlier one.
+static REFRESHES: LazyLock<DashMap<String, Instant>> = LazyLock::new(DashMap::new);
+static JOURNAL: LazyLock<tokio::sync::Mutex<Journal>> = LazyLock::new(Default::default);
+
+/// By login, what the BTTV emotes in a channel's catalog are made of. It is
+/// locked while they change, so a catalog load that puts its list in place and
+/// then settles it cannot lose a change that arrived meanwhile, nor apply two
+/// of them out of order.
+#[derive(Default)]
+pub(super) struct Journal(HashMap<String, ChannelJournal>);
+
+#[derive(Default)]
+struct ChannelJournal {
+    /// Age of the list in the catalog. An older one is not used, since it may
+    /// lack changes that are no longer in `changes`.
+    list_generated_at: Option<Instant>,
+    /// Live changes the list may not have, in order.
+    changes: VecDeque<JournalEntry>,
+}
 
 struct JournalEntry {
     at: Instant,
@@ -177,13 +200,11 @@ async fn run_connection(followed: &mut HashSet<String>) -> ConnectionEnd {
         Err(error) => return ConnectionEnd::Lost(error),
     };
     crate::log_emotes!(info, "BTTV live updates: connected");
-    // Changes from before a gap may have been undone in it.
-    JOURNAL.lock().await.clear();
 
     let (mut sink, mut stream) = socket.split();
     let mut joined: HashSet<String> = HashSet::new();
     let mut wanted = wanted_channel_ids();
-    let mut refreshes: VecDeque<String> = VecDeque::new();
+    let mut refreshes: VecDeque<(String, Instant)> = VecDeque::new();
     let mut next_refresh = TokioInstant::now() + REFRESH_STAGGER;
     let mut ping_at = TokioInstant::now() + PING_INTERVAL;
     let mut pong_due = None;
@@ -201,7 +222,7 @@ async fn run_connection(followed: &mut HashSet<String>) -> ConnectionEnd {
                 if refreshes.is_empty() {
                     next_refresh = TokioInstant::now() + REFRESH_STAGGER;
                 }
-                refreshes.push_back(channel_id);
+                refreshes.push_back((channel_id, Instant::now()));
             }
         }
         joined.clone_from(&wanted);
@@ -210,8 +231,9 @@ async fn run_connection(followed: &mut HashSet<String>) -> ConnectionEnd {
             () = CHANNELS_CHANGED.notified() => wanted = wanted_channel_ids(),
             () = RESTART.notified() => return ConnectionEnd::Restart,
             () = sleep_until(next_refresh), if !refreshes.is_empty() => {
-                if let Some(channel_id) = refreshes.pop_front() {
-                    crate::backend::bridge::RUNTIME.spawn(refresh_channel(channel_id));
+                if let Some((channel_id, joined_at)) = refreshes.pop_front() {
+                    REFRESHES.insert(channel_id.clone(), joined_at);
+                    crate::backend::bridge::RUNTIME.spawn(refresh_channel(channel_id, joined_at));
                 }
                 next_refresh = TokioInstant::now() + REFRESH_STAGGER;
             }
@@ -313,13 +335,16 @@ fn parse_live_event(text: &str) -> Option<LiveEvent> {
     is_id(id).then_some(LiveEvent { channel_id, change })
 }
 
-async fn handle_live_event(event: LiveEvent) {
-    let channels: Vec<String> = OPEN_CHANNELS
+fn open_channels_with_id(channel_id: &str) -> Vec<String> {
+    OPEN_CHANNELS
         .iter()
-        .filter(|entry| *entry.value() == event.channel_id)
+        .filter(|entry| entry.value() == channel_id)
         .map(|entry| entry.key().clone())
-        .collect();
-    for channel in channels {
+        .collect()
+}
+
+async fn handle_live_event(event: LiveEvent) {
+    for channel in open_channels_with_id(&event.channel_id) {
         let applied = record_and_apply(&channel, &event.change).await;
         if !applied.is_empty() {
             trigger_open_channel_preload(&channel);
@@ -335,76 +360,137 @@ async fn handle_live_event(event: LiveEvent) {
 }
 
 async fn record_and_apply(channel: &str, change: &LiveChange) -> Vec<AppliedChange> {
-    let mut journal = JOURNAL.lock().await;
-    note_change(&mut journal, channel, change.clone(), Instant::now());
+    let mut journal = lock().await;
+    // A channel without a catalog may be waiting for its first one.
+    journal.0.retain(|channel, _| {
+        OPEN_CHANNELS.contains_key(channel) || EMOTE_CACHE.channels.contains_key(channel)
+    });
+    journal
+        .0
+        .entry(channel.to_string())
+        .or_default()
+        .note(change.clone(), Instant::now());
     EMOTE_CACHE.apply_bttv_changes(channel, [change]).await
 }
 
-fn note_change(
-    journal: &mut HashMap<String, VecDeque<JournalEntry>>,
-    channel: &str,
-    change: LiveChange,
-    now: Instant,
-) {
-    journal.retain(|_, entries| {
-        entries.retain(|entry| now.saturating_duration_since(entry.at) < JOURNAL_MAX_AGE);
-        !entries.is_empty()
-    });
-    let entries = journal.entry(channel.to_string()).or_default();
-    if entries.len() == JOURNAL_MAX_CHANGES {
-        entries.pop_front();
+pub(super) async fn lock() -> tokio::sync::MutexGuard<'static, Journal> {
+    JOURNAL.lock().await
+}
+
+impl Journal {
+    /// Whether the catalog of `channel` is newer than a list made at
+    /// `generated_at`.
+    pub(super) fn is_outdated(&self, channel: &str, generated_at: Instant) -> bool {
+        self.0
+            .get(channel)
+            .and_then(|journal| journal.list_generated_at)
+            .is_some_and(|current| generated_at < current)
     }
-    entries.push_back(JournalEntry { at: now, change });
-}
 
-/// Apply `channel`'s recent changes to a catalog that was just put in place,
-/// which may have been fetched before them.
-pub(super) async fn reapply_recent(channel: &str) {
-    let journal = JOURNAL.lock().await;
-    let Some(entries) = journal.get(channel) else {
-        return;
-    };
-    let recent = entries
-        .iter()
-        .filter(|entry| entry.at.elapsed() < JOURNAL_MAX_AGE)
-        .map(|entry| &entry.change);
-    EMOTE_CACHE.apply_bttv_changes(channel, recent).await;
-}
-
-/// Fetch the BTTV emotes of a channel whose changes may have been missed.
-async fn refresh_channel(channel_id: String) {
-    let channels: Vec<String> = OPEN_CHANNELS
-        .iter()
-        .filter(|entry| *entry.value() == channel_id)
-        .map(|entry| entry.key().clone())
-        .collect();
-    for channel in channels {
-        // Without a catalog its first load is still to come.
-        if !EMOTE_CACHE.channels.contains_key(&channel) {
-            continue;
+    /// Bring a catalog of `channel` that was just put in place up to date with
+    /// the live changes. `generated_at` is the age of its BTTV list, or `None`
+    /// when it kept the BTTV emotes it had.
+    pub(super) async fn settle(&mut self, channel: &str, generated_at: Option<Instant>) {
+        if let Some(generated_at) = generated_at {
+            self.0
+                .entry(channel.to_string())
+                .or_default()
+                .use_list(generated_at);
         }
-        match bttv::fetch_bttv_channel(&channel_id, &channel).await {
-            Ok(emotes) if OPEN_CHANNELS.contains_key(&channel) => {
-                EMOTE_CACHE
-                    .apply_channel_provider_emotes(
-                        &channel,
-                        &channel,
-                        EmoteProvider::BTTV,
-                        emotes,
-                        None,
-                    )
-                    .await;
-                reapply_recent(&channel).await;
+        if let Some(journal) = self.0.get(channel) {
+            let changes = journal.changes.iter().map(|entry| &entry.change);
+            EMOTE_CACHE.apply_bttv_changes(channel, changes).await;
+        }
+    }
+}
+
+impl ChannelJournal {
+    fn note(&mut self, change: LiveChange, now: Instant) {
+        if self.changes.len() == JOURNAL_MAX_CHANGES
+            && let Some(dropped) = self.changes.pop_front()
+        {
+            // A list without the dropped change cannot be completed any more.
+            self.list_generated_at = self
+                .list_generated_at
+                .max(Some(dropped.at + LIST_AGE_TOLERANCE));
+        }
+        self.changes.push_back(JournalEntry { at: now, change });
+    }
+
+    /// Forget the changes that a list made at `generated_at` has.
+    fn use_list(&mut self, generated_at: Instant) {
+        self.list_generated_at = Some(generated_at);
+        self.changes
+            .retain(|entry| entry.at + LIST_AGE_TOLERANCE >= generated_at);
+    }
+}
+
+/// Bring the BTTV emotes of a channel whose changes may have been missed
+/// before `joined_at` up to date, asking again while BTTV answers with a list
+/// from before then.
+async fn refresh_channel(channel_id: String, joined_at: Instant) {
+    for delay in std::iter::once(Duration::ZERO).chain(REFRESH_RETRIES) {
+        tokio::time::sleep(delay).await;
+        let taken_over = REFRESHES
+            .get(&channel_id)
+            .is_none_or(|current| *current != joined_at);
+        if taken_over {
+            return;
+        }
+        if !wanted_channel_ids().contains(&channel_id) {
+            break;
+        }
+        let mut up_to_date = true;
+        for channel in open_channels_with_id(&channel_id) {
+            match bttv::fetch_bttv_channel(&channel_id, &channel).await {
+                Ok(list) => {
+                    let made_since = list.generated_at >= joined_at;
+                    up_to_date &= apply_list(&channel, list).await && made_since;
+                }
+                Err(error) => {
+                    up_to_date = false;
+                    crate::log_emotes!(
+                        debug,
+                        "BTTV live updates: refresh after a reconnect failed for {}: {}",
+                        channel,
+                        error
+                    );
+                }
             }
-            Ok(_) => {}
-            Err(error) => crate::log_emotes!(
-                debug,
-                "BTTV live updates: refresh after a reconnect failed for {}: {}",
-                channel,
-                error
-            ),
+        }
+        if up_to_date {
+            break;
         }
     }
+    REFRESHES.remove_if(&channel_id, |_, current| *current == joined_at);
+}
+
+/// Put `list` in the catalog of `channel`, with the live changes it may not
+/// have. Returns `false` without doing so when the channel has no catalog,
+/// whose first load is then still to come, or has a newer list.
+async fn apply_list(channel: &str, list: BttvChannelList) -> bool {
+    let mut journal = lock().await;
+    if !EMOTE_CACHE.channels.contains_key(channel)
+        || journal.is_outdated(channel, list.generated_at)
+    {
+        return false;
+    }
+    EMOTE_CACHE
+        .apply_channel_provider_emotes(channel, channel, EmoteProvider::BTTV, list.emotes, None)
+        .await;
+    journal.settle(channel, Some(list.generated_at)).await;
+    true
+}
+
+fn bttv_rows(entry: &CacheEntry) -> Vec<Arc<Emote>> {
+    entry
+        .emotes_by_id
+        .0
+        .get(&EmoteProvider::BTTV)
+        .into_iter()
+        .flat_map(|emotes| emotes.values().flatten())
+        .cloned()
+        .collect()
 }
 
 impl EmoteCache {
@@ -419,14 +505,7 @@ impl EmoteCache {
             let Some(mut entry) = self.channels.get_mut(channel) else {
                 return Vec::new();
             };
-            let mut emotes: Vec<Arc<Emote>> = entry
-                .emotes_by_id
-                .0
-                .get(&EmoteProvider::BTTV)
-                .into_iter()
-                .flat_map(|emotes| emotes.values().flatten())
-                .cloned()
-                .collect();
+            let mut emotes = bttv_rows(&entry);
             let applied: Vec<AppliedChange> = changes
                 .into_iter()
                 .filter_map(|change| apply_change(&mut emotes, change, channel))
@@ -596,16 +675,17 @@ mod tests {
     }
 
     #[test]
-    fn the_journal_keeps_recent_changes_in_order_and_bounded() {
+    fn the_journal_is_bounded_and_refuses_lists_it_cannot_complete() {
         let start = Instant::now();
-        let mut journal = HashMap::new();
-        note_change(&mut journal, "old", rename("a", "x"), start);
-        let later = start + JOURNAL_MAX_AGE;
+        let mut journal = Journal::default();
+        assert!(!journal.is_outdated("chan", start));
+        let channel = journal.0.entry("chan".to_string()).or_default();
         for index in 0..JOURNAL_MAX_CHANGES + 3 {
-            note_change(&mut journal, "chan", rename("a", &index.to_string()), later);
+            let at = start + Duration::from_secs(60) * index as u32;
+            channel.note(rename("a", &index.to_string()), at);
         }
-        assert!(!journal.contains_key("old"));
-        let names: Vec<&str> = journal["chan"]
+        let names: Vec<&str> = channel
+            .changes
             .iter()
             .map(|entry| match &entry.change {
                 LiveChange::Rename { name, .. } => name.as_str(),
@@ -615,40 +695,94 @@ mod tests {
         assert_eq!(names.len(), JOURNAL_MAX_CHANGES);
         assert_eq!(names[0], "3");
         assert_eq!(names[JOURNAL_MAX_CHANGES - 1], "66");
+        // The last change dropped was the one at two minutes.
+        assert!(journal.is_outdated("chan", start + Duration::from_secs(120)));
+        assert!(!journal.is_outdated("chan", start + Duration::from_secs(130)));
     }
 
     #[test]
-    fn a_change_survives_a_catalog_fetched_before_it() {
-        let channel = "bttv_live_reapply_test";
+    fn a_list_drops_the_changes_made_before_it() {
+        let start = Instant::now();
+        let mut journal = ChannelJournal::default();
+        for minute in [0, 2, 4] {
+            let at = start + Duration::from_secs(60) * minute;
+            journal.note(rename("a", &minute.to_string()), at);
+        }
+        let left = |journal: &ChannelJournal| journal.changes.len();
+        journal.use_list(start);
+        assert_eq!(left(&journal), 3);
+        // Just before the list is not certainly in it.
+        journal.use_list(start + Duration::from_secs(122));
+        assert_eq!(left(&journal), 2);
+        journal.use_list(start + Duration::from_secs(300));
+        assert_eq!(left(&journal), 0);
+    }
+
+    #[test]
+    fn an_older_list_does_not_undo_a_live_change() {
+        let channel = "bttv_live_older_list_test";
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
             .unwrap();
         runtime.block_on(async {
-            let load_older_catalog = || {
-                EMOTE_CACHE.channels.insert(
-                    channel.to_string(),
-                    CacheEntry {
-                        emotes: HashMap::new(),
-                        emotes_by_id: EmoteIdentityMap::default(),
-                        fetched_at: Instant::now(),
-                    },
-                );
+            let LiveChange::Create(created) = change(CREATE) else {
+                panic!("expected a new emote");
             };
-            load_older_catalog();
-            let applied = record_and_apply(channel, &change(CREATE)).await;
-            assert_eq!(applied, [AppliedChange::Added(Arc::from("catJAM"))]);
-            let has_emote = || {
-                EMOTE_CACHE
+            let list = |generated_at, emotes: &[&str]| BttvChannelList {
+                emotes: emotes
+                    .iter()
+                    .map(|name| Emote {
+                        id: Arc::from(format!("id{name}")),
+                        name: Arc::from(*name),
+                        ..Emote::clone(&created)
+                    })
+                    .collect(),
+                generated_at,
+            };
+            let emotes = || {
+                let mut names: Vec<String> = EMOTE_CACHE
                     .channels
                     .get(channel)
-                    .is_some_and(|entry| entry.emotes.contains_key("catJAM"))
+                    .map(|entry| bttv_rows(&entry))
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|emote| emote.name.to_string())
+                    .collect();
+                names.sort();
+                names
             };
-            assert!(has_emote());
-            load_older_catalog();
-            assert!(!has_emote());
-            reapply_recent(channel).await;
-            assert!(has_emote());
+            let minutes = |minutes: u64| Duration::from_secs(60 * minutes);
+
+            let now = Instant::now();
+            assert!(!apply_list(channel, list(now, &["a"])).await, "no catalog");
+            EMOTE_CACHE.channels.insert(
+                channel.to_string(),
+                CacheEntry {
+                    emotes: HashMap::new(),
+                    emotes_by_id: EmoteIdentityMap::default(),
+                    fetched_at: now,
+                },
+            );
+            assert!(apply_list(channel, list(now, &["a", "b"])).await);
+
+            let applied = record_and_apply(channel, &change(CREATE)).await;
+            assert_eq!(applied, [AppliedChange::Added(Arc::from("catJAM"))]);
+            let delete = LiveChange::Delete {
+                id: "idb".to_string(),
+            };
+            assert_eq!(record_and_apply(channel, &delete).await.len(), 1);
+            assert_eq!(emotes(), ["a", "catJAM"]);
+
+            // After a reconnect, the caches still have a list from before.
+            assert!(apply_list(channel, list(now, &["a", "b"])).await);
+            assert_eq!(emotes(), ["a", "catJAM"]);
+            // A list from after the changes and the gap is taken as it is.
+            assert!(apply_list(channel, list(now + minutes(10), &["a", "c"])).await);
+            assert_eq!(emotes(), ["a", "c"]);
+            // Another cache then answers with one from before the gap.
+            assert!(!apply_list(channel, list(now + minutes(5), &["a", "b"])).await);
+            assert_eq!(emotes(), ["a", "c"]);
         });
         EMOTE_CACHE.channels.remove(channel);
         CHANNEL_EMOTE_CATALOG_VERSIONS.remove(channel);

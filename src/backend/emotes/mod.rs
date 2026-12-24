@@ -3454,15 +3454,15 @@ impl EmoteCache {
         let mut insert_emote = |emote: Arc<Emote>| {
             Self::insert_emote_arc_into_maps(&mut all_emotes, &mut all_emotes_by_id, emote);
         };
-        let previous_channel_emotes: Vec<Arc<Emote>> = self
-            .channels
-            .get(&cache_key)
-            .map(|entry| entry.emotes_by_id.values().map(Arc::clone).collect())
-            .unwrap_or_default();
-        let stale_7tv_fallback: Vec<Arc<Emote>> = previous_channel_emotes
-            .iter()
+        let current_channel_emotes = || -> Vec<Arc<Emote>> {
+            self.channels
+                .get(&cache_key)
+                .map(|entry| entry.emotes_by_id.values().map(Arc::clone).collect())
+                .unwrap_or_default()
+        };
+        let stale_7tv_fallback: Vec<Arc<Emote>> = current_channel_emotes()
+            .into_iter()
             .filter(|emote| emote.provider == EmoteProvider::SevenTV)
-            .map(Arc::clone)
             .collect();
         let stale_7tv_fallback_count = stale_7tv_fallback.len();
 
@@ -3591,7 +3591,7 @@ impl EmoteCache {
             async {
                 let started_at = Instant::now();
                 let result = fetch_bttv_channel(&actual_id, channel_login).await;
-                let items = result.as_ref().map(|v| v.len()).unwrap_or(0);
+                let items = result.as_ref().map(|v| v.emotes.len()).unwrap_or(0);
                 record_emote_stage_timed("emotes.channel.fetch.bttv", started_at, items);
                 result
             },
@@ -3629,6 +3629,10 @@ impl EmoteCache {
         );
         record_emote_stage_timed("emotes.channel.fetch.parallel", fetch_parallel_start, 0);
 
+        // Held until the new catalog is in place, so that no live change and
+        // no newer list comes in between.
+        let mut bttv_journal = bttv_live::lock().await;
+        let previous_channel_emotes = current_channel_emotes();
         let merge_start = Instant::now();
         let mut defer_seventv_refresh = false;
         let mut timed_out_seventv_fetch: Option<SevenTvFetchHandle> = None;
@@ -3679,7 +3683,30 @@ impl EmoteCache {
             };
         merge_provider(EmoteProvider::Twitch, "Twitch", twitch);
         merge_provider(EmoteProvider::FFZ, "FFZ", ffz_emotes);
-        merge_provider(EmoteProvider::BTTV, "BTTV", bttv);
+        let bttv_generated_at = match bttv {
+            Ok(list)
+                if self.channels.contains_key(&cache_key)
+                    && bttv_journal.is_outdated(&cache_key, list.generated_at) =>
+            {
+                let kept = carry_over_provider_emotes(
+                    &previous_channel_emotes,
+                    EmoteProvider::BTTV,
+                    &mut insert_emote,
+                );
+                crate::log_emotes!(
+                    debug,
+                    "BTTV answered for {} with an older list than the one in use (kept {} emotes)",
+                    channel_login,
+                    kept
+                );
+                None
+            }
+            result => {
+                let generated_at = result.as_ref().ok().map(|list| list.generated_at);
+                merge_provider(EmoteProvider::BTTV, "BTTV", result.map(|list| list.emotes));
+                generated_at
+            }
+        };
 
         match seventv {
             SevenTvChannelFetchState::Ready(seventv_result) => match seventv_result {
@@ -3868,9 +3895,8 @@ impl EmoteCache {
                 },
             },
         );
-        // The BTTV list may have been fetched before a change that the live
-        // socket already reported.
-        bttv_live::reapply_recent(&cache_key).await;
+        bttv_journal.settle(&cache_key, bttv_generated_at).await;
+        drop(bttv_journal);
         let channel_loaded_count = self
             .channels
             .get(&cache_key)

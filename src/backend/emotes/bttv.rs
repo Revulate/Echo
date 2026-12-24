@@ -24,6 +24,14 @@ struct BTTVChannelResponse {
     shared_emotes: Vec<BTTVEmote>,
 }
 
+/// A channel's BTTV emotes as the API listed them.
+pub(super) struct BttvChannelList {
+    pub(super) emotes: Vec<Emote>,
+    /// When BTTV made the list. Its caches answer with lists up to 15 minutes
+    /// old.
+    pub(super) generated_at: Instant,
+}
+
 pub(super) async fn fetch_bttv_global() -> Result<Vec<Emote>, String> {
     BTTV_LIMITER.until_ready().await;
     let resp = fetch_with_retry_str(
@@ -46,10 +54,11 @@ pub(super) async fn fetch_bttv_global() -> Result<Vec<Emote>, String> {
 pub(super) async fn fetch_bttv_channel(
     channel_id: &str,
     channel_login: &str,
-) -> Result<Vec<Emote>, String> {
+) -> Result<BttvChannelList, String> {
     BTTV_LIMITER.until_ready().await;
 
     let url = api::bttv::channel(channel_id);
+    let requested_at = Instant::now();
     let resp = fetch_with_retry_str(
         &EMOTE_HTTP_CLIENT,
         &url,
@@ -57,10 +66,14 @@ pub(super) async fn fetch_bttv_channel(
         Some(&BTTV_LIMITER),
     )
     .await?;
+    let generated_at = instant_before(requested_at, cached_for(resp.headers()));
 
     // BTTV answers 404 for a channel that has never set up BTTV emotes.
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(vec![]);
+        return Ok(BttvChannelList {
+            emotes: Vec::new(),
+            generated_at,
+        });
     }
     if !resp.status().is_success() {
         return Err(format!(
@@ -76,7 +89,47 @@ pub(super) async fn fetch_bttv_channel(
         response.shared_emotes,
         Some(channel_login),
     ));
-    Ok(emotes)
+    Ok(BttvChannelList {
+        emotes,
+        generated_at,
+    })
+}
+
+/// How long ago a cached response was made. `Age` says so, except in the first
+/// answer the outer cache gives for a list it took from BTTV's own cache;
+/// there only an `Expires` closer than `max-age` shows it.
+fn cached_for(headers: &reqwest::header::HeaderMap) -> Duration {
+    use reqwest::header::{AGE, CACHE_CONTROL, DATE, EXPIRES};
+
+    let text = |name| headers.get(name)?.to_str().ok();
+    let date = |name| chrono::DateTime::parse_from_rfc2822(text(name)?).ok();
+    let age: u64 = text(AGE)
+        .and_then(|age| age.trim().parse().ok())
+        .unwrap_or(0);
+    let max_age = headers
+        .get_all(CACHE_CONTROL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .find_map(|directive| {
+            directive
+                .trim()
+                .strip_prefix("max-age=")?
+                .parse::<i64>()
+                .ok()
+        });
+    let used = (|| Some(max_age? - (date(EXPIRES)? - date(DATE)?).num_seconds()))().unwrap_or(0);
+    Duration::from_secs(age.max(u64::try_from(used).unwrap_or(0)))
+}
+
+/// The instant `age` before `at`, or the earliest one that exists: on a PC
+/// that started later than that, still before anything Echo has seen.
+fn instant_before(at: Instant, age: Duration) -> Instant {
+    const LONGEST: u64 = 24 * 60 * 60;
+    (0..=age.as_secs().min(LONGEST))
+        .rev()
+        .find_map(|secs| at.checked_sub(Duration::from_secs(secs)))
+        .unwrap_or(at)
 }
 
 /// The emote in a live update, which has the fields of a listed emote except
@@ -155,4 +208,51 @@ fn convert_bttv_emotes(emotes: Vec<BTTVEmote>, channel: Option<&str>) -> Vec<Emo
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_age_of_a_cached_list_comes_from_whichever_header_tells_it() {
+        let age = |headers: &[(&'static str, &'static str)]| {
+            let mut map = reqwest::header::HeaderMap::new();
+            for (name, value) in headers {
+                map.append(*name, reqwest::header::HeaderValue::from_static(value));
+            }
+            cached_for(&map).as_secs()
+        };
+        let date = ("date", "Thu, 24 Dec 2026 08:49:06 GMT");
+        let max_age = ("cache-control", "max-age=300");
+        let stale = ("cache-control", "stale-while-revalidate=600");
+        assert_eq!(age(&[]), 0);
+        assert_eq!(age(&[("age", "35")]), 35);
+        // Made now, taken from the inner cache, and served past its lifetime.
+        for (expires, used) in [
+            ("Thu, 24 Dec 2026 08:54:06 GMT", 0),
+            ("Thu, 24 Dec 2026 08:52:26 GMT", 100),
+            ("Thu, 24 Dec 2026 08:48:34 GMT", 332),
+        ] {
+            assert_eq!(age(&[date, max_age, stale, ("expires", expires)]), used);
+        }
+        let expires = ("expires", "Thu, 24 Dec 2026 08:52:26 GMT");
+        assert_eq!(age(&[date, max_age, expires, ("age", "161")]), 161);
+        assert_eq!(age(&[date, expires]), 0);
+        assert_eq!(age(&[date, max_age, ("expires", "0")]), 0);
+    }
+
+    #[test]
+    fn an_age_beyond_the_clock_gives_its_earliest_instant() {
+        let now = Instant::now();
+        let second = Duration::from_secs(1);
+        assert_eq!(instant_before(now, Duration::ZERO), now);
+        let earliest = instant_before(now, Duration::MAX);
+        assert!(earliest <= now);
+        assert!(
+            earliest.checked_sub(second).is_none()
+                || now - earliest == Duration::from_secs(24 * 60 * 60)
+        );
+    }
 }
