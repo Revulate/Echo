@@ -708,8 +708,10 @@ mod process_names {
                 name.extend(
                     char::decode_utf16(
                         utf16
-                            .chunks_exact(2)
-                            .map(|unit| u16::from_ne_bytes([unit[0], unit[1]])),
+                            .as_chunks()
+                            .0
+                            .iter()
+                            .map(|unit| u16::from_ne_bytes(*unit)),
                     )
                     .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER)),
                 );
