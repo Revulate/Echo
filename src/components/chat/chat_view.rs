@@ -336,12 +336,20 @@ impl ChatView {
             },
         );
 
+        // Each row of a Mentions split is a highlight: marking them all would
+        // hide the search results among them.
+        let scroll_markers = if echo_core::channel_identity::is_mentions_channel(&channel) {
+            ScrollMarkerCache::for_search_results_only()
+        } else {
+            ScrollMarkerCache::default()
+        };
+
         Self {
             channel,
             app_state,
             chat_state,
             canvas_list,
-            scroll_markers: ScrollMarkerCache::default(),
+            scroll_markers,
             scroll_map_drag_id,
             last_scroll_map_username: None,
             last_scroll_map_search_version: 0,

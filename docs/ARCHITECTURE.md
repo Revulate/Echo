@@ -255,12 +255,16 @@ flowchart TD
   from them. Whispers has a message buffer like a channel. Mentions has none:
   `visible_channel_messages` reads the rows Activity keeps (`GLOBAL_MENTIONS`
   in `irc/connection/activity.rs`), and whatever changes those rows tells the
-  feed's observers with `notify_mentions_changed`, or sends them the new row. Its canvas (`lists_many_channels`) starts each
-  row with the row's channel and takes the target of every click, reply and
-  moderation action from the row (`row_target`), without a source split, so it
-  lands in whichever split shows that channel. A row that arrived this session
-  keeps the emotes it came with; rows restored from disk are parsed once a split
-  shows them, and again when their channel's history has loaded.
+  feed's observers with `notify_mentions_changed`, or sends them the new row.
+  Its canvas (`lists_many_channels`) starts each row with the row's channel and
+  takes the target of every click, reply and moderation action from the row
+  (`row_target`), without a source split, so it lands in whichever split shows
+  that channel, a Watching split that follows it included
+  (`find_open_tab_showing`), else in the channel's popup window. Its scroll map
+  marks search results only, since every row is a highlight. A row that arrived
+  this session keeps the emotes it came with; rows restored from disk are parsed
+  as they load, again once a split shows them, and again when their channel's
+  history has loaded.
 - **Split filters.** A saved filter rule with `split_only` set applies only to
   the splits whose layout leaf lists its id (`SplitNode::Leaf::filters`), and
   each of those shows only the rows all its filters match. Channel filters run

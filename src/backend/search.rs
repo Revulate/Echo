@@ -27,6 +27,15 @@ impl ActiveSearchMarkers {
             self.version = self.version.wrapping_add(1);
         }
     }
+
+    /// The matches a split of `channel` holds. Mentions lists rows of every
+    /// channel, each kept here under its own.
+    fn ids_for(&self, channel: &str) -> FxHashSet<String> {
+        if echo_core::channel_identity::is_mentions_channel(channel) {
+            return self.by_channel.values().flatten().cloned().collect();
+        }
+        self.by_channel.get(channel).cloned().unwrap_or_default()
+    }
 }
 
 static ACTIVE_SEARCH_MARKERS: LazyLock<RwLock<ActiveSearchMarkers>> =
@@ -62,14 +71,9 @@ pub fn active_search_markers_version() -> u64 {
     ACTIVE_SEARCH_MARKERS.read_or_recover().version
 }
 
-/// Snapshot active search-result message IDs for one channel.
+/// Snapshot active search-result message IDs for the rows of one channel.
 pub fn active_search_marker_ids(channel: &str) -> FxHashSet<String> {
-    ACTIVE_SEARCH_MARKERS
-        .read_or_recover()
-        .by_channel
-        .get(channel)
-        .cloned()
-        .unwrap_or_default()
+    ACTIVE_SEARCH_MARKERS.read_or_recover().ids_for(channel)
 }
 
 pub fn resolved_search_text(msg: &ChatMessage) -> Option<String> {
@@ -201,5 +205,24 @@ mod tests {
         assert_eq!(active.version, 2);
         active.replace(SearchMarkerIds::default());
         assert_eq!(active.version, 3);
+    }
+
+    #[test]
+    fn a_list_of_mentions_marks_the_matches_of_every_channel() {
+        let ids =
+            |ids: &[&str]| -> FxHashSet<String> { ids.iter().map(|id| id.to_string()).collect() };
+        let row = |id: &str, channel: &str| ChatMessage {
+            id: id.into(),
+            channel: channel.into(),
+            ..Default::default()
+        };
+        let mut active = ActiveSearchMarkers::default();
+        active.replace(search_marker_ids(&[row("a", "luna"), row("b", "alice")]));
+        assert_eq!(active.ids_for("luna"), ids(&["a"]));
+        assert_eq!(active.ids_for("mentions"), ids(&[]));
+        assert_eq!(
+            active.ids_for(echo_core::channel_identity::MENTIONS_CHANNEL),
+            ids(&["a", "b"])
+        );
     }
 }

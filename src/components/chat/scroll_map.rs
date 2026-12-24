@@ -110,35 +110,46 @@ fn marker_color(kind: ScrollMarkerKind) -> Hsla {
 }
 
 /// Whether `msg` gets a scroll-map marker, and which. It depends only on the
-/// row itself, the user's login and the active search results.
+/// row itself, the user's login and the active search results, or on the latter
+/// alone with `search_results_only`.
 fn classify_row(
     msg: &ChatMessage,
     our_username: Option<&str>,
     search_result_ids: Option<&FxHashSet<String>>,
+    search_results_only: bool,
 ) -> Option<ScrollMarkerDecision> {
+    let is_search_result = search_result_ids.is_some_and(|ids| ids.contains(msg.id.as_ref()));
+    if search_results_only {
+        return classify_scroll_marker(ScrollMarkerInput {
+            is_search_result,
+            ..Default::default()
+        });
+    }
     classify_scroll_marker(ScrollMarkerInput {
         content: &msg.content,
         is_system: msg.flags.is_system,
         is_first_message: msg.flags.is_first_message,
         highlight_type: msg.flags.highlight_type.as_ref(),
         our_username,
-        is_search_result: search_result_ids.is_some_and(|ids| ids.contains(msg.id.as_ref())),
+        is_search_result,
     })
 }
 
 /// The markers for `messages` given each row's decision, at the row's index
 /// over the row count, sorted by ascending priority (stable, so rows of one
 /// priority stay in list order). Colors are resolved here, from the current
-/// theme.
+/// theme; with `search_results_only` a row's own highlight color is left out.
 fn markers_from_decisions(
     messages: &[Arc<ChatMessage>],
     decisions: &[Option<ScrollMarkerDecision>],
+    search_results_only: bool,
 ) -> Vec<ScrollMarker> {
     let total = messages.len();
     let mut markers: Vec<ScrollMarker> = Vec::with_capacity(32);
     for (idx, (msg, decision)) in messages.iter().zip(decisions).enumerate() {
         if let Some(decision) = decision {
-            let color = highlight_marker_color(msg.flags.highlight_type.as_ref())
+            let highlight_type = msg.flags.highlight_type.as_ref();
+            let color = highlight_marker_color(highlight_type.filter(|_| !search_results_only))
                 .unwrap_or_else(|| marker_color(decision.kind));
             markers.push(ScrollMarker {
                 position: idx as f32 / total as f32,
@@ -174,9 +185,19 @@ pub struct ScrollMarkerCache {
     rows: Arc<Vec<Arc<ChatMessage>>>,
     decisions: Vec<Option<ScrollMarkerDecision>>,
     markers: Rc<[ScrollMarker]>,
+    search_results_only: bool,
 }
 
 impl ScrollMarkerCache {
+    /// Markers for search results and nothing else, for a list whose every row
+    /// is a highlight already.
+    pub fn for_search_results_only() -> Self {
+        Self {
+            search_results_only: true,
+            ..Default::default()
+        }
+    }
+
     /// The list the markers were computed for.
     pub fn rows(&self) -> &Arc<Vec<Arc<ChatMessage>>> {
         &self.rows
@@ -213,12 +234,18 @@ impl ScrollMarkerCache {
                     Some(old) => self.decisions[old],
                     None => {
                         classified += 1;
-                        classify_row(msg, our_username, search_result_ids)
+                        classify_row(
+                            msg,
+                            our_username,
+                            search_result_ids,
+                            self.search_results_only,
+                        )
                     }
                 }
             })
             .collect();
-        self.markers = markers_from_decisions(messages, &decisions).into();
+        self.markers =
+            markers_from_decisions(messages, &decisions, self.search_results_only).into();
         self.decisions = decisions;
         self.rows = Arc::clone(messages);
         classified
@@ -481,9 +508,9 @@ mod tests {
     ) -> Vec<ScrollMarker> {
         let decisions: Vec<_> = messages
             .iter()
-            .map(|msg| classify_row(msg, our_username, search_result_ids))
+            .map(|msg| classify_row(msg, our_username, search_result_ids, false))
             .collect();
-        markers_from_decisions(messages, &decisions)
+        markers_from_decisions(messages, &decisions, false)
     }
 
     struct Rng(u64);
@@ -599,6 +626,39 @@ mod tests {
         assert!(
             classified_incrementally * 4 < rows_seen,
             "{classified_incrementally} of {rows_seen}"
+        );
+    }
+
+    #[test]
+    fn a_list_of_mentions_marks_only_search_results() {
+        let _live_colors = crate::theme::colors::live_color_test_lock();
+        let rows: Arc<Vec<Arc<ChatMessage>>> = Arc::new(
+            (0..4)
+                .map(|id| {
+                    let mut msg = ChatMessage {
+                        id: Arc::from(format!("r{id}")),
+                        content: Arc::from("hey rev, look"),
+                        ..Default::default()
+                    };
+                    msg.flags.highlight_type = Some(HighlightType::Mention);
+                    msg.flags.is_first_message = true;
+                    Arc::new(msg)
+                })
+                .collect(),
+        );
+        let mut cache = ScrollMarkerCache::for_search_results_only();
+        cache.update(&rows, Some("rev"), None, true);
+        assert!(cache.markers().is_empty());
+
+        let search = std::iter::once("r1".to_string()).collect();
+        cache.update(&rows, Some("rev"), Some(&search), true);
+        assert_eq!(
+            &*cache.markers(),
+            [ScrollMarker {
+                position: 0.25,
+                color: marker_color(ScrollMarkerKind::SearchResult),
+                priority: MarkerPriority::High,
+            }]
         );
     }
 
