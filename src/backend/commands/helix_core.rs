@@ -48,10 +48,12 @@ pub fn parse_clip_args(args: &str) -> Result<ClipOptions<'_>, &'static str> {
         duration_seconds: None,
         title: args.trim(),
     };
-    while let Some((option, rest)) = split_word(options.title)
-        && matches!(option, "-d" | "--duration")
-    {
-        let (value, rest) = split_word(rest).ok_or(CLIP_USAGE)?;
+    while let Some((option, rest)) = split_word(options.title) {
+        let (value, rest) = match option.strip_prefix("--duration=") {
+            Some(value) => (value, rest),
+            None if matches!(option, "-d" | "--duration") => split_word(rest).ok_or(CLIP_USAGE)?,
+            None => break,
+        };
         options.duration_seconds = Some(
             value
                 .parse::<u8>()

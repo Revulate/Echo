@@ -53,6 +53,8 @@ fn main() {
             Some(5),
             "what a shot -d 9",
         ),
+        ("--duration=45 nice play", Some(45), "nice play"),
+        ("nice --duration=45", None, "nice --duration=45"),
     ] {
         assert_eq!(
             helix_core::parse_clip_args(args).unwrap(),
@@ -63,7 +65,16 @@ fn main() {
             "{args}"
         );
     }
-    for args in ["-d", "-d 4", "-d 61", "-d 300", "--duration long title"] {
+    for args in [
+        "-d",
+        "-d 4",
+        "-d 61",
+        "-d 300",
+        "--duration long title",
+        "--duration=",
+        "--duration=61 title",
+        "--duration= 45",
+    ] {
         assert!(helix_core::parse_clip_args(args).is_err(), "{args}");
     }
     assert_eq!(
