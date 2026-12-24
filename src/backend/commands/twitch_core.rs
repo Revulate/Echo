@@ -89,6 +89,40 @@ pub fn parse_timeout_duration_token(value: &str) -> Result<Option<u64>, &'static
         })
 }
 
+/// Split the leading `--channel <login|id:channelID>` options off the arguments
+/// of a moderation command. Repeating the option acts in several channels; an
+/// option after the user belongs to the reason.
+pub fn split_channel_options(args: &str) -> Result<(Vec<&str>, &str), &'static str> {
+    let mut channels: Vec<&str> = Vec::new();
+    let mut rest = args.trim();
+    loop {
+        let (word, after_word) = split_first_word(rest);
+        let (value, tail) = if word == "--channel" {
+            split_first_word(after_word)
+        } else if let Some(value) = word.strip_prefix("--channel=") {
+            (value, after_word)
+        } else {
+            return Ok((channels, rest));
+        };
+        let channel = value.trim_start_matches(['#', '@']);
+        if channel.is_empty() || channel == "id:" || channel.starts_with('-') {
+            return Err("--channel needs a channel name or id:<channelID>");
+        }
+        if !channels
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(channel))
+        {
+            channels.push(channel);
+        }
+        rest = tail;
+    }
+}
+
+fn split_first_word(text: &str) -> (&str, &str) {
+    let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    (word, rest.trim_start())
+}
+
 pub fn parse_single_username<'a>(
     args: &'a str,
     usage: &'static str,

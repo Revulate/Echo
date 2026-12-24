@@ -40,6 +40,30 @@ fn main() {
     assert!(twitch_core::parse_single_username("@", BLOCK_USAGE).is_err());
     assert!(twitch_core::parse_single_username("someviewer extra", BLOCK_USAGE).is_err());
     assert!(twitch_core::parse_single_username("", BLOCK_USAGE).is_err());
+    for (args, channels, rest) in [
+        ("viewer 10m", &[][..], "viewer 10m"),
+        ("--channel One viewer spam", &["One"], "viewer spam"),
+        (
+            "--channel one --channel=#two  --channel ONE --channel id:12 viewer --channel x",
+            &["one", "two", "id:12"],
+            "viewer --channel x",
+        ),
+        ("--channel one", &["one"], ""),
+    ] {
+        assert_eq!(
+            twitch_core::split_channel_options(args).unwrap(),
+            (channels.to_vec(), rest),
+            "{args}"
+        );
+    }
+    for args in [
+        "--channel",
+        "--channel=",
+        "--channel id: viewer",
+        "--channel --channel a",
+    ] {
+        assert!(twitch_core::split_channel_options(args).is_err(), "{args}");
+    }
     assert!(twitch_core::parse_delete_args("").is_err());
     assert!(twitch_core::parse_delete_args("id extra").is_err());
     assert_eq!(

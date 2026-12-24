@@ -66,7 +66,7 @@ fn parse_timeout_rest(rest: &str) -> Result<(u64, Option<&str>), String> {
 fn timeout_id_args(args: &str) -> Result<Option<(&str, u64, Option<&str>)>, String> {
     let Some(target) = id_target(
         args,
-        "Usage: /timeout <username|id:userID> [duration] [reason]",
+        "Usage: /timeout [--channel <channel>] <username|id:userID> [duration] [reason]",
     )?
     else {
         return Ok(None);
@@ -137,7 +137,8 @@ pub(crate) async fn cmd_timeout_with_auth(
 ) -> CommandResult {
     if args.is_empty() {
         return CommandResult::Error(
-            "Usage: /timeout <username|id:userID> [duration] [reason]".to_string(),
+            "Usage: /timeout [--channel <channel>] <username|id:userID> [duration] [reason]"
+                .to_string(),
         );
     }
     match timeout_id_args(args) {
@@ -173,9 +174,14 @@ pub(crate) async fn cmd_ban_with_auth(
     auth: &crate::backend::auth::AuthenticatedUserResource,
 ) -> CommandResult {
     if args.is_empty() {
-        return CommandResult::Error("Usage: /ban <username|id:userID> [reason]".to_string());
+        return CommandResult::Error(
+            "Usage: /ban [--channel <channel>] <username|id:userID> [reason]".to_string(),
+        );
     }
-    match id_target(args, "Usage: /ban <username|id:userID> [reason]") {
+    match id_target(
+        args,
+        "Usage: /ban [--channel <channel>] <username|id:userID> [reason]",
+    ) {
         Ok(Some(target)) => {
             let reason = (!target.rest.is_empty()).then_some(target.rest);
             return helix::cmd_ban_user_id_with_auth(channel, target.user_id, reason, auth).await;
@@ -227,7 +233,13 @@ pub(crate) async fn cmd_unban_with_auth(
     args: &str,
     auth: &crate::backend::auth::AuthenticatedUserResource,
 ) -> CommandResult {
-    unban_target_with_auth(channel, args, auth, "Usage: /unban <username|id:userID>").await
+    unban_target_with_auth(
+        channel,
+        args,
+        auth,
+        "Usage: /unban [--channel <channel>] <username|id:userID>",
+    )
+    .await
 }
 
 async fn unban_target_with_auth(
@@ -269,7 +281,7 @@ pub(crate) async fn cmd_untimeout_with_auth(
         channel,
         args,
         auth,
-        "Usage: /untimeout <username|id:userID>",
+        "Usage: /untimeout [--channel <channel>] <username|id:userID>",
     )
     .await
 }

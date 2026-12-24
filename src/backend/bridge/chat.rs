@@ -3,6 +3,7 @@
 //! Handles channel connections, message sending, and message queries.
 
 use super::{ChatMessage, RUNTIME, StreamInfo, block_on_safe};
+use crate::backend::commands::helix::{AppliedModeration, ModerationReport};
 use crate::backend::ui_actions::{PendingFailedSend, SendDraftOrigin, push_pending_failed_send};
 use dashmap::DashMap;
 use futures_util::FutureExt;
@@ -331,32 +332,56 @@ fn first_command_arg(message: &str) -> Option<&str> {
         .filter(|arg| !arg.is_empty())
 }
 
+/// Success text for one applied moderation command, preferring what the
+/// command itself reported.
+fn moderation_status_text(
+    target: Option<&str>,
+    applied: &AppliedModeration,
+    feedback: &ModerationCommandFeedback,
+) -> String {
+    let status = applied.status.as_deref().map(str::trim);
+    match (status.filter(|status| !status.is_empty()), target) {
+        (Some(status), _) => status.to_string(),
+        (None, Some(target)) => {
+            format!("{} {target} in #{}", feedback.action_label, applied.channel)
+        }
+        (None, None) => format!("{} #{}", feedback.action_label, applied.channel),
+    }
+}
+
 fn push_moderation_command_feedback(
-    channel: &str,
-    message: &str,
-    status: Option<&str>,
+    target: Option<&str>,
+    applied: &[AppliedModeration],
     feedback: &ModerationCommandFeedback,
 ) {
-    let channel = channel.trim().trim_start_matches('#');
-    let arg_target = first_command_arg(message);
-    let target = arg_target.unwrap_or(channel);
-
-    let visible = match status.map(str::trim).filter(|status| !status.is_empty()) {
-        Some(status) => status.to_string(),
-        None => match arg_target {
-            Some(target) => format!("{} {} in #{}", feedback.action_label, target, channel),
-            None => format!("{} #{}", feedback.action_label, channel),
-        },
-    };
-
-    if let Some(action_type) = feedback.action_type {
+    for applied in applied {
+        let Some(action_type) = feedback.action_type else {
+            break;
+        };
         crate::backend::components::mod_log::record_local_mod_action(
             action_type,
-            target.to_string(),
-            channel.to_string(),
-            visible.clone(),
+            target.unwrap_or(&applied.channel).to_string(),
+            applied.channel.clone(),
+            moderation_status_text(target, applied, feedback),
         );
     }
+
+    let visible = match applied {
+        [] => return,
+        [applied] => moderation_status_text(target, applied, feedback),
+        several => {
+            let channels: Vec<_> = several
+                .iter()
+                .map(|applied| format!("#{}", applied.channel))
+                .collect();
+            format!(
+                "{} {} in {}",
+                feedback.action_label,
+                target.unwrap_or_default(),
+                channels.join(", ")
+            )
+        }
+    };
     super::moderation::push_moderation_success_toast(visible, feedback.hidden_message);
 }
 
@@ -434,7 +459,7 @@ pub fn send_message_or_command_from_draft_async(
         let message = crate::backend::commands::expand_custom_command(&channel, &message)
             .await
             .unwrap_or(message);
-        let result = match crate::backend::commands::helix::execute_typed_moderation_command(
+        let (result, moderation) = match crate::backend::commands::helix::execute_typed_moderation_command(
             &channel,
             &message,
             moderation_auth,
@@ -442,8 +467,8 @@ pub fn send_message_or_command_from_draft_async(
         .await
         {
             Some(fenced) => match fenced.publication() {
-                crate::backend::commands::helix::FencedModerationCommandPublication::Publish(result) => {
-                    result
+                crate::backend::commands::helix::FencedModerationCommandPublication::Publish(result, report) => {
+                    (result, Some(report))
                 }
                 crate::backend::commands::helix::FencedModerationCommandPublication::Suppress {
                     remote_request_reported_success,
@@ -462,7 +487,10 @@ pub fn send_message_or_command_from_draft_async(
                     return;
                 }
             },
-            None => crate::backend::commands::execute_command(&channel, &message).await,
+            None => (
+                crate::backend::commands::execute_command(&channel, &message).await,
+                None,
+            ),
         };
         match result {
             crate::backend::commands::CommandResult::NotACommand => {
@@ -483,15 +511,30 @@ pub fn send_message_or_command_from_draft_async(
                 }
             }
             crate::backend::commands::CommandResult::Success(status) => {
+                let report = moderation.unwrap_or_else(|| ModerationReport {
+                    target: first_command_arg(&message).map(str::to_string),
+                    applied: vec![AppliedModeration {
+                        channel: channel.trim().trim_start_matches('#').to_string(),
+                        status: status.clone(),
+                    }],
+                    failures: None,
+                });
                 if matches!(slash_command_token(&message).as_deref(), Some("unban" | "untimeout"))
-                    && let Some(target) = message.split_whitespace().nth(1)
+                    && let Some(target) = report.target.as_deref()
                     && let Some(target_id) = target.strip_prefix("id:").map(str::to_string)
-                        .or_else(|| crate::backend::twitch_api::get_cached_channel_id(target.trim_start_matches('@')))
+                        .or_else(|| crate::backend::twitch_api::get_cached_channel_id(target))
                     && let Some(auth) = send_auth.as_ref()
                 {
-                    auth.commit_if_current(|| crate::backend::irc::room_state::clear_send_restriction_for_user(&channel, &target_id));
+                    auth.commit_if_current(|| {
+                        for applied in &report.applied {
+                            crate::backend::irc::room_state::clear_send_restriction_for_user(&applied.channel, &target_id);
+                        }
+                    });
                 }
                 completion.accepted(false);
+                if let Some(failures) = report.failures.as_deref() {
+                    publish_command_error(&channel, "Not applied in every channel", failures);
+                }
                 if let Some(msg) = status.as_deref() {
                     crate::log_irc!(info, "Command success: {}", msg);
                 }
@@ -500,9 +543,8 @@ pub fn send_message_or_command_from_draft_async(
                     .and_then(moderation_command_feedback);
                 if let Some(feedback) = moderation_feedback {
                     push_moderation_command_feedback(
-                        &channel,
-                        &message,
-                        status.as_deref(),
+                        report.target.as_deref(),
+                        &report.applied,
                         &feedback,
                     );
                 } else if let Some(msg) = status {

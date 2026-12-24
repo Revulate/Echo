@@ -693,10 +693,88 @@ async fn modify_channel_role(
 /// belong to an account that is no longer active, so callers must not turn a
 /// stale result into either a success toast or an ordinary failure toast.
 pub(crate) enum FencedModerationCommandPublication {
-    Publish(CommandResult),
+    Publish(CommandResult, ModerationReport),
     Suppress {
         remote_request_reported_success: bool,
     },
+}
+
+/// A channel where a typed moderation command took effect.
+pub(crate) struct AppliedModeration {
+    pub channel: String,
+    pub status: Option<String>,
+}
+
+/// What a typed moderation command did, for the local mod log and feedback.
+/// The command text alone cannot tell: `--channel` moves the action elsewhere.
+#[derive(Default)]
+pub(crate) struct ModerationReport {
+    /// The user or message ID the command named.
+    pub target: Option<String>,
+    pub applied: Vec<AppliedModeration>,
+    /// The channels that rejected the command while others accepted it.
+    pub failures: Option<String>,
+}
+
+impl ModerationReport {
+    /// Merge the outcomes of one command in several channels. The command
+    /// succeeded when any channel accepted it, so it is never offered for a
+    /// retry that would repeat it there.
+    fn merge(
+        target: Option<String>,
+        outcomes: Vec<(String, CommandResult)>,
+    ) -> (CommandResult, Self) {
+        let mut applied = Vec::new();
+        let mut failures: Vec<(String, String)> = Vec::new();
+        let mut delivery_unknown = false;
+        for (channel, result) in outcomes {
+            match result {
+                CommandResult::Success(status) => {
+                    applied.push(AppliedModeration { channel, status })
+                }
+                CommandResult::Error(error) => failures.push((channel, error)),
+                CommandResult::DeliveryUnknown(error) => {
+                    delivery_unknown = true;
+                    failures.push((channel, error));
+                }
+                CommandResult::NotACommand => {}
+            }
+        }
+        let failures = match failures.as_slice() {
+            [] => None,
+            // A usage or lookup error is the same everywhere; say it once.
+            [(_, first), rest @ ..]
+                if applied.is_empty() && rest.iter().all(|(_, error)| error == first) =>
+            {
+                Some(first.clone())
+            }
+            failures => Some(
+                failures
+                    .iter()
+                    .map(|(channel, error)| format!("#{channel}: {error}"))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
+        };
+        if applied.is_empty() {
+            let error = failures.unwrap_or_default();
+            let result = if delivery_unknown {
+                CommandResult::DeliveryUnknown(error)
+            } else {
+                CommandResult::Error(error)
+            };
+            return (result, Self::default());
+        }
+        let result = CommandResult::Success(applied[0].status.clone());
+        (
+            result,
+            Self {
+                target,
+                applied,
+                failures,
+            },
+        )
+    }
 }
 
 /// A moderation-command result paired with the account resource that authorized it.
@@ -704,6 +782,7 @@ pub(crate) enum FencedModerationCommandPublication {
 /// alive until the chat bridge decides whether local feedback is still safe.
 pub(crate) struct FencedModerationCommandResult {
     result: CommandResult,
+    report: ModerationReport,
     auth: Option<crate::backend::auth::AuthenticatedUserResource>,
 }
 
@@ -715,9 +794,9 @@ impl FencedModerationCommandResult {
                 FencedModerationCommandPublication::Suppress {
                     remote_request_reported_success,
                 },
-                FencedModerationCommandPublication::Publish,
+                |result| FencedModerationCommandPublication::Publish(result, self.report),
             ),
-            None => FencedModerationCommandPublication::Publish(self.result),
+            None => FencedModerationCommandPublication::Publish(self.result, self.report),
         }
     }
 }
@@ -760,28 +839,167 @@ pub(crate) async fn execute_typed_moderation_command(
         return None;
     }
 
-    let result = match auth.as_ref() {
-        Some(auth) => match command.as_str() {
-            "timeout" | "to" => super::twitch::cmd_timeout_with_auth(channel, args, auth).await,
-            "ban" => super::twitch::cmd_ban_with_auth(channel, args, auth).await,
-            "banid" => super::twitch::cmd_banid_with_auth(channel, args, auth).await,
-            "unban" => super::twitch::cmd_unban_with_auth(channel, args, auth).await,
-            "untimeout" => super::twitch::cmd_untimeout_with_auth(channel, args, auth).await,
-            "delete" => super::twitch::cmd_delete_with_auth(channel, args, auth).await,
-            "clear" => delete_chat_messages_with_auth(channel, None, auth).await,
-            "warn" => cmd_warn_with_auth(channel, args, auth).await,
-            "mod" => modify_channel_role_with_auth(channel, args, ChannelRoleAction::AddModerator, auth).await,
-            "unmod" => modify_channel_role_with_auth(channel, args, ChannelRoleAction::RemoveModerator, auth).await,
-            "vip" => modify_channel_role_with_auth(channel, args, ChannelRoleAction::AddVip, auth).await,
-            "unvip" => modify_channel_role_with_auth(channel, args, ChannelRoleAction::RemoveVip, auth).await,
-            _ => unreachable!("remote moderation command already matched"),
-        },
-        None => CommandResult::Error(
-            "Cannot run moderation commands until the active Twitch account identity finishes loading."
-                .to_string(),
-        ),
+    let Some(auth) = auth else {
+        return Some(FencedModerationCommandResult {
+            result: CommandResult::Error(
+                "Cannot run moderation commands until the active Twitch account identity finishes loading."
+                    .to_string(),
+            ),
+            report: ModerationReport::default(),
+            auth: None,
+        });
     };
-    Some(FencedModerationCommandResult { result, auth })
+
+    let takes_channel_option = matches!(
+        command.as_str(),
+        "timeout" | "to" | "ban" | "unban" | "untimeout" | "warn"
+    );
+    let (overrides, args) = if takes_channel_option {
+        match super::twitch_core::split_channel_options(args) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Some(FencedModerationCommandResult {
+                    result: CommandResult::Error(error.to_string()),
+                    report: ModerationReport::default(),
+                    auth: Some(auth),
+                });
+            }
+        }
+    } else {
+        (Vec::new(), args)
+    };
+
+    let mut outcomes = Vec::with_capacity(overrides.len().max(1));
+    if overrides.is_empty() {
+        let result = run_moderation_command(&command, channel, args, &auth).await;
+        outcomes.push((channel_label(channel).to_string(), result));
+    }
+    for target_channel in overrides {
+        let login = match target_channel.strip_prefix("id:") {
+            Some(id) => crate::backend::twitch_api::get_channel_login_by_id_cached(id).await,
+            None => Some(target_channel.to_ascii_lowercase()),
+        };
+        outcomes.push(match login {
+            Some(login) => {
+                let result = run_moderation_command(&command, &login, args, &auth).await;
+                (login, result)
+            }
+            None => (
+                target_channel.to_string(),
+                CommandResult::Error("Could not find a channel with this ID".to_string()),
+            ),
+        });
+    }
+
+    let target = args
+        .split_whitespace()
+        .next()
+        .map(|target| target.trim_start_matches(['@', '#']).to_string())
+        .filter(|target| !target.is_empty());
+    let (result, report) = ModerationReport::merge(target, outcomes);
+    Some(FencedModerationCommandResult {
+        result,
+        report,
+        auth: Some(auth),
+    })
+}
+
+async fn run_moderation_command(
+    command: &str,
+    channel: &str,
+    args: &str,
+    auth: &crate::backend::auth::AuthenticatedUserResource,
+) -> CommandResult {
+    match command {
+        "timeout" | "to" => super::twitch::cmd_timeout_with_auth(channel, args, auth).await,
+        "ban" => super::twitch::cmd_ban_with_auth(channel, args, auth).await,
+        "banid" => super::twitch::cmd_banid_with_auth(channel, args, auth).await,
+        "unban" => super::twitch::cmd_unban_with_auth(channel, args, auth).await,
+        "untimeout" => super::twitch::cmd_untimeout_with_auth(channel, args, auth).await,
+        "delete" => super::twitch::cmd_delete_with_auth(channel, args, auth).await,
+        "clear" => delete_chat_messages_with_auth(channel, None, auth).await,
+        "warn" => cmd_warn_with_auth(channel, args, auth).await,
+        "mod" => {
+            modify_channel_role_with_auth(channel, args, ChannelRoleAction::AddModerator, auth)
+                .await
+        }
+        "unmod" => {
+            modify_channel_role_with_auth(channel, args, ChannelRoleAction::RemoveModerator, auth)
+                .await
+        }
+        "vip" => {
+            modify_channel_role_with_auth(channel, args, ChannelRoleAction::AddVip, auth).await
+        }
+        "unvip" => {
+            modify_channel_role_with_auth(channel, args, ChannelRoleAction::RemoveVip, auth).await
+        }
+        _ => unreachable!("remote moderation command already matched"),
+    }
+}
+
+#[cfg(test)]
+mod moderation_report_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn success(channel: &str) -> (String, CommandResult) {
+        (
+            channel.to_string(),
+            CommandResult::Success(Some(format!("Banned a in #{channel}"))),
+        )
+    }
+
+    fn error(channel: &str, message: &str) -> (String, CommandResult) {
+        (
+            channel.to_string(),
+            CommandResult::Error(message.to_string()),
+        )
+    }
+
+    #[test]
+    fn a_partly_applied_command_reports_the_channels_apart() {
+        let (result, report) = ModerationReport::merge(
+            Some("a".to_string()),
+            vec![success("one"), error("two", "Forbidden"), success("three")],
+        );
+        assert!(
+            matches!(result, CommandResult::Success(Some(status)) if status == "Banned a in #one")
+        );
+        assert_eq!(report.target.as_deref(), Some("a"));
+        assert_eq!(
+            report
+                .applied
+                .iter()
+                .map(|applied| applied.channel.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "three"]
+        );
+        assert_eq!(report.failures.as_deref(), Some("#two: Forbidden"));
+    }
+
+    #[test]
+    fn a_command_no_channel_accepted_fails_and_logs_nothing() {
+        let (result, report) = ModerationReport::merge(
+            Some("a".to_string()),
+            vec![error("one", "Usage: /ban"), error("two", "Usage: /ban")],
+        );
+        assert!(matches!(result, CommandResult::Error(error) if error == "Usage: /ban"));
+        assert!(report.applied.is_empty());
+
+        let (result, _) = ModerationReport::merge(
+            Some("a".to_string()),
+            vec![
+                error("one", "Forbidden"),
+                (
+                    "two".to_string(),
+                    CommandResult::DeliveryUnknown("timed out".to_string()),
+                ),
+            ],
+        );
+        assert!(
+            matches!(result, CommandResult::DeliveryUnknown(error) if error == "#one: Forbidden; #two: timed out")
+        );
+    }
 }
 
 /// Execute one broadcaster-owned role mutation with a token and user ID captured
@@ -2718,11 +2936,17 @@ pub(crate) async fn cmd_warn_with_auth(
     let mut parts = args.splitn(2, char::is_whitespace);
     let username = match parts.next() {
         Some(u) if !u.is_empty() => u.trim_start_matches('@'),
-        _ => return CommandResult::Error("Usage: /warn <username> <reason>".to_string()),
+        _ => {
+            return CommandResult::Error(
+                "Usage: /warn [--channel <channel>] <username> <reason>".to_string(),
+            );
+        }
     };
     let reason = parts.next().unwrap_or("").trim();
     if reason.is_empty() {
-        return CommandResult::Error("Usage: /warn <username> <reason>".to_string());
+        return CommandResult::Error(
+            "Usage: /warn [--channel <channel>] <username> <reason>".to_string(),
+        );
     }
 
     let HelixCommandContext {
