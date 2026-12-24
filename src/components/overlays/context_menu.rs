@@ -185,6 +185,8 @@ pub struct MessageMenuTarget {
     /// deduplication, but Twitch does not allow replying to or moderating
     /// them as ordinary chat messages.
     pub allow_remote_actions: bool,
+    /// The row can be pinned by someone who moderates `channel`.
+    pub allow_pinning: bool,
     pub is_whisper: bool,
     /// The row's highlight, which enables "Why is this highlighted?".
     pub highlight_type: Option<backend::HighlightType>,
@@ -1071,6 +1073,7 @@ impl ContextMenu {
             channel,
             source_split_id,
             allow_remote_actions,
+            allow_pinning,
             is_whisper,
             highlight_type,
         } = message.clone();
@@ -1185,6 +1188,7 @@ impl ContextMenu {
             .with_icon("icons/corner-down-right.svg"),
         ]);
 
+        let mut moderation_items = Vec::new();
         if !is_whisper
             && allow_remote_actions
             && crate::components::common::moderation_policy::can_moderate_target(
@@ -1193,11 +1197,24 @@ impl ContextMenu {
                 &[],
             )
         {
-            let moderation_items = configured_message_mod_action_items(message);
-            if !moderation_items.is_empty() {
-                items.push(ContextMenuItem::divider());
-                items.push(ContextMenuItem::submenu("Moderate", moderation_items));
+            let configured_items = configured_message_mod_action_items(message);
+            if !configured_items.is_empty() {
+                moderation_items.push(ContextMenuItem::submenu("Moderate", configured_items));
             }
+        }
+        // Moderators may pin anyone's message, including their own and the
+        // broadcaster's, so this does not depend on the sender.
+        if allow_pinning && backend::irc::can_moderate_channel(&channel) {
+            let pinned = backend::pinned_chat::get_cached(&channel);
+            moderation_items.extend(message_pin_items(
+                &channel,
+                &message_id,
+                pinned.as_ref().map(|pinned| pinned.message_id.as_str()),
+            ));
+        }
+        if !moderation_items.is_empty() {
+            items.push(ContextMenuItem::divider());
+            items.extend(moderation_items);
         }
 
         if let Some(highlight_type) = highlight_type {
@@ -1928,6 +1945,50 @@ fn configured_message_mod_action_items(message: &MessageMenuTarget) -> Vec<Conte
     items
 }
 
+/// Pin durations offered in the message menu; `None` is the rest of the stream.
+const PIN_DURATIONS: [(&str, Option<u32>); 4] = [
+    ("Until the stream ends", None),
+    ("For 1 minute", Some(60)),
+    ("For 10 minutes", Some(10 * 60)),
+    ("For 30 minutes", Some(30 * 60)),
+];
+
+/// "Pin message" with its durations, and "Unpin message" on the current pin.
+fn message_pin_items(
+    channel: &str,
+    message_id: &str,
+    pinned_id: Option<&str>,
+) -> Vec<ContextMenuItem> {
+    let is_pinned = pinned_id == Some(message_id);
+    let mut durations = Vec::with_capacity(PIN_DURATIONS.len() + 1);
+    if pinned_id.is_some() && !is_pinned {
+        durations.push(ContextMenuItem::header("Replaces the current pin", None));
+    }
+    for (label, seconds) in PIN_DURATIONS {
+        let channel = channel.to_string();
+        let message_id = message_id.to_string();
+        durations.push(ContextMenuItem::action(label, move || {
+            if backend::irc::can_moderate_channel(&channel) {
+                backend::pin_message(&channel, &message_id, seconds);
+            }
+        }));
+    }
+    let mut items = vec![ContextMenuItem::submenu("Pin message", durations)];
+    if is_pinned {
+        let channel = channel.to_string();
+        let message_id = message_id.to_string();
+        items.push(
+            ContextMenuItem::action("Unpin message", move || {
+                if backend::irc::can_moderate_channel(&channel) {
+                    backend::unpin_message(&channel, &message_id);
+                }
+            })
+            .with_icon("icons/pin-off.svg"),
+        );
+    }
+    items
+}
+
 fn estimated_menu_height(items: &[ContextMenuItem]) -> f32 {
     menu_content_height(items.iter().map(menu_row))
 }
@@ -2219,5 +2280,26 @@ fn render_menu_item(
                     .child(subtitle)
             }))
             .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod pin_menu_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn unpin_is_offered_only_on_the_current_pin() {
+        let menu = |pinned: Option<&str>| {
+            let items = message_pin_items("channel", "m1", pinned);
+            let durations = items[0].submenu_items().expect("durations");
+            let replaces = matches!(durations[0], ContextMenuItem::Header { .. });
+            let actions = durations.iter().filter(|item| item.is_actionable()).count();
+            assert_eq!(actions, PIN_DURATIONS.len());
+            (replaces, items.len() == 2)
+        };
+        assert_eq!(menu(None), (false, false));
+        assert_eq!(menu(Some("m2")), (true, false));
+        assert_eq!(menu(Some("m1")), (false, true));
     }
 }

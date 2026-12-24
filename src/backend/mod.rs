@@ -110,8 +110,8 @@ pub use bridge::{
     manage_suspicious_user_status_async, mark_all_activity_read, mark_all_whisper_threads_read,
     mark_channel_global_mentions_read, mark_global_mention_read,
     mark_recent_twitch_events_read_for_channels, mark_visible_global_mentions_read,
-    mark_whisper_thread_read, open_chatter_list_async, poll_connection_status, poll_twitch_events,
-    poll_ui_actions, preload_channel_emotes_predictive, push_pending_mention,
+    mark_whisper_thread_read, open_chatter_list_async, pin_message, poll_connection_status,
+    poll_twitch_events, poll_ui_actions, preload_channel_emotes_predictive, push_pending_mention,
     push_pending_message_composer_insert, push_pending_open_new_tab,
     push_pending_open_whispers_split, push_pending_quick_switch, push_pending_reply,
     push_pending_search_jump, push_pending_split_message_jump, push_pending_thread_view,
@@ -127,8 +127,8 @@ pub use bridge::{
     set_thread_highlight_show_in_mentions, set_thread_highlight_sound_enabled, start_login,
     stream_info_gate_hash, switch_account, take_pending_open_new_tab,
     take_pending_open_whispers_split, test_sound, timeout_user, trim_inactive_channels,
-    twitch_event_title, unread_global_mention_keys, update_filter, upload_image_files_async,
-    upload_pasted_image_async,
+    twitch_event_title, unpin_message, unread_global_mention_keys, update_filter,
+    upload_image_files_async, upload_pasted_image_async,
 };
 pub use shutdown_coordinator::{is_shutdown_started, shutdown, shutdown_once};
 

@@ -74,3 +74,23 @@ pub(crate) async fn clear_chat_with_auth(
     crate::log_irc!(info, "Clear chat in {}", channel);
     Ok(())
 }
+
+/// Pin a chat message, or with no duration pin it until the stream ends.
+pub(crate) async fn pin_message_with_auth(
+    channel: &str,
+    message_id: &str,
+    duration_seconds: Option<u32>,
+    auth: &crate::backend::auth::AuthenticatedUserResource,
+) -> Result<(), String> {
+    command_result_to_unit(
+        helix::pin_message_with_auth(channel, message_id, duration_seconds, auth).await,
+    )
+}
+
+pub(crate) async fn unpin_message_with_auth(
+    channel: &str,
+    message_id: &str,
+    auth: &crate::backend::auth::AuthenticatedUserResource,
+) -> Result<(), String> {
+    command_result_to_unit(helix::unpin_message_with_auth(channel, message_id, auth).await)
+}

@@ -362,6 +362,13 @@ impl ChatMessage {
             )
     }
 
+    /// Whether a moderator can pin this row: an ordinary message of this
+    /// channel that has not been deleted. A row mirrored from a Shared Chat
+    /// partner belongs to the partner's channel.
+    pub fn allows_pinning(&self) -> bool {
+        self.allows_remote_message_actions() && !self.flags.is_shared_chat && !self.flags.is_deleted
+    }
+
     /// ISO `YYYY-MM-DD` label when this row is a derived day divider.
     ///
     /// Day dividers are display-only rows produced by `ChatState`'s projection:

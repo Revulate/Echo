@@ -277,8 +277,9 @@ flowchart TD
   120px minimum split. The pin comes from `backend/pinned_chat.rs`, which
   only the broadcaster or a moderator of the channel can load (Twitch's
   `GET /helix/chat/pins`); other accounts get no pin and see no toggle.
-  `/pin` and `/unpin` change it through `commands/helix.rs`, which then
-  reloads the cached pin instead of waiting for it to expire. The
+  `/pin`, `/unpin`, the message menu's pin entries and the bubble's unpin
+  button change it through `commands/helix.rs`, which then reloads the
+  cached pin instead of waiting for it to expire. The
   header button, the collapsed-header capsule's pin segment and the bubble's
   close button all flip the same split-local dismissal in `SplitPane`, and
   `pinned_chat_bubble_max_width` (`components/chat/chat_pane.rs`) is the one
@@ -424,7 +425,11 @@ renderer changes, check the relevant items:
   pin button shows at every split width down to the narrowest, in both
   header heights, beside hide header and never in the split menu; it hides
   and shows the bubble, its accent glyph still marks the pin while hidden,
-  and with the header collapsed the capsule's pin segment does the same.
+  and with the header collapsed the capsule's pin segment does the same;
+- in a channel you moderate: pin a message from its menu (your own and the
+  broadcaster's too), see the bubble change at once, unpin it from the
+  bubble and from the menu, and check that a channel you do not moderate
+  offers neither.
 
 ## UI primitives
 

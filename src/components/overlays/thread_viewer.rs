@@ -1708,6 +1708,7 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
         channel: msg.channel.to_string(),
         source_split_id: None,
         allow_remote_actions: msg.allows_remote_message_actions() && !is_whisper,
+        allow_pinning: msg.allows_pinning(),
         is_whisper,
         highlight_type: msg.flags.highlight_type.clone(),
     };

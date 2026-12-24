@@ -357,6 +357,83 @@ pub fn clear_chat(channel: &str) {
     });
 }
 
+/// Pin a chat message, or with no duration pin it until the stream ends.
+pub fn pin_message(channel: &str, message_id: &str, duration_seconds: Option<u32>) {
+    if reject_live_moderation_action(channel, "moderation pin") {
+        return;
+    }
+    let channel = channel.to_string();
+    let message_id = message_id.to_string();
+    let Some(auth) = capture_ui_moderation_auth(&channel) else {
+        return;
+    };
+    RUNTIME.spawn(async move {
+        let result = crate::backend::moderation::pin_message_with_auth(
+            &channel,
+            &message_id,
+            duration_seconds,
+            &auth,
+        )
+        .await;
+        publish_remote_moderation_result(
+            &auth,
+            result,
+            || {
+                let until = match duration_seconds {
+                    Some(seconds) => format!("for {}", duration_label(seconds)),
+                    None => "until the stream ends".to_string(),
+                };
+                push_moderation_success_toast(
+                    format!("Pinned a message in #{channel} {until}"),
+                    "Pinned a message.",
+                );
+            },
+            |error| {
+                crate::log_irc!(warn, "Pin failed: {}", error);
+                publish_moderation_warning(
+                    &channel,
+                    format!("Failed to pin the message in #{channel}"),
+                    error,
+                );
+            },
+        );
+    });
+}
+
+/// Unpin a pinned chat message for everyone.
+pub fn unpin_message(channel: &str, message_id: &str) {
+    if reject_live_moderation_action(channel, "moderation unpin") {
+        return;
+    }
+    let channel = channel.to_string();
+    let message_id = message_id.to_string();
+    let Some(auth) = capture_ui_moderation_auth(&channel) else {
+        return;
+    };
+    RUNTIME.spawn(async move {
+        let result =
+            crate::backend::moderation::unpin_message_with_auth(&channel, &message_id, &auth).await;
+        publish_remote_moderation_result(
+            &auth,
+            result,
+            || {
+                push_moderation_success_toast(
+                    format!("Unpinned the message in #{channel}"),
+                    "Unpinned a message.",
+                );
+            },
+            |error| {
+                crate::log_irc!(warn, "Unpin failed: {}", error);
+                publish_moderation_warning(
+                    &channel,
+                    format!("Failed to unpin the message in #{channel}"),
+                    error,
+                );
+            },
+        );
+    });
+}
+
 #[derive(Clone, Copy)]
 enum RoleMutation {
     Mod,

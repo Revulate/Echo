@@ -633,6 +633,7 @@ impl CanvasMessageList {
                     channel: self.channel_name.clone(),
                     source_split_id: Some(self.source_split_id),
                     allow_remote_actions: msg.allows_remote_message_actions() && !is_whisper,
+                    allow_pinning: msg.allows_pinning(),
                     is_whisper,
                     highlight_type: msg.flags.highlight_type.clone(),
                 },

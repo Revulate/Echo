@@ -830,6 +830,8 @@ fn render_pinned_chat_bubble<T: 'static>(
         "Show full pinned message"
     };
     let expansion_action_label_for_hover = expansion_action_label.to_string();
+    let unpin_button = crate::backend::irc::can_moderate_channel(&channel)
+        .then(|| unpin_bubble_button(split_id, channel.clone(), message_id.clone()));
 
     Some(
         div()
@@ -913,6 +915,7 @@ fn render_pinned_chat_bubble<T: 'static>(
                             .child(visible_label),
                     ),
             )
+            .children(unpin_button)
             .when(!redact, move |bubble| {
                 bubble.child(
                     div()
@@ -1015,6 +1018,48 @@ fn render_pinned_chat_bubble<T: 'static>(
             )
             .into_any_element(),
     )
+}
+
+/// The bubble's control that removes the pin for the whole channel, unlike the
+/// close button beside it, which hides the bubble in this split only.
+fn unpin_bubble_button(split_id: SplitId, channel: String, message_id: String) -> AnyElement {
+    const LABEL: &str = "Unpin for everyone";
+    let tooltip_source = format!("pinned-chat-bubble-{}-unpin", split_id.as_u64());
+    div()
+        .id(("pinned-chat-bubble-unpin", split_id.as_u64()))
+        .size(px(24.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(LABEL)
+        .hover(|style| style.bg(colors::bg_hover()))
+        .on_activate(move |_event, _window, cx| {
+            cx.stop_propagation();
+            clear_global_tooltip();
+            crate::backend::unpin_message(&channel, &message_id);
+        })
+        .on_hover(move |hovered, window, _app| {
+            if *hovered {
+                show_text_tooltip(
+                    window.window_handle(),
+                    tooltip_source.clone(),
+                    LABEL.to_string(),
+                    window.mouse_position(),
+                );
+            } else {
+                clear_global_tooltip_if_source_in_window(window.window_handle(), &tooltip_source);
+            }
+        })
+        .child(
+            svg()
+                .path("icons/pin-off.svg")
+                .size(px(14.0))
+                .text_color(colors::text_muted()),
+        )
+        .into_any_element()
 }
 
 /// The pin toggle for this split's header (or, while the header is collapsed,
