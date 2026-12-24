@@ -13,7 +13,7 @@ use crate::state::{AddSplitDirection, DragDropState, DropZone, SplitNode, SplitO
 use crate::theme::tokens::FontSize;
 use gpui::*;
 use smallvec::SmallVec;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 pub use echo_core::workspace::DividerResize;
@@ -582,9 +582,6 @@ pub struct SplitLayoutManager {
 
     pub unified_input_mode: bool,
 
-    /// Splits in moderation mode; keyed by id so tab switches and moves keep it.
-    split_mod_mode: HashSet<crate::state::SplitId>,
-
     pub cursor_position: Point<Pixels>,
     /// Window-space bounds per split, tagged with the render pass that wrote
     /// them. Bounds are keyed by tree path, so a closed or moved split would
@@ -633,7 +630,6 @@ impl SplitLayoutManager {
             add_split_mode_active: false,
             add_split_mode_suppressed_until_release: false,
             unified_input_mode: crate::backend::settings::get_unified_input_mode(),
-            split_mod_mode: HashSet::new(),
             cursor_position: Point::default(),
             split_hit_areas: HashMap::new(),
             painted_leaves: HashMap::new(),
@@ -1547,25 +1543,6 @@ impl SplitLayoutManager {
 
     pub fn update_cursor_position(&mut self, pos: Point<Pixels>) {
         self.cursor_position = pos;
-    }
-
-    /// Flip moderation mode for `split_id` and return the new state.
-    pub fn toggle_mod_mode(&mut self, split_id: crate::state::SplitId) -> bool {
-        if self.split_mod_mode.remove(&split_id) {
-            false
-        } else {
-            self.split_mod_mode.insert(split_id);
-            true
-        }
-    }
-
-    pub fn is_mod_mode(&self, split_id: crate::state::SplitId) -> bool {
-        self.split_mod_mode.contains(&split_id)
-    }
-
-    pub fn retain_mod_mode(&mut self, valid_ids: &HashSet<crate::state::SplitId>) {
-        self.split_mod_mode
-            .retain(|split_id| valid_ids.contains(split_id));
     }
 
     /// Record the current window width and split count.

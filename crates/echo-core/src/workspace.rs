@@ -154,6 +154,10 @@ pub enum SplitNode {
         /// as `header_collapsed`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         filters: Vec<String>,
+        /// Whether this pane shows the inline moderation buttons. Lives on the
+        /// leaf for the same reasons as `header_collapsed`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mod_mode: bool,
     },
     Split {
         /// Stable unique identifier for this container node
@@ -204,6 +208,7 @@ impl SplitNode {
             header_collapsed: false,
             deleted_mode: None,
             filters: Vec::new(),
+            mod_mode: false,
         }
     }
 
@@ -554,6 +559,26 @@ impl SplitNode {
         }
     }
 
+    /// Whether the leaf at `path` shows the inline moderation buttons.
+    pub fn mod_mode_at_path(&self, path: &[usize]) -> Option<bool> {
+        match self.node_at_path(path)? {
+            SplitNode::Leaf { mod_mode, .. } => Some(*mod_mode),
+            SplitNode::Split { .. } => None,
+        }
+    }
+
+    /// Persist the moderation mode for exactly one leaf.
+    pub fn set_mod_mode_at_path(&mut self, path: &[usize], enabled: bool) -> bool {
+        let Some(SplitNode::Leaf { mod_mode, .. }) = self.node_at_path_mut(path) else {
+            return false;
+        };
+        if *mod_mode == enabled {
+            return false;
+        }
+        *mod_mode = enabled;
+        true
+    }
+
     /// Remove a node at the provided path. Collapses single-child splits.
     pub fn remove_at_path(self, path: &[usize]) -> Option<SplitNode> {
         if path.is_empty() {
@@ -616,6 +641,7 @@ impl SplitNode {
                 header_collapsed,
                 deleted_mode,
                 filters,
+                mod_mode,
             } => {
                 if channel == target {
                     None
@@ -626,6 +652,7 @@ impl SplitNode {
                         header_collapsed,
                         deleted_mode,
                         filters,
+                        mod_mode,
                     })
                 }
             }
@@ -1758,6 +1785,31 @@ mod tests {
         // Should collapse to single leaf
         let remaining = result.unwrap();
         assert!(matches!(remaining, SplitNode::Leaf { channel, .. } if channel == "xqc"));
+    }
+
+    #[test]
+    fn mod_mode_is_saved_and_old_layouts_load_with_it_off() {
+        let old: SplitNode = serde_json::from_str(r#"{"Leaf":{"channel":"alice"}}"#).unwrap();
+        assert_eq!(old.mod_mode_at_path(&[]), Some(false));
+        assert!(!serde_json::to_string(&old).unwrap().contains("mod_mode"));
+
+        let mut layout = SplitNode::split(
+            SplitOrientation::Vertical,
+            vec![SplitNode::leaf("a".into()), SplitNode::leaf("b".into())],
+            vec![0.5, 0.5],
+        );
+        assert!(layout.set_mod_mode_at_path(&[1], true));
+        assert!(!layout.set_mod_mode_at_path(&[1], true));
+        assert!(!layout.set_mod_mode_at_path(&[], true));
+
+        let json = serde_json::to_string(&layout).unwrap();
+        let restored: SplitNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.mod_mode_at_path(&[0]), Some(false));
+        assert_eq!(restored.mod_mode_at_path(&[1]), Some(true));
+        assert_eq!(restored.mod_mode_at_path(&[]), None);
+
+        let left = restored.remove_leaf("a").unwrap();
+        assert_eq!(left.mod_mode_at_path(&[]), Some(true));
     }
 
     #[test]

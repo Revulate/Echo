@@ -1607,7 +1607,7 @@ pub fn render_chat_pane(
                 let overlay_mgr = app.overlay_manager.clone();
                 let app_entity = cx.entity().clone();
                 let layout_locked = app.app_state.read(cx).active_tab().is_locked;
-                let mod_mode = app.split_layout.read(cx).is_mod_mode(split_id);
+                let mod_mode = app.split_mod_mode(split_id, cx);
                 let split_filters = app
                     .split_chat_view(split_id)
                     .and_then(|view| split_filters_label(view.read(cx).split_filter_labels()));

@@ -201,6 +201,9 @@ pub struct ChatView {
     show_timestamp: bool,
     /// Whether this split is the active/focused split in its tab.
     is_active_split: bool,
+    /// Moderation mode is on and the account may moderate the channel, as of
+    /// the last [`Self::sync_mod_permission`].
+    mod_buttons_permitted: bool,
     /// Whether this view is the stream overlay's: read-only, see-through and
     /// without a scroll map.
     overlay: bool,
@@ -349,6 +352,7 @@ impl ChatView {
             highlights_enabled: true,
             show_timestamp: crate::backend::settings::get_show_message_timestamps(),
             is_active_split: true,
+            mod_buttons_permitted: false,
             overlay: false,
             dirty_reasons: {
                 let mut reasons = ChatViewDirtyReasons::default();
@@ -456,6 +460,21 @@ impl ChatView {
             .canvas_list
             .update(cx, |list, _| list.set_mod_mode(enabled));
         if changed {
+            self.mark_dirty_for(ChatViewDirtyReason::RenderParams);
+            self.canvas_list.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        }
+    }
+
+    /// Relayout a split in moderation mode when the right to moderate its
+    /// channel arrives or goes: a saved mode is restored before Twitch says
+    /// which roles the account has.
+    pub fn sync_mod_permission(&mut self, cx: &mut Context<Self>) {
+        let permitted = {
+            let list = self.canvas_list.read(cx);
+            list.mod_mode() && crate::backend::irc::can_moderate_channel(&self.channel)
+        };
+        if std::mem::replace(&mut self.mod_buttons_permitted, permitted) != permitted {
             self.mark_dirty_for(ChatViewDirtyReason::RenderParams);
             self.canvas_list.update(cx, |_, cx| cx.notify());
             cx.notify();

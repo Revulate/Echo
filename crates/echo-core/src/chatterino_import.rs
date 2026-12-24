@@ -1369,10 +1369,6 @@ fn parse_windows(plan: &mut ImportPlan, windows: Option<&Value>) {
     }
     for (splits, text) in [
         (
-            &differences.moderation_mode,
-            "had moderation mode on. Echo doesn't keep it per split, so turn it on in the split.",
-        ),
-        (
             &differences.split_filters,
             "had split filters. Import Filters too, so they keep them.",
         ),
@@ -1390,7 +1386,6 @@ fn parse_windows(plan: &mut ImportPlan, windows: Option<&Value>) {
 /// Per-split Chatterino settings Echo has no place for, by split label.
 #[derive(Default)]
 struct SplitDifferences {
-    moderation_mode: Vec<String>,
     split_filters: Vec<String>,
     spell_check: Vec<String>,
 }
@@ -1583,9 +1578,6 @@ impl SplitWalker<'_> {
         };
 
         let label = format!("{} ({})", split_label(&channel), self.tab);
-        if flag(node, "moderationMode", false) {
-            self.differences.moderation_mode.push(label.clone());
-        }
         let filters: Vec<String> = node
             .get("filters")
             .and_then(Value::as_array)
@@ -1602,6 +1594,7 @@ impl SplitWalker<'_> {
         }
         let mut leaf = SplitNode::leaf(channel);
         leaf.set_filters_at_path(&[], filters);
+        leaf.set_mod_mode_at_path(&[], flag(node, "moderationMode", false));
         Some(leaf)
     }
 }
@@ -2023,6 +2016,7 @@ mod tests {
         let (orientation, children, ratios) = split_parts(&main.layout);
         assert_eq!(*orientation, SplitOrientation::Vertical);
         assert_eq!(leaf_channel(&children[0]), "forsen");
+        assert_eq!(children[0].mod_mode_at_path(&[]), Some(true));
         assert!((ratios[0] - 0.75).abs() < 1e-6);
         assert!((ratios[1] - 0.25).abs() < 1e-6);
 
@@ -2031,6 +2025,7 @@ mod tests {
         let (inner_orientation, inner, inner_ratios) = split_parts(&children[1]);
         assert_eq!(*inner_orientation, SplitOrientation::Horizontal);
         assert_eq!(leaf_channel(&inner[0]), "alice");
+        assert_eq!(inner[0].mod_mode_at_path(&[]), Some(false));
         assert_eq!(leaf_channel(&inner[1]), WHISPERS_CHANNEL);
         assert!((inner_ratios[0] - 0.25).abs() < 1e-6);
         assert!((inner_ratios[1] - 0.75).abs() < 1e-6);
@@ -2049,10 +2044,6 @@ mod tests {
             .notes_for(ImportGroup::Tabs)
             .map(|note| note.text.as_str())
             .collect();
-        assert!(notes.contains(
-            &"Split #forsen (Main) had moderation mode on. Echo doesn't keep it per split, so \
-              turn it on in the split."
-        ));
         assert!(notes.contains(
             &"Split #forsen (Main) had split filters. Import Filters too, so they keep them."
         ));

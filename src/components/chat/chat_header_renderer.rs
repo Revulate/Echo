@@ -19,9 +19,10 @@ use crate::components::overlays::{
     show_text_tooltip,
 };
 use crate::components::ui::{
-    Button, ButtonExt, ButtonSize, ButtonVariant, ChipSize, ChipTone, chip, chip_button,
+    Button, ButtonExt, ButtonSize, ButtonVariant, ChipSize, ChipTone, chip_button,
 };
 use crate::config;
+use crate::managers::split_layout_manager::PathKey;
 use crate::managers::{OverlayManager, SplitLayoutManager};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes, Spacing};
@@ -480,12 +481,40 @@ fn header_metadata_has_content(
 
 const MOD_MODE_CHIP_WIDTH_PX: f32 = 36.0;
 
-/// Marks a split whose inline moderation buttons are on.
-fn render_mod_mode_chip() -> AnyElement {
-    chip("MOD", ChipTone::Success, ChipSize::Sm)
-        .w(px(MOD_MODE_CHIP_WIDTH_PX - Spacing::XS))
-        .justify_center()
-        .into_any_element()
+/// Marks a split whose inline moderation buttons are on; a click turns them
+/// off.
+fn render_mod_mode_chip(path_key: &PathKey, app: Entity<crate::app::EchoApp>) -> AnyElement {
+    let path = path_key.as_slice().to_vec();
+    let tooltip_source = format!("header-mod-mode-{}", path_key.stable_hash());
+    chip_button(
+        ("mod-mode-chip", path_key.stable_hash()),
+        "MOD",
+        ChipTone::Success,
+        ChipSize::Sm,
+        move |_, _, cx| {
+            clear_global_tooltip();
+            app.update(cx, |app, cx| {
+                app.set_split_mod_mode(path.clone(), false, cx);
+            });
+            cx.stop_propagation();
+        },
+    )
+    .aria_label("Moderation buttons are on: turn them off")
+    .w(px(MOD_MODE_CHIP_WIDTH_PX - Spacing::XS))
+    .justify_center()
+    .on_hover(move |hovered, window, _app| {
+        if *hovered {
+            show_text_tooltip(
+                window.window_handle(),
+                tooltip_source.clone(),
+                "Moderation buttons are on. Click to turn them off.".to_string(),
+                window.mouse_position(),
+            );
+        } else {
+            clear_global_tooltip_if_source_in_window(window.window_handle(), &tooltip_source);
+        }
+    })
+    .into_any_element()
 }
 
 /// The channel's current Twitch pin, as the split header's pin toggle sees it.
@@ -799,7 +828,9 @@ impl ChatHeaderRenderer {
                             }),
                         )
                     })
-                    .when(plan.mod_chip, |row| row.child(render_mod_mode_chip()))
+                    .when(plan.mod_chip, |row| {
+                        row.child(render_mod_mode_chip(&path_key, app.clone()))
+                    })
                     .child(div().flex_1().min_w_0().child(render_split_header_context(
                         channel,
                         band,

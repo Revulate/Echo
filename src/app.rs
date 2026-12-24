@@ -399,6 +399,7 @@ struct SplitLeaf<'a> {
     channel: &'a str,
     path: Vec<usize>,
     header_collapsed: bool,
+    mod_mode: bool,
 }
 
 /// What `split_vertical_chrome` needs to know about a split to size its chrome.
@@ -2728,8 +2729,6 @@ impl EchoApp {
         self.chat_views
             .retain(|split_id, _| valid_ids.contains(split_id));
         valid_ids.extend(self.app_state.read(cx).closed_tab_split_ids());
-        self.split_layout
-            .update(cx, |layout, _| layout.retain_mod_mode(&valid_ids));
 
         let renderer = self.chat_input_renderer.clone();
         cx.defer(move |cx| {
@@ -4820,6 +4819,7 @@ impl EchoApp {
                 split_id,
                 channel,
                 header_collapsed,
+                mod_mode,
                 ..
             } => {
                 let bounds_split_id = *split_id;
@@ -4872,6 +4872,7 @@ impl EchoApp {
                             channel: ch,
                             path: path.clone(),
                             header_collapsed: *header_collapsed,
+                            mod_mode: *mod_mode,
                         },
                         PaneExtent {
                             width: available_width,
@@ -5283,7 +5284,7 @@ impl EchoApp {
                 cx,
             )
         });
-        if self.split_layout.read(cx).is_mod_mode(split_id) {
+        if self.split_mod_mode(split_id, cx) {
             chat_view.update(cx, |view, cx| view.set_mod_mode(true, cx));
         }
         if let Some(mode) = self.split_deleted_mode(split_id, cx) {
@@ -5316,16 +5317,11 @@ impl EchoApp {
 
     /// Toggle moderation mode (inline mod buttons) for the active split.
     pub fn toggle_active_split_mod_mode(&mut self, cx: &mut Context<Self>) {
-        let Some((_, _, split_id)) = self.active_split_target(cx) else {
+        let Some((_, path, split_id)) = self.active_split_target(cx) else {
             return;
         };
-        let enabled = self
-            .split_layout
-            .update(cx, |layout, _| layout.toggle_mod_mode(split_id));
-        if let Some(chat_view) = self.chat_views.get(&split_id).cloned() {
-            chat_view.update(cx, |view, cx| view.set_mod_mode(enabled, cx));
-        }
-        cx.notify();
+        let enabled = !self.split_mod_mode(split_id, cx);
+        self.set_split_mod_mode(path, enabled, cx);
     }
 
     /// Scroll the active chat by page (for PageUp/PageDown)
@@ -5514,6 +5510,7 @@ impl EchoApp {
             channel,
             path,
             header_collapsed,
+            mod_mode,
         } = leaf;
         let pane_width = extent.width.max(0.0);
         let pane_height = extent.height.max(0.0);
@@ -5606,6 +5603,7 @@ impl EchoApp {
                     is_active,
                     cx,
                 );
+                view.sync_mod_permission(cx);
             });
             Some(chat_view)
         } else {
@@ -5617,7 +5615,6 @@ impl EchoApp {
             .read(cx)
             .is_split_settings_open(path_key);
         let layout_locked = self.app_state.read(cx).active_tab().is_locked;
-        let mod_mode = self.split_layout.read(cx).is_mod_mode(split_id);
 
         let split_filter_labels = chat_view
             .as_ref()
@@ -6299,6 +6296,39 @@ impl EchoApp {
             chat_view.update(cx, |view, cx| view.set_split_filter(filter, cx));
         }
         changed
+    }
+
+    /// Whether a split's leaf has moderation mode on, in whichever tab it is.
+    pub(crate) fn split_mod_mode(&self, split_id: SplitId, cx: &App) -> bool {
+        self.app_state
+            .read(cx)
+            .tabs
+            .iter()
+            .find_map(|tab| {
+                let path = tab.split_path_for_id(split_id)?;
+                tab.layout.mod_mode_at_path(&path)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Show or hide the inline moderation buttons of one active-tab split.
+    /// Saved on the leaf like the header state.
+    pub fn set_split_mod_mode(&mut self, path: Vec<usize>, enabled: bool, cx: &mut Context<Self>) {
+        let (changed, split_id) = self.app_state.update(cx, |state, _| {
+            let tab = state.active_tab_mut();
+            let split_id = tab.layout.split_id_at_path(&path);
+            let changed =
+                std::sync::Arc::make_mut(&mut tab.layout).set_mod_mode_at_path(&path, enabled);
+            (changed, split_id)
+        });
+        if !changed {
+            return;
+        }
+        if let Some(chat_view) = split_id.and_then(|id| self.chat_views.get(&id).cloned()) {
+            chat_view.update(cx, |view, cx| view.set_mod_mode(enabled, cx));
+        }
+        self.save_workspace_layout(cx);
+        cx.notify();
     }
 
     /// Save all tabs to disk.

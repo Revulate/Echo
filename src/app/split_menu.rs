@@ -46,6 +46,7 @@ enum SplitMenuAction {
     ToggleLogging {
         logged: bool,
     },
+    ToggleModMode,
     OpenCustomPlayer,
     OpenStreamlink,
     CloseSplit,
@@ -76,6 +77,7 @@ impl SplitMenuAction {
             | Self::ToggleLiveAlert { .. }
             | Self::ToggleLogging { .. } => 2,
             Self::ModLog
+            | Self::ToggleModMode
             | Self::OpenUnbanRequests
             | Self::EditStreamInfo
             | Self::RewardsQueue
@@ -367,6 +369,13 @@ impl EchoApp {
             .active_tab()
             .layout
             .deleted_mode_at_path(path_key.as_slice());
+        let mod_mode = self
+            .app_state
+            .read(cx)
+            .active_tab()
+            .layout
+            .mod_mode_at_path(path_key.as_slice())
+            .unwrap_or(false);
         // A placeholder split has no channel for the channel rows to act on.
         // Its layout leaf holds the placeholder id even when the header passed
         // a display label instead.
@@ -488,7 +497,19 @@ impl EchoApp {
             // info, read the rewards queue or start a prediction. Cross-ban
             // acts on the channels the signed-in account moderates.
             let login = channel.trim().trim_start_matches('#');
-            if backend::irc::can_moderate_channel(login) {
+            let can_moderate = backend::irc::can_moderate_channel(login);
+            if can_moderate || mod_mode {
+                rows.push(SplitMenuRow {
+                    action: SplitMenuAction::ToggleModMode,
+                    label: if mod_mode {
+                        "Moderation buttons: On".into()
+                    } else {
+                        "Moderation buttons: Off".into()
+                    },
+                    shortcut: shortcut_for(crate::backend::hotkeys::HotkeyAction::ToggleModMode),
+                });
+            }
+            if can_moderate {
                 rows.push(SplitMenuRow {
                     action: SplitMenuAction::OpenUnbanRequests,
                     label: "Unban requests".into(),
@@ -704,6 +725,9 @@ impl EchoApp {
                                         );
                                     }
                                     SplitMenuAction::ModLog => this.open_mod_log(cx),
+                                    SplitMenuAction::ToggleModMode => {
+                                        this.set_split_mod_mode(path.clone(), !mod_mode, cx);
+                                    }
                                     SplitMenuAction::OpenUnbanRequests => {
                                         let login = ch.trim().trim_start_matches('#');
                                         if !login.is_empty() {
