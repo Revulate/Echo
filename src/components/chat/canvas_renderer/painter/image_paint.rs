@@ -167,7 +167,9 @@ fn paint_single_image_direct(
     let modifier_flags = cmd.modifier_flags;
     let modifier_animated = super::emote_modifiers::modifier_is_animated(modifier_flags);
     let needs_transform = super::emote_modifiers::needs_pixel_transform(modifier_flags);
-    let slot_animated = cmd.is_animated || modifier_animated;
+    // Whether the image has no frames of its own, so its modifier's poses are
+    // drawn from the still one.
+    let mut is_still = !cmd.is_animated;
 
     let render_image = if cmd.is_animated {
         crate::log_emotes!(trace, "[PAINT] Animated path for url={}", cmd.url);
@@ -214,8 +216,9 @@ fn paint_single_image_direct(
                 let cache_state = image_cache::get_animated_cache_state(cmd.url.as_ref());
                 // A failed animation stays on its static image, which never
                 // changes frame; the image-load waker repaints a later recovery.
+                is_still = matches!(cache_state, image_cache::AnimatedCacheState::Failed);
                 if let Some((sink, _)) = slot.as_mut()
-                    && !matches!(cache_state, image_cache::AnimatedCacheState::Failed)
+                    && !is_still
                 {
                     sink.slots.unslotted |=
                         1 << (UNSLOTTED_IMAGE_STATE_SHIFT + animated_cache_state_tag(&cache_state));
@@ -265,8 +268,8 @@ fn paint_single_image_direct(
     };
 
     if let Some(img) = render_image {
-        if slot_animated
-            && !cmd.is_animated
+        if modifier_animated
+            && is_still
             && let Some((sink, key)) = slot
         {
             if let Ok(true) =

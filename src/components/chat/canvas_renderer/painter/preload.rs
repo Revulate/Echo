@@ -676,13 +676,11 @@ impl CanvasMessageList {
                 let url = cmd.url.as_ref();
                 command_index.hash(&mut scan.hasher);
                 // A modifier has nothing to move until its image is decoded.
-                // The image-load waker renders the row again when that lands.
-                let decoded = if cmd.is_animated {
-                    visit(&mut scan, url)
-                } else {
-                    image_cache::has_cached_render_image(url)
-                };
-                if modifier_animates && decoded {
+                // The image-load waker renders the row again when that lands. An
+                // image marked animated may turn out to be a still one: every
+                // Twitch emote is marked, since its URL does not tell.
+                let animation = cmd.is_animated && visit(&mut scan, url);
+                if modifier_animates && (animation || image_cache::has_cached_render_image(url)) {
                     scan.modifiers_animate = true;
                     if want_frame {
                         scan.modifier(url, cmd.modifier_flags, time_ms);
