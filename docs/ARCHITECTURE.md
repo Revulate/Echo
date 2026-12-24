@@ -451,7 +451,8 @@ arrive. Rows meant only for the person using Echo stay out as well
 command feedback, connection status, errors, and the copy of a whisper that
 every channel gets. `SystemRow::new` and `add_system_message` make private rows;
 what happened in the channel itself is added with `add_public_system_message` or
-`is_private: false`.
+`is_private: false`. `ChatMessage::stays_off_stream` is the one rule for all of
+these, and such a row does not wake a faded overlay either (`NewestRow`).
 `AppState::set_overlay_channel` keeps the channel joined and at full retention
 while no tab shows it. It shows the channel through the filters of the split it
 was opened from (`OverlayTarget`) and applies edits to those rules itself.

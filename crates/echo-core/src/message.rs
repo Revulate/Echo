@@ -482,6 +482,14 @@ impl ChatMessage {
             .then(|| self.id.strip_prefix(DELETION_NOTICE_ID_PREFIX))
             .flatten()
     }
+
+    /// Whether the stream overlay leaves this row out: it is meant only for
+    /// the person using Echo or for moderators, or quotes a deleted message.
+    pub fn stays_off_stream(&self) -> bool {
+        self.flags.is_private
+            || self.flags.is_moderators_only
+            || self.reported_deletion_id().is_some()
+    }
 }
 
 impl Default for ChatMessage {

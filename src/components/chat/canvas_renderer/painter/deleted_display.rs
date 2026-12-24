@@ -148,10 +148,7 @@ impl DeletedDisplayState {
     }
 
     fn leaves_out(&self, msg: &ChatMessage) -> bool {
-        self.for_stream
-            && (msg.flags.is_private
-                || msg.flags.is_moderators_only
-                || msg.reported_deletion_id().is_some())
+        self.for_stream && msg.stays_off_stream()
     }
 
     fn hides_watch_mark(&self, msg: &ChatMessage) -> bool {

@@ -17,6 +17,7 @@ use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use crate::utils::persist_window_bounds;
 use echo_core::channel_identity::normalize_channel_key;
+use echo_core::message::ChatMessage;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 #[cfg(target_os = "windows")]
@@ -257,12 +258,40 @@ fn release_overlay(app_state: &Entity<AppState>, cx: &mut App) {
     }
 }
 
+/// Tells arrivals the overlay draws from those it leaves out.
+#[derive(Default)]
+struct NewestRow {
+    /// Id of the newest row that does not stay off the stream. It may have
+    /// been deleted since.
+    id: Option<Arc<str>>,
+}
+
+impl NewestRow {
+    /// Move on to the end of `rows`. Returns whether the overlay draws any of
+    /// the rows after the one known so far. When that one is gone, only an
+    /// `appended` list has new rows for certain.
+    fn advance(&mut self, rows: &[Arc<ChatMessage>], appended: bool) -> bool {
+        let mut newest = None;
+        let mut draws_new = false;
+        for row in rows.iter().rev().filter(|row| !row.stays_off_stream()) {
+            if self.id.as_ref() == Some(&row.id) {
+                self.id = newest.or(self.id.take());
+                return draws_new;
+            }
+            newest.get_or_insert_with(|| Arc::clone(&row.id));
+            draws_new |= !row.flags.is_deleted;
+        }
+        let known = std::mem::replace(&mut self.id, newest);
+        draws_new && (appended || known.is_none())
+    }
+}
+
 /// Streamer overlay window component
 pub struct StreamerOverlay {
     app_state: Entity<AppState>,
     /// The channel's chat, drawn by the same renderer as a split.
     chat_view: Entity<ChatView>,
-    /// Restarts the idle fade when the channel gets a message.
+    /// Restarts the idle fade when the overlay gets a message to show.
     _chat_activity: Subscription,
     /// What `chat_view` shows.
     target: OverlayTarget,
@@ -358,23 +387,32 @@ impl StreamerOverlay {
             view.set_split_filter(split_filters::resolve(&target.filters), cx);
             view
         });
+        let mut newest = NewestRow::default();
+        newest.advance(&Self::rows(&chat_view, cx), false);
         // After the view, which has then filtered the new messages.
-        let mut shown = chat_view.read(cx).filtered_rows();
         let activity = cx.subscribe(&chat_state, move |this, _, event: &ChatStateEvent, cx| {
-            if !matches!(event, ChatStateEvent::Added) {
-                return;
-            }
-            // The rows stay the same list while the filters hide what arrives.
-            let rows = this.chat_view.read(cx).filtered_rows();
-            let hidden =
-                matches!((&shown, &rows), (Some(shown), Some(rows)) if Arc::ptr_eq(shown, rows));
-            shown = rows;
-            if !hidden {
+            let appended = match event {
+                ChatStateEvent::Added => true,
+                // A row left out so far may be one for viewers now.
+                ChatStateEvent::Replaced | ChatStateEvent::Retokenized => false,
+                ChatStateEvent::RowsRemoved(_)
+                | ChatStateEvent::UserDecorationsChanged { .. }
+                | ChatStateEvent::BadgeDecorationsChanged => return,
+            };
+            if newest.advance(&Self::rows(&this.chat_view, cx), appended) {
                 this.note_activity(cx);
                 cx.notify();
             }
         });
         (chat_view, activity)
+    }
+
+    /// The channel's rows as the split's filters let them through, before the
+    /// canvas leaves out what must not appear on a stream.
+    fn rows(chat_view: &Entity<ChatView>, cx: &App) -> Arc<Vec<Arc<ChatMessage>>> {
+        let view = chat_view.read(cx);
+        view.filtered_rows()
+            .unwrap_or_else(|| Arc::clone(&view.chat_state.read(cx).messages))
     }
 
     /// Apply edited filter rules and detach deleted ones, as
@@ -877,6 +915,79 @@ mod tests {
         assert_eq!(target.filters, ids(&["mods", "subs"]));
         target.detach_deleted_filters(|id| id == "subs");
         assert_eq!(target.filters, ids(&["subs"]));
+    }
+
+    fn row(id: &str, set: impl FnOnce(&mut ChatMessage)) -> Arc<ChatMessage> {
+        let mut message = ChatMessage {
+            id: Arc::from(id),
+            ..Default::default()
+        };
+        set(&mut message);
+        Arc::new(message)
+    }
+
+    #[test]
+    fn only_a_row_the_overlay_draws_counts_as_activity() {
+        let private = |id: &str| row(id, |message| message.flags.is_private = true);
+        let mut newest = NewestRow::default();
+        let mut rows = vec![row("old", |_| {})];
+        newest.advance(&rows, false);
+
+        rows.push(private("whisper"));
+        assert!(!newest.advance(&rows, true));
+        rows.push(row("ban", |message| {
+            message.flags.is_moderators_only = true;
+        }));
+        assert!(!newest.advance(&rows, true));
+        rows.push(row(
+            &echo_core::message::deletion_notice_id("gone"),
+            |message| message.flags.is_system = true,
+        ));
+        assert!(!newest.advance(&rows, true));
+
+        // Also when something left out arrives after it.
+        rows.push(row("chat", |_| {}));
+        rows.push(private("upload"));
+        assert!(newest.advance(&rows, true));
+        rows.push(private("connected"));
+        assert!(!newest.advance(&rows, true));
+        // The buffer dropped its oldest rows.
+        rows.drain(..4);
+        rows.push(row("next", |_| {}));
+        assert!(newest.advance(&rows, true));
+    }
+
+    #[test]
+    fn a_first_message_is_activity_and_a_private_one_is_not() {
+        let mut newest = NewestRow::default();
+        let mut rows = vec![row("connected", |message| message.flags.is_private = true)];
+        assert!(!newest.advance(&rows, true));
+        rows.push(row("first", |_| {}));
+        assert!(newest.advance(&rows, true));
+    }
+
+    #[test]
+    fn a_row_that_becomes_public_is_activity_and_a_removal_is_not() {
+        let mut newest = NewestRow::default();
+        let mut rows = vec![
+            row("old", |_| {}),
+            row("chat", |_| {}),
+            row("slow mode", |message| message.flags.is_private = true),
+        ];
+        newest.advance(&rows, false);
+
+        rows[2] = row("slow mode", |_| {});
+        assert!(newest.advance(&rows, false));
+        assert!(!newest.advance(&rows, false));
+
+        // Neither a deleted row nor one that leaves the list brings older
+        // rows back as new ones.
+        rows[2] = row("slow mode", |message| message.flags.is_deleted = true);
+        assert!(!newest.advance(&rows, false));
+        rows.pop();
+        assert!(!newest.advance(&rows, false));
+        rows.push(row("whisper", |message| message.flags.is_private = true));
+        assert!(!newest.advance(&rows, true));
     }
 
     #[test]
