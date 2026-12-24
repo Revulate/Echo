@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use echo_core::filter_expression::CostlyVariables;
+use echo_core::rule_pattern::RulePattern;
 
 use super::{
     HighlightBlacklistUser, HighlightRule, HighlightRuleEffects, HighlightRuleTarget,
@@ -30,17 +31,17 @@ struct CompiledHighlightRule {
 }
 
 enum HighlightMatcher {
-    Phrase(regex::Regex),
+    Phrase(RulePattern),
     UserExact {
         pattern: String,
         case_sensitive: bool,
     },
-    UserRegex(regex::Regex),
+    UserRegex(RulePattern),
     BadgeExact {
         candidates: Vec<BadgeCandidate>,
         case_sensitive: bool,
     },
-    BadgeRegex(regex::Regex),
+    BadgeRegex(RulePattern),
     Filter(echo_core::filter_expression::FilterExpression),
 }
 
@@ -72,7 +73,7 @@ fn current() -> arc_swap::Guard<Arc<CompiledHighlightRules>> {
 #[derive(Default)]
 struct CompiledExcludedUsers {
     exact: Vec<String>,
-    regex: Vec<regex::Regex>,
+    regex: Vec<RulePattern>,
 }
 
 static COMPILED_EXCLUDED_USERS: LazyLock<ArcSwap<CompiledExcludedUsers>> =
@@ -88,7 +89,7 @@ impl CompiledExcludedUsers {
                 continue;
             }
             if user.regex {
-                compiled.regex.extend(build_regex(pattern, false));
+                compiled.regex.extend(RulePattern::new(pattern, false));
             } else {
                 compiled.exact.push(pattern.to_owned());
             }
@@ -302,16 +303,8 @@ impl CompiledHighlightRule {
     }
 }
 
-fn compile_regex(pattern: &str, rule: &HighlightRule) -> Option<regex::Regex> {
-    build_regex(pattern, rule.case_sensitive)
-}
-
-fn build_regex(pattern: &str, case_sensitive: bool) -> Option<regex::Regex> {
-    regex::RegexBuilder::new(pattern)
-        .case_insensitive(!case_sensitive)
-        .unicode(true)
-        .build()
-        .ok()
+fn compile_regex(pattern: &str, rule: &HighlightRule) -> Option<RulePattern> {
+    RulePattern::new(pattern, rule.case_sensitive).ok()
 }
 
 fn compile_phrase(pattern: &str, rule: &HighlightRule) -> Option<HighlightMatcher> {

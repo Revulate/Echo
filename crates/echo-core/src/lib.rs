@@ -49,6 +49,7 @@ pub mod observers;
 pub mod overlay_state;
 pub mod quick_switch;
 pub mod reveal_pacer;
+pub mod rule_pattern;
 pub mod search;
 pub mod settings_event;
 pub mod slot;

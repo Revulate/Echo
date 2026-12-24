@@ -667,7 +667,7 @@ touching the area it guards; those with a self-test take `-SelfTest`
 - `crates/echo-*`: extracted crates. Most are GPUI-free domain and policy
   crates: `echo-core` (messages, the message buffer and chat snapshot,
   deduplication, channel observers and lifecycle, tab and workspace layout
-  state, filter expressions, hotkeys, OAuth token sanitizing, custom-command
+  state, filter expressions, rule patterns, hotkeys, OAuth token sanitizing, custom-command
   triggers, notification truncation, the slot resolver, and the `ECHO_*`
   switch parsing in `echo_core::env`), `echo-text-core`,
   `echo-emote-core`, `echo-cosmetics-core`, `echo-link-core` (link types and

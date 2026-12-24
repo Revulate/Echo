@@ -1387,13 +1387,10 @@ fn save_editor_filter(expected_generation: u64) {
 
     if is_replace {
         if editor.pattern_is_regex
-            && let Err(error) = regex::Regex::new(&expression)
+            && let Err(error) = echo_core::rule_pattern::RulePattern::new(&expression, false)
         {
             update_editor(|editor| {
-                editor.status = Some(format!(
-                    "Invalid regex: {}",
-                    super::brief_regex_error(&error)
-                ));
+                editor.status = Some(format!("Invalid regex: {error}"));
                 editor.status_is_error = true;
             });
             return;

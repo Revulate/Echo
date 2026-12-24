@@ -159,19 +159,6 @@ pub const DEVELOPER_DIAGNOSTICS_SETTINGS: &[SettingDescriptor] = &[
     debug::DEBUG_ACTIONS,
 ];
 
-/// The last line of a regex compile error: the reason, without the echoed
-/// pattern and caret lines, so it fits a one-line status.
-fn brief_regex_error(error: &regex::Error) -> String {
-    let message = error.to_string();
-    message
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("invalid pattern")
-        .to_string()
-}
-
 // Every per-host editor input and viewer state a section keeps outside the
 // surface is released from the two functions below, so a new editor registers
 // its cleanup here rather than in the surface.

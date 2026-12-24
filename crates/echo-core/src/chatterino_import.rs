@@ -16,8 +16,9 @@
 use crate::badge_key::TwitchBadgeGroup;
 use crate::channel_identity::{WATCHING_CHANNEL, WHISPERS_CHANNEL};
 use crate::filter_expression::FilterExpression;
+use crate::rule_pattern::{RulePattern, RulePatternError};
 use crate::workspace::{SplitNode, SplitOrientation};
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::Read;
@@ -1700,36 +1701,11 @@ pub fn layout_pane_key(layout: &SplitNode) -> Vec<(String, Vec<String>)> {
     panes
 }
 
-/// Why a Chatterino regex can't be used, or `None` when Rust `regex` accepts it.
+/// Why a Chatterino regex can't be used, or `None` when Echo's rules accept it.
 pub fn regex_problem(pattern: &str, case_sensitive: bool) -> Option<String> {
-    match RegexBuilder::new(pattern)
-        .case_insensitive(!case_sensitive)
-        .unicode(true)
-        .build()
-    {
-        Ok(_) => None,
-        Err(regex::Error::Syntax(message)) => {
-            let lower = message.to_ascii_lowercase();
-            Some(
-                if lower.contains("look-around") || lower.contains("look-behind") {
-                    "uses look-ahead or look-behind, which Echo's regex engine doesn't support"
-                        .to_string()
-                } else if lower.contains("backreference") {
-                    "uses a backreference, which Echo's regex engine doesn't support".to_string()
-                } else {
-                    let detail = message
-                        .lines()
-                        .find_map(|line| line.trim().strip_prefix("error:"))
-                        .map(str::trim)
-                        .unwrap_or("invalid syntax");
-                    format!("isn't a regex Echo can use ({detail})")
-                },
-            )
-        }
-        Err(regex::Error::CompiledTooBig(_)) => {
-            Some("is too large for Echo's regex engine".to_string())
-        }
-        Err(_) => Some("isn't a regex Echo can use".to_string()),
+    match RulePattern::new(pattern, case_sensitive).err()? {
+        RulePatternError::TooLarge => Some("is too large for Echo's regex engine".to_string()),
+        RulePatternError::Invalid(detail) => Some(format!("isn't a regex Echo can use ({detail})")),
     }
 }
 
@@ -2140,7 +2116,8 @@ mod tests {
                 {"pattern": "(?<=@)echo", "showInMentions": true, "alert": true, "sound": false, "regex": true, "case": false, "soundUrl": "", "color": "#7f7f3f49"},
                 {"pattern": "(a)\\1", "regex": true},
                 {"pattern": "   "},
-                "not an object"
+                "not an object",
+                {"pattern": "(unclosed", "regex": true}
             ],
             "users": [
                 {"pattern": "alice", "showInMentions": false, "alert": true, "sound": true, "regex": false, "case": false, "soundUrl": "https://example.com/ping.wav", "color": "nonsense"},
@@ -2202,18 +2179,22 @@ mod tests {
     }
 
     #[test]
-    fn chatterino_import_maps_highlights_and_skips_pcre_only_regexes() {
+    fn chatterino_import_maps_highlights_and_skips_unusable_ones() {
         let plan = plan(Some(SETTINGS), None, None);
         let kinds: Vec<_> = plan.highlights.iter().map(|h| h.kind).collect();
         assert_eq!(
             kinds,
             [
                 HighlightKind::Phrase,
+                HighlightKind::Phrase,
+                HighlightKind::Phrase,
                 HighlightKind::User,
                 HighlightKind::User,
                 HighlightKind::Badge
             ]
         );
+        assert_eq!(plan.highlights[1].pattern, "(?<=@)echo");
+        assert_eq!(plan.highlights[2].pattern, "(a)\\1");
         let phrase = &plan.highlights[0];
         assert_eq!(phrase.pattern, "pog");
         assert!(!phrase.alert);
@@ -2221,16 +2202,15 @@ mod tests {
         assert_eq!(phrase.sound_path.as_deref(), Some("C:/Sounds/My Ping.wav"));
         assert_eq!(phrase.color.as_deref(), Some("#7f7f3f49"));
 
-        let user = &plan.highlights[1];
+        let user = &plan.highlights[3];
         assert_eq!(user.sound_path, None);
         assert_eq!(user.color, None);
-        let badge = &plan.highlights[3];
+        let badge = &plan.highlights[5];
         assert_eq!(badge.pattern, "moderator");
         assert!(!badge.show_in_mentions);
         assert_eq!(badge.sound_path, None);
 
-        assert!(skipped_reason(&plan, "(?<=@)echo").contains("look-behind"));
-        assert!(skipped_reason(&plan, "(a)\\1").contains("backreference"));
+        assert!(skipped_reason(&plan, "(unclosed").contains("unclosed group"));
         assert_eq!(skipped_reason(&plan, "Highlight phrase #4"), "is empty");
         assert_eq!(
             skipped_reason(&plan, "Highlight phrase #5"),
@@ -2269,7 +2249,7 @@ mod tests {
     #[test]
     fn chatterino_import_maps_block_and_replace_ignore_phrases() {
         let plan = plan(Some(SETTINGS), None, None);
-        assert_eq!(plan.ignored_phrases.len(), 5);
+        assert_eq!(plan.ignored_phrases.len(), 6);
         assert_eq!(
             plan.ignored_phrases[0].action,
             IgnoreAction::Replace("***".to_string())
@@ -2280,16 +2260,13 @@ mod tests {
         );
         // Chatterino's default is case-sensitive; Echo's Replace ignores case,
         // so the pattern pins case itself. `$` stays literal.
-        let cost = &plan.ignored_phrases[3];
+        let cost = &plan.ignored_phrases[4];
         assert_eq!(cost.action, IgnoreAction::Replace("$5".to_string()));
         assert_eq!(cost.replace_pattern(), ("(?-i:Cost)".to_string(), true));
-        let pinned = RegexBuilder::new(&cost.replace_pattern().0)
-            .case_insensitive(true)
-            .build()
-            .unwrap();
+        let pinned = RulePattern::new(&cost.replace_pattern().0, false).unwrap();
         assert!(pinned.is_match("Cost") && !pinned.is_match("cost"));
         assert_eq!(
-            plan.ignored_phrases[4].replace_pattern(),
+            plan.ignored_phrases[5].replace_pattern(),
             ("(?: spaced )".to_string(), true)
         );
         assert_eq!(
@@ -2328,7 +2305,15 @@ mod tests {
                 .unwrap()
                 .matched
         );
-        assert!(skipped_reason(&plan, "(?<!x)y").contains("look-behind"));
+        let look_behind = &plan.ignored_phrases[3];
+        let expression = FilterExpression::parse(&look_behind.hide_filter_expression()).unwrap();
+        for (content, hidden) in [("y", true), ("xy", false)] {
+            let context = FilterContext {
+                content: content.to_string(),
+                ..FilterContext::default()
+            };
+            assert_eq!(expression.evaluate(&context).unwrap().matched, hidden);
+        }
     }
 
     #[test]

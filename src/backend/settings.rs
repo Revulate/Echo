@@ -2709,7 +2709,7 @@ enum CompiledNicknameNameRule {
         case_sensitive: bool,
     },
     Regex {
-        regex: regex::Regex,
+        regex: echo_core::rule_pattern::RulePattern,
         replacement: String,
     },
 }
@@ -2737,10 +2737,8 @@ impl CompiledNicknameRules {
             }
 
             if rule.regex {
-                let Ok(regex) = regex::RegexBuilder::new(pattern)
-                    .case_insensitive(!rule.case_sensitive)
-                    .unicode(true)
-                    .build()
+                let Ok(regex) =
+                    echo_core::rule_pattern::RulePattern::new(pattern, rule.case_sensitive)
                 else {
                     continue;
                 };

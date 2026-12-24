@@ -52,6 +52,12 @@ its HTML/CSS stack (`html5ever`, `markup5ever`, `selectors`, `cssparser`,
 `tendril`, `string_cache`, `phf` 0.14) are not in the lockfile;
 `cargo tree --locked --target all -i html5ever` is empty.
 
+Rule patterns run on `regex`. `fancy-regex` (with its own older `bit-set` and
+`bit-vec`) is used only in `crates/echo-core/src/rule_pattern.rs`, for patterns
+with look-around or a backreference, which `regex` cannot express. It shares
+`regex-automata` and `regex-syntax` with `regex`, and every search it runs has
+a step limit.
+
 Echo installs rustls's ring provider (`backend::http::ensure_rustls_crypto_provider`)
 and enables no crate feature that pulls in AWS-LC: its own `rustls` and
 `tokio-rustls` use `ring`, and `twitch-irc` is built with `transport-tcp`

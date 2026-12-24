@@ -13,6 +13,7 @@ chrono.workspace = true
 dashmap.workspace = true
 echo-emote-core.workspace = true
 echo-text-core.workspace = true
+fancy-regex = "0.22"
 regex.workspace = true
 rustc-hash.workspace = true
 serde = { workspace = true, features = ["rc"] }

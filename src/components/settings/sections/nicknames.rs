@@ -486,11 +486,10 @@ fn save_editor_rule(expected_generation: u64) {
 
     if user_id.is_empty()
         && editor.regex
-        && let Err(error) = regex::Regex::new(&pattern)
+        && let Err(error) =
+            echo_core::rule_pattern::RulePattern::new(&pattern, editor.case_sensitive)
     {
-        let brief = error.to_string();
-        let brief = brief.lines().last().unwrap_or("invalid regex").trim();
-        update_editor(|editor| editor.status = Some(format!("Invalid regex: {brief}")));
+        update_editor(|editor| editor.status = Some(format!("Invalid regex: {error}")));
         return;
     }
 

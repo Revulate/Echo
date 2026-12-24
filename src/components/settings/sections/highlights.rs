@@ -32,6 +32,7 @@ use crate::components::settings::widgets::{
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
+use echo_core::rule_pattern::RulePattern;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::LazyLock;
@@ -1433,7 +1434,7 @@ fn highlight_rules_with_editor_draft() -> (Option<Vec<HighlightRule>>, Vec<&'sta
                 "The filter rule you're editing has an invalid expression, so only saved rules were tested.",
             );
         }
-    } else if editor.regex && compile_highlight_regex(pattern, editor.case_sensitive).is_err() {
+    } else if editor.regex && RulePattern::new(pattern, editor.case_sensitive).is_err() {
         return skipped(
             "The rule you're editing has an invalid regex, so only saved rules were tested.",
         );
@@ -2906,16 +2907,6 @@ fn render_highlight_blacklist_mode_chip(label: &'static str, active: bool) -> im
         .child(label)
 }
 
-/// Compile a rule pattern the way highlight matching does, so a pattern that
-/// could never match is rejected when it is saved.
-fn compile_highlight_regex(pattern: &str, case_sensitive: bool) -> Result<(), regex::Error> {
-    regex::RegexBuilder::new(pattern)
-        .case_insensitive(!case_sensitive)
-        .unicode(true)
-        .build()
-        .map(|_| ())
-}
-
 fn save_highlight_blacklist_editor(expected_generation: u64) {
     let Some(editor) = prepare_highlight_blacklist_editor(expected_generation) else {
         return;
@@ -2930,13 +2921,10 @@ fn save_highlight_blacklist_editor(expected_generation: u64) {
         return;
     }
     if editor.regex
-        && let Err(error) = compile_highlight_regex(&pattern, false)
+        && let Err(error) = RulePattern::new(&pattern, false)
     {
         update_highlight_blacklist_editor(|editor| {
-            editor.status = Some(format!(
-                "Invalid regex: {}",
-                super::brief_regex_error(&error)
-            ));
+            editor.status = Some(format!("Invalid regex: {error}"));
             editor.status_is_error = true;
         });
         return;
@@ -2999,13 +2987,10 @@ fn save_highlight_rule_editor(expected_generation: u64) {
             return;
         }
     } else if editor.regex
-        && let Err(error) = compile_highlight_regex(&pattern, editor.case_sensitive)
+        && let Err(error) = RulePattern::new(&pattern, editor.case_sensitive)
     {
         update_highlight_rule_editor(|editor| {
-            editor.status = Some(format!(
-                "Invalid regex: {}",
-                super::brief_regex_error(&error)
-            ));
+            editor.status = Some(format!("Invalid regex: {error}"));
             editor.status_is_error = true;
         });
         return;

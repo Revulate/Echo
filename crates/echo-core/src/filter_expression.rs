@@ -1,6 +1,6 @@
 //! GPUI-free filter expression parser and evaluator.
 
-use regex::Regex;
+use crate::rule_pattern::RulePattern;
 use std::cell::RefCell;
 
 const MAX_FILTER_NESTING: usize = 64;
@@ -225,7 +225,7 @@ enum FilterValue {
     Bool(bool),
     Int(i64),
     String(String),
-    Regex(RegexLiteral),
+    Regex(RulePattern),
     List(Vec<FilterValue>),
     Missing,
 }
@@ -257,7 +257,7 @@ impl FilterValue {
             Self::Bool(value) => value.to_string(),
             Self::Int(value) => value.to_string(),
             Self::String(value) => value.clone(),
-            Self::Regex(regex) => regex.pattern.clone(),
+            Self::Regex(regex) => regex.as_str().to_string(),
             Self::List(values) => values
                 .iter()
                 .map(FilterValue::display_string)
@@ -266,12 +266,6 @@ impl FilterValue {
             Self::Missing => String::new(),
         }
     }
-}
-
-#[derive(Debug, Clone)]
-struct RegexLiteral {
-    pattern: String,
-    regex: Regex,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,10 +449,8 @@ impl<'a> Evaluator<'a> {
 
         match rhs {
             FilterValue::Regex(regex) => {
-                let matched = regex.regex.find(text);
-                if let Some(matched) = matched {
-                    self.matched_text
-                        .get_or_insert_with(|| matched.as_str().to_string());
+                if let Some(matched) = regex.find(text) {
+                    self.matched_text.get_or_insert_with(|| matched.to_string());
                     FilterValue::Bool(true)
                 } else {
                     FilterValue::Bool(false)
@@ -471,13 +463,10 @@ impl<'a> Evaluator<'a> {
                 let Some(index) = values.get(1).and_then(FilterValue::as_int) else {
                     return FilterValue::Bool(false);
                 };
-                let Some(captures) = regex.regex.captures(text) else {
+                let Some(captured) = regex.capture(text, index.max(0) as usize) else {
                     return FilterValue::Bool(false);
                 };
-                let captured = captures
-                    .get(index.max(0) as usize)
-                    .map(|capture| capture.as_str().to_string())
-                    .unwrap_or_default();
+                let captured = captured.to_string();
                 if !captured.is_empty() {
                     self.matched_text.get_or_insert_with(|| captured.clone());
                 }
@@ -629,7 +618,7 @@ fn values_equal(lhs: &FilterValue, rhs: &FilterValue) -> bool {
         (FilterValue::Bool(left), FilterValue::Bool(right)) => left == right,
         (FilterValue::Int(left), FilterValue::Int(right)) => left == right,
         (FilterValue::String(left), FilterValue::String(right)) => equals_ignore_case(left, right),
-        (FilterValue::Regex(left), FilterValue::Regex(right)) => left.pattern == right.pattern,
+        (FilterValue::Regex(left), FilterValue::Regex(right)) => left.as_str() == right.as_str(),
         (FilterValue::List(left), FilterValue::List(right)) => {
             left.len() == right.len()
                 && left
@@ -1021,7 +1010,7 @@ fn is_ident_continue(ch: char) -> bool {
 
 /// A regex literal compiled once by the lexer and handed to the parser as-is.
 #[derive(Debug, Clone)]
-struct LexedRegex(Regex);
+struct LexedRegex(RulePattern);
 
 impl PartialEq for LexedRegex {
     fn eq(&self, other: &Self) -> bool {
@@ -1031,14 +1020,14 @@ impl PartialEq for LexedRegex {
 
 impl Eq for LexedRegex {}
 
-fn compile_filter_regex(pattern: &str, case_insensitive: bool) -> Result<Regex, String> {
+fn compile_filter_regex(pattern: &str, case_insensitive: bool) -> Result<RulePattern, String> {
     let pattern = if case_insensitive {
         format!("(?i:{pattern})")
     } else {
         pattern.to_string()
     };
 
-    Regex::new(&pattern).map_err(|error| format!("invalid regex: {error}"))
+    RulePattern::new(&pattern, true).map_err(|error| format!("invalid regex: {error}"))
 }
 
 struct Parser {
@@ -1137,12 +1126,7 @@ impl Parser {
             Token::Ident(value) => Ok(Expr::Variable(value)),
             Token::Int(value) => Ok(Expr::Literal(FilterValue::Int(value))),
             Token::String(value) => Ok(Expr::Literal(FilterValue::String(value))),
-            Token::Regex(LexedRegex(regex)) => {
-                Ok(Expr::Literal(FilterValue::Regex(RegexLiteral {
-                    pattern: regex.as_str().to_string(),
-                    regex,
-                })))
-            }
+            Token::Regex(LexedRegex(regex)) => Ok(Expr::Literal(FilterValue::Regex(regex))),
             Token::True => Ok(Expr::Literal(FilterValue::Bool(true))),
             Token::False => Ok(Expr::Literal(FilterValue::Bool(false))),
             Token::LParen => {
@@ -1449,6 +1433,30 @@ mod tests {
             FilterExpression::parse("true false").unwrap_err(),
             "unexpected trailing input"
         );
+    }
+
+    #[test]
+    fn regex_literals_may_look_around_and_refer_back() {
+        let context = |content: &str| FilterContext {
+            content: content.to_string(),
+            ..FilterContext::default()
+        };
+        for (expression, matching, other) in [
+            (
+                r#"message.content match ri"(?<!\w)name(?!\w)""#,
+                "hey NAME",
+                "renamed",
+            ),
+            (r"message.content match /(.)\1{5,}/", "noooooooo", "nooo"),
+            (
+                r#"message.content match {r"(.)\1{5,}", 1} == "o""#,
+                "noooooooo",
+                "aaaaaaa",
+            ),
+        ] {
+            assert!(evaluate(expression, context(matching)), "{expression}");
+            assert!(!evaluate(expression, context(other)), "{expression}");
+        }
     }
 
     #[test]

@@ -27,7 +27,7 @@
 //! channel retokenize and the local history-cache reload — re-parses that baked
 //! pair and reproduces the same slots with NO replace-specific handling.
 
-use regex::{Regex, RegexBuilder};
+use echo_core::rule_pattern::RulePattern;
 use rustc_hash::FxHashMap;
 use std::sync::LazyLock;
 use std::sync::RwLock;
@@ -39,10 +39,10 @@ pub type TwitchEmotePositionMap = FxHashMap<usize, (String, usize)>;
 pub type ReplacementResult = (String, TwitchEmotePositionMap);
 
 /// A single compiled replace rule. Both literal-substring and regex patterns are
-/// represented as a case-insensitive `Regex` (literal patterns are `regex::escape`d
+/// represented as a case-insensitive pattern (literal patterns are `regex::escape`d
 /// first) so match offsets are always correct byte offsets into the original text.
 struct CompiledReplaceRule {
-    regex: Regex,
+    regex: RulePattern,
     replacement: String,
 }
 
@@ -125,16 +125,11 @@ fn compile_replace_rules() -> Vec<CompiledReplaceRule> {
                 return None;
             }
             let regex = if f.pattern_is_regex {
-                RegexBuilder::new(pattern)
-                    .case_insensitive(true)
-                    .build()
-                    .ok()?
+                RulePattern::new(pattern, false)
             } else {
-                RegexBuilder::new(&regex::escape(pattern))
-                    .case_insensitive(true)
-                    .build()
-                    .ok()?
-            };
+                RulePattern::new(&regex::escape(pattern), false)
+            }
+            .ok()?;
             Some(CompiledReplaceRule {
                 regex,
                 replacement: f.replacement.unwrap_or_default(),
@@ -161,13 +156,13 @@ fn apply_replacements_with_rules(
     }
     let mut spans: Vec<Span<'_>> = Vec::new();
     for rule in rules {
-        for m in rule.regex.find_iter(content) {
-            if m.start() == m.end() {
+        for range in rule.regex.match_ranges(content) {
+            if range.is_empty() {
                 continue;
             }
             spans.push(Span {
-                start: m.start(),
-                end: m.end(),
+                start: range.start,
+                end: range.end,
                 repl: rule.replacement.as_str(),
             });
         }
