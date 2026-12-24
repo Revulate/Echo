@@ -590,8 +590,9 @@ fn dispatch_ui_action(
     }
 }
 
-/// Open what a notification is about: in the tab that shows the channel, else
-/// in its popup window, else in a new tab.
+/// Open what a notification is about: in the tab that shows it, else in the
+/// channel's popup window, else in a tab whose filters hide the message or in
+/// a new tab.
 fn open_notification_target(
     target: backend::ui_actions::NotificationTarget,
     app_state: &Entity<AppState>,
@@ -615,10 +616,14 @@ fn open_notification_target(
             message_id,
         } => (channel, Some(message_id)),
     };
-    let in_tab = app_state.update(cx, |state, _| {
-        crate::app::find_open_tab_channel_target(state, &channel).is_some()
+    let (in_tab, shown_in_tab) = app_state.update(cx, |state, cx| {
+        let in_tab = crate::app::find_open_tab_channel_target(state, &channel).is_some();
+        let shown = message_id.as_deref().map_or(in_tab, |message_id| {
+            crate::app::find_open_split_showing(state, &channel, message_id, cx).is_some()
+        });
+        (in_tab, shown)
     });
-    if !in_tab
+    if !shown_in_tab
         && cx.update(|cx| {
             crate::components::chat::show_in_open_popup(&channel, message_id.as_deref(), cx)
         })

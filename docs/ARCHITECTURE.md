@@ -393,9 +393,10 @@ inserts carry that `SplitId`; `pending_ui_work.rs` tries the tabs first and
 then hands them to the popup's own input. Threads, link prompts and other
 dialogs draw in the main window, so whatever opens one from a popout also calls
 `components::ui::bring_main_window_forward`, which also shows a main window
-that is in the tray. A clicked desktop notification goes to the tab that
-shows its channel, else to the channel's popup (`show_in_open_popup`), and
-opens a new tab only when neither exists.
+that is in the tray. A clicked desktop notification goes to a tab that shows
+its message, else to the channel's popup (`show_in_open_popup`), else to a tab
+whose filters hide the message, and opens a new tab only when none of them
+exists.
 
 The stream overlay (`src/components/streamer_overlay/window.rs`) hosts
 `ChatView::new_overlay`: the same rows as a split, drawn without a fill, a

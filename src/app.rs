@@ -166,31 +166,43 @@ pub(crate) fn find_open_tab_channel_target(
     app_state: &AppState,
     channel: &str,
 ) -> Option<(usize, Vec<usize>, String)> {
-    let active_idx = app_state.active_tab_idx;
-    std::iter::once((active_idx, app_state.active_tab()))
-        .chain(
-            app_state
-                .tabs
-                .iter()
-                .enumerate()
-                .filter(|(idx, _)| *idx != active_idx),
-        )
-        .find_map(|(tab_index, tab)| {
-            tab_channel_target(tab, channel).map(|(path, resolved)| (tab_index, path, resolved))
-        })
+    first_channel_target(&app_state.tabs, app_state.active_tab_idx, channel)
 }
 
-/// [`find_open_tab_channel_target`], but a split whose own filters hide
-/// `message_id` is passed over while another one shows it.
-fn find_open_split_showing(
+/// The tabs with their index, the active one first.
+fn tabs_active_first(
+    tabs: &[crate::state::TabState],
+    active_idx: usize,
+) -> impl Iterator<Item = (usize, &crate::state::TabState)> {
+    tabs.get(active_idx)
+        .map(|tab| (active_idx, tab))
+        .into_iter()
+        .chain(
+            tabs.iter()
+                .enumerate()
+                .filter(move |(idx, _)| *idx != active_idx),
+        )
+}
+
+fn first_channel_target(
+    tabs: &[crate::state::TabState],
+    active_idx: usize,
+    channel: &str,
+) -> Option<(usize, Vec<usize>, String)> {
+    tabs_active_first(tabs, active_idx).find_map(|(tab_index, tab)| {
+        tab_channel_target(tab, channel).map(|(path, resolved)| (tab_index, path, resolved))
+    })
+}
+
+/// [`find_open_tab_channel_target`] among the splits whose own filters let
+/// `message_id` through. `None` when every open one hides it.
+pub(crate) fn find_open_split_showing(
     app_state: &AppState,
     channel: &str,
     message_id: &str,
     cx: &App,
 ) -> Option<(usize, Vec<usize>, String)> {
-    let default = find_open_tab_channel_target(app_state, channel)?;
-    let shows = |tab_index: usize, path: &[usize]| {
-        let filters = app_state.tabs[tab_index].layout.filters_at_path(path);
+    let filters_show = |filters: &[String]| {
         let Some(filter) = backend::split_filters::resolve(filters) else {
             return true;
         };
@@ -206,20 +218,31 @@ fn find_open_split_showing(
                     .is_none_or(|message| filter.shows(message))
             })
     };
-    if shows(default.0, &default.1) {
-        return Some(default);
+    first_channel_target_with(
+        &app_state.tabs,
+        app_state.active_tab_idx,
+        channel,
+        filters_show,
+    )
+}
+
+/// [`first_channel_target`] among the splits whose filters `accepts`.
+fn first_channel_target_with(
+    tabs: &[crate::state::TabState],
+    active_idx: usize,
+    channel: &str,
+    accepts: impl Fn(&[String]) -> bool,
+) -> Option<(usize, Vec<usize>, String)> {
+    let preferred = first_channel_target(tabs, active_idx, channel)?;
+    if accepts(tabs[preferred.0].layout.filters_at_path(&preferred.1)) {
+        return Some(preferred);
     }
-    let active = app_state.active_tab_idx;
-    let other = std::iter::once(active)
-        .chain((0..app_state.tabs.len()).filter(|index| *index != active))
-        .find_map(|index| {
-            let (path, label) = app_state.tabs[index]
-                .channel_targets()
-                .into_iter()
-                .find(|(path, label)| label.eq_ignore_ascii_case(channel) && shows(index, path))?;
-            Some((index, path, label))
-        });
-    other.or(Some(default))
+    tabs_active_first(tabs, active_idx).find_map(|(index, tab)| {
+        let (path, label) = tab.channel_targets().into_iter().find(|(path, label)| {
+            label.eq_ignore_ascii_case(channel) && accepts(tab.layout.filters_at_path(path))
+        })?;
+        Some((index, path, label))
+    })
 }
 
 /// Locate an open split by id, with the channel its layout leaf stores (the
@@ -7529,5 +7552,43 @@ impl EchoApp {
 impl Focusable for EchoApp {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::TabState;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_channel_target_can_be_limited_to_splits_whose_filters_accept() {
+        let filtered = |channel: &str, filters: &[&str]| {
+            let mut leaf = SplitNode::leaf(channel.to_string());
+            let filters = filters.iter().map(|id| id.to_string()).collect();
+            leaf.set_filters_at_path(&[], filters);
+            leaf
+        };
+        let accepted = |tabs: &[TabState], active: usize| {
+            first_channel_target_with(tabs, active, "alpha", |filters| filters != ["mods"])
+                .map(|(tab, path, _)| (tab, path))
+        };
+
+        // Only a filtered split has the channel: no split shows the message,
+        // though the channel is open.
+        let mut tabs = vec![TabState::with_layout(filtered("alpha", &["mods"]))];
+        assert_eq!(accepted(&tabs, 0), None);
+        assert!(first_channel_target(&tabs, 0, "alpha").is_some());
+
+        // Another split of the channel is used, in whichever tab it is.
+        tabs.push(TabState::with_layout(SplitNode::split(
+            SplitOrientation::Horizontal,
+            vec![filtered("beta", &[]), filtered("alpha", &[])],
+            vec![0.5, 0.5],
+        )));
+        assert_eq!(accepted(&tabs, 0), Some((1, vec![1])));
+        tabs[0] = TabState::with_layout(filtered("alpha", &["subs"]));
+        assert_eq!(accepted(&tabs, 0), Some((0, Vec::new())));
+        assert_eq!(accepted(&tabs, 1), Some((1, vec![1])));
     }
 }

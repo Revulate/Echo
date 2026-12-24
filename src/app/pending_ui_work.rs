@@ -912,6 +912,8 @@ impl EchoApp {
             let target = {
                 let app_state = self.app_state.read(cx);
                 find_open_split_showing(app_state, &jump.channel, &jump.message_id, cx)
+                    // Hidden everywhere: the split says so.
+                    .or_else(|| find_open_tab_channel_target(app_state, &jump.channel))
             };
 
             let Some((tab_index, path, channel)) = target else {
