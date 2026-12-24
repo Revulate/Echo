@@ -316,6 +316,7 @@ core_test	crates/echo-core/src/search.rs	supports_hash_prefixed_channel_filters
 core_test	crates/echo-core/src/search.rs	supports_negated_filters
 core_test	crates/echo-core/src/search.rs	supports_regex_filter
 core_test	crates/echo-core/src/search.rs	supports_reply_type
+core_test	crates/echo-core/src/search.rs	text_matches_as_shown_and_as_it_was_sent
 core_test	crates/echo-core/src/settings_event.rs	layout_affecting_settings_events_require_invalidation
 core_test	crates/echo-core/src/settings_event.rs	non_layout_settings_events_do_not_require_invalidation
 core_test	crates/echo-core/src/slot.rs	semantic_identity_distinguishes_visually_equal_provider_emotes
@@ -338,6 +339,7 @@ core_test	crates/echo-core/src/slot_parser.rs	test_parse_url
 core_test	crates/echo-core/src/slot_parser.rs	test_parse_with_twitch_emote
 core_test	crates/echo-core/src/slot_parser.rs	test_parse_www_url_without_protocol
 core_test	crates/echo-core/src/slot_parser.rs	test_split_emote_token_with_punctuation
+core_test	crates/echo-core/src/slot_parser.rs	the_invisible_filler_leaves_the_text_and_no_empty_slot
 core_test	crates/echo-core/src/slot_parser.rs	url_classification_precedes_emote_resolution
 core_test	crates/echo-core/src/slot_parser.rs	urls_and_mentions_keep_precedence_when_a_later_emoji_is_inline
 core_test	crates/echo-core/src/slot_parser.rs	utf8_twitch_emote_offsets_use_character_indices
@@ -939,6 +941,7 @@ root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	hue_rot
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	phases_change_exactly_when_announced
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	the_modifier_cache_stays_within_its_byte_budget
 root_test	src/components/chat/canvas_renderer/painter/emote_modifiers.rs	the_still_image_is_not_the_first_animated_pose
+root_test	src/components/chat/canvas_renderer/painter/height_anchor.rs	the_anchor_row_gives_the_same_offset_back
 root_test	src/components/chat/canvas_renderer/painter/message_delta.rs	a_history_merge_after_two_appends_in_one_frame_keeps_the_waiting_rows
 root_test	src/components/chat/canvas_renderer/painter/message_delta.rs	a_rebuild_while_scrolled_away_marks_the_rows_after_the_last_kept_one
 root_test	src/components/chat/canvas_renderer/painter/message_delta.rs	front_drop_reads_only_a_front_drop_with_an_optional_append
@@ -981,6 +984,7 @@ root_test	src/components/chat/canvas_renderer/text_shaping.rs	a_stretch_wider_th
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	a_wrapped_link_keeps_its_hitboxes_beside_tall_media
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	ascii_text_slot_preserves_hard_breaks_and_source_text
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	cjk_text_wraps_without_whitespace
+root_test	src/components/chat/canvas_renderer/text_shaping.rs	copied_text_keeps_the_spaces_around_emoji
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	emoji_zwj_clusters_wrap_without_split_artifacts
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	emote_gaps_are_the_same_on_wrapped_lines
 root_test	src/components/chat/canvas_renderer/text_shaping.rs	mod_button_hitbox_covers_its_chip_on_a_tall_line
@@ -999,6 +1003,7 @@ root_test	src/components/chat/canvas_renderer/tooltip.rs	every_hitbox_with_a_too
 root_test	src/components/chat/canvas_renderer/tooltip.rs	hitboxes_without_tooltip_content_count_as_no_tooltip
 root_test	src/components/chat/channel_popup.rs	requests_route_by_split_id_and_by_channel_only_without_one
 root_test	src/components/chat/chat_header_renderer.rs	a_feed_shows_no_moderation_chip
+root_test	src/components/chat/chat_header_renderer.rs	a_status_chip_is_whole_or_absent
 root_test	src/components/chat/chat_header_renderer.rs	header_row_fits_with_the_pin_at_every_split_width
 root_test	src/components/chat/chat_header_renderer.rs	live_header_metadata_hides_with_streamer_mode_stats
 root_test	src/components/chat/chat_header_renderer.rs	offline_header_metadata_has_content_only_with_a_category
@@ -1023,6 +1028,7 @@ root_test	src/components/overlays/emote_picker/inline.rs	picker_covers_a_compose
 root_test	src/components/overlays/global_tooltip.rs	a_new_target_or_source_shows_the_tooltip
 root_test	src/components/overlays/global_tooltip.rs	poisoned_transient_state_is_reset_and_unpoisoned
 root_test	src/components/overlays/global_tooltip.rs	the_same_target_is_not_shown_again
+root_test	src/components/overlays/hotkey_cheat_sheet.rs	navigation_keys_stay_inside_the_sheet
 root_test	src/components/overlays/hotkey_cheat_sheet.rs	test_category_actions
 root_test	src/components/overlays/media_inspector.rs	candidates_try_the_full_size_rendition_before_the_card_image
 root_test	src/components/overlays/media_inspector.rs	failure_text_names_the_size_of_a_refused_image
@@ -1336,6 +1342,7 @@ root_test	src/utils/open_url.rs	opened_url_history_keeps_distinct_urls_bounded
 root_test	src/utils/web_search.rs	search_addresses_must_take_the_text_as_a_query
 root_test	src/utils/web_search.rs	search_is_named_after_the_engine_or_the_site
 root_test	src/utils/web_search.rs	selected_text_becomes_one_encoded_query
+root_test	src/utils/window.rs	a_window_reopens_at_the_frame_inside_its_resize_border
 cache_preload_tool_test	tools/cache-preload-check/src/lib.rs	no_argument_output_is_byte_exact
 media_cache_test	crates/echo-media-cache/src/decode.rs	decoded_gif_frames_hold_the_bulk_compress_bytes
 media_cache_test	crates/echo-media-cache/src/decode.rs	frame_compressor_matches_bulk_compress_and_stores_exact_size
@@ -1426,7 +1433,7 @@ chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_force_
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_growth_respects_hysteresis_threshold
 chat_render_test	crates/echo-chat-render/src/width_bucket.rs	width_bucket_shrink_respects_hysteresis_threshold
 summary	contract_tools	38
-summary	root_tests	830
+summary	root_tests	835
 summary	cache_preload_tool_tests	1
 summary	autocomplete_core_tests	30
 summary	cache_policy_tests	20
@@ -1435,7 +1442,7 @@ summary	cosmetics_core_tests	6
 summary	emote_core_tests	15
 summary	link_core_tests	38
 summary	media_cache_tests	59
-summary	core_tests	318
+summary	core_tests	320
 summary	render_core_tests	47
 summary	text_core_tests	33
 summary	root_doctests_runnable	3
