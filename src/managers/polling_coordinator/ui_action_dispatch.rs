@@ -756,6 +756,7 @@ fn confirm_open_link(
             modal.on_alternate = on_alternate;
             modal.on_tertiary = Some(on_tertiary);
             cx.notify();
+            ConfirmationModal::bring_main_window_forward(cx);
         });
     });
 }

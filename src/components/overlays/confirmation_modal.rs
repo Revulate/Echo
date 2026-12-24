@@ -88,9 +88,14 @@ impl ConfirmationModal {
         self.on_alternate = None;
         self.on_tertiary = None;
         cx.notify();
-        // The modal draws in the main window; bring that window forward so a
-        // confirmation asked for from a popout (Settings) is not hidden
-        // behind it.
+        Self::bring_main_window_forward(cx);
+    }
+
+    /// The modal draws in the main window. Bring that window forward so a
+    /// confirmation asked for from another window is not hidden behind it.
+    /// Deferred, because activating a window from inside this update could
+    /// re-enter it.
+    pub fn bring_main_window_forward(cx: &mut Context<Self>) {
         cx.defer(|cx| {
             let main_window = cx
                 .windows()
