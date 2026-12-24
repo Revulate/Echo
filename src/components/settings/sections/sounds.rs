@@ -779,7 +779,7 @@ fn render_sound_events_settings<T: 'static>(
                     SOUND_WHILE_FOCUSED,
                     while_focused,
                     sound_defaults().play_sounds_while_focused,
-                    "Turn off to hear mentions, highlights and whispers only while another window is in front.",
+                    "Turn off to hear mentions, highlights, whispers, subs, raids and announcements only while another window is in front.",
                     stacked,
                     cx,
                     backend::set_play_sounds_while_focused,

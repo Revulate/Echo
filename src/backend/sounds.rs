@@ -424,7 +424,7 @@ fn default_play_sounds_while_focused() -> bool {
     true
 }
 
-/// Whether a highlight or whisper sound may play, given whether Echo has focus.
+/// Whether a sound for a chat message may play, given whether Echo has focus.
 /// `focused` asks the window system, so it is called only when it decides.
 fn highlight_sound_allowed(while_focused: bool, focused: impl FnOnce() -> bool) -> bool {
     while_focused || !focused()
@@ -436,8 +436,8 @@ pub struct SoundSettings {
     pub global_enabled: bool,
     pub global_volume: f32,
     pub desktop_notifications_enabled: bool,
-    /// Off: highlight and whisper sounds play only while another window has
-    /// focus.
+    /// Off: sounds for chat messages and notices play only while another
+    /// window has focus.
     #[serde(default = "default_play_sounds_while_focused")]
     pub play_sounds_while_focused: bool,
     #[serde(default)]
@@ -941,8 +941,9 @@ impl SoundStore {
         });
     }
 
-    /// Whether chat highlight and whisper sounds may play now. Event sounds,
-    /// such as a channel going live, do not depend on focus.
+    /// Whether a sound for a chat message or notice may play now: mentions,
+    /// highlights, whispers, subs, raids and announcements. Sounds for other
+    /// events, such as a channel going live, do not depend on focus.
     pub fn highlight_sounds_allowed_now(&self) -> bool {
         highlight_sound_allowed(
             self.settings.read_or_recover().play_sounds_while_focused,
@@ -1142,7 +1143,7 @@ impl SoundStore {
         self.save();
     }
 
-    /// Set whether highlight and whisper sounds play while Echo has focus
+    /// Set whether sounds for chat messages and notices play while Echo has focus
     pub fn set_play_sounds_while_focused(&self, enabled: bool) {
         self.settings.write_or_recover().play_sounds_while_focused = enabled;
         self.save();
