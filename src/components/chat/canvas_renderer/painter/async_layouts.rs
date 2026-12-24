@@ -40,8 +40,9 @@ impl CanvasMessageList {
                     &self.channel_name,
                 ),
             };
-            if let Some((layout, quantized_width)) =
-                self.async_layout_manager.get_layout(&msg_id, &versions)
+            if let Some((layout, quantized_width)) = self
+                .async_layout_manager
+                .take_ready_layout(&msg_id, &versions)
             {
                 let cache_key = LayoutCacheKey {
                     message_id: SharedString::from(Arc::clone(&msg_id)),

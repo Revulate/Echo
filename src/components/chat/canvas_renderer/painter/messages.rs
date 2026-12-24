@@ -527,9 +527,10 @@ impl CanvasMessageList {
             || self.async_layout_manager.statuses_len()
                 > self.message_model.messages.len() + STATUS_PRUNE_HEADROOM;
         if should_prune_statuses {
+            let message_model = &self.message_model;
             let removed = self
                 .async_layout_manager
-                .prune_statuses_for_messages(self.message_model.messages.as_slice());
+                .prune_statuses(|message_id| message_model.get_message_index(message_id).is_some());
             if removed > 0 {
                 crate::log_perf_render!(
                     trace,

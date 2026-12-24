@@ -769,32 +769,31 @@ impl AsyncLayoutManager {
             .unwrap_or(LayoutStatus::Pending)
     }
 
-    /// The ready layout for a message with the quantized width bucket it was
-    /// shaped for, if one is available.
-    pub fn get_layout(
+    /// Take a message's finished layout, with the quantized width bucket it was
+    /// shaped for, out of the status map: the layout caches own it from here.
+    /// A finished layout that no longer fits `versions` is dropped. An entry a
+    /// newer job is still computing stays.
+    pub fn take_ready_layout(
         &self,
         message_id: &str,
         versions: &LayoutVersions,
     ) -> Option<(Arc<CanvasMessageLayout>, u32)> {
-        let statuses = self.statuses.read_or_recover();
-        let current_manager_epoch = self.manager_work.current_epoch.load(Ordering::Acquire);
-        match statuses.get(message_id) {
-            Some(
-                entry @ LayoutStatusEntry {
-                    status: LayoutStatus::Ready(layout),
-                    identity,
-                    manager_epoch,
-                    ..
-                },
-            ) if *manager_epoch == current_manager_epoch
-                && identity.matches_current(versions)
-                && !layout.is_stale_for_channel()
-                && entry.ready_layout_survives_evictions(layout) =>
-            {
-                Some((layout.clone(), identity.quantized_width))
+        let entry = {
+            let mut statuses = self.statuses.write_or_recover();
+            if !matches!(statuses.get(message_id)?.status, LayoutStatus::Ready(_)) {
+                return None;
             }
-            _ => None,
-        }
+            statuses.remove(message_id)?
+        };
+        let LayoutStatus::Ready(layout) = &entry.status else {
+            return None;
+        };
+        let current_manager_epoch = self.manager_work.current_epoch.load(Ordering::Acquire);
+        (entry.manager_epoch == current_manager_epoch
+            && entry.identity.matches_current(versions)
+            && !layout.is_stale_for_channel()
+            && entry.ready_layout_survives_evictions(layout))
+        .then(|| (Arc::clone(layout), entry.identity.quantized_width))
     }
 
     /// Get the *quantized width bucket* that was used to compute the layout.
@@ -877,15 +876,17 @@ impl AsyncLayoutManager {
             .retain(|message_id, _| !message_ids.contains(message_id));
     }
 
-    /// Prune per-message status entries that no longer correspond to active messages.
+    /// Prune per-message status entries whose message `is_active` rejects.
     ///
     /// Long-running sessions can rotate thousands of message IDs through the buffer.
     /// Without pruning, `statuses` keeps stale IDs indefinitely and inflates per-frame scans.
-    pub fn prune_statuses_for_messages(&self, messages: &[Arc<ChatMessage>]) -> usize {
-        let keep_ids: HashSet<&str> = messages.iter().map(|m| m.id.as_ref()).collect();
+    pub fn prune_statuses(&self, is_active: impl Fn(&str) -> bool) -> usize {
+        if self.statuses_len() == 0 {
+            return 0;
+        }
         let mut statuses = self.statuses.write_or_recover();
         let before = statuses.len();
-        statuses.retain(|message_id, _| keep_ids.contains(message_id.as_ref()));
+        statuses.retain(|message_id, _| is_active(message_id));
         let removed = before.saturating_sub(statuses.len());
 
         if removed > 0 {
@@ -976,11 +977,7 @@ mod tests {
             );
         }
 
-        let keep_message = ChatMessage {
-            id: Arc::from("keep"),
-            ..ChatMessage::default()
-        };
-        let removed = manager.prune_statuses_for_messages(&[Arc::new(keep_message)]);
+        let removed = manager.prune_statuses(|message_id| message_id == "keep");
         assert_eq!(removed, 1);
 
         let statuses = manager.statuses.read_or_recover();
@@ -1024,9 +1021,85 @@ mod tests {
             );
         }
 
-        let removed = manager.prune_statuses_for_messages(&[]);
+        let removed = manager.prune_statuses(|_| false);
         assert_eq!(removed, 2);
         assert!(manager.statuses.read_or_recover().is_empty());
+    }
+
+    /// Status-map entry for message `id` in channel "c" at the current
+    /// versions, with the versions a poll would ask for.
+    fn insert_current_entry(
+        manager: &AsyncLayoutManager,
+        id: &str,
+        status: LayoutStatus,
+    ) -> LayoutVersions {
+        let versions = LayoutVersions {
+            show_timestamp: true,
+            content_fingerprint: 7,
+            layout_settings_version: settings::get_layout_settings_version(),
+            emote_resolution_version: crate::backend::slots::resolver::get_emote_version(),
+            channel_emote_version: crate::state::VersionRegistry::channel_emote_version("c"),
+        };
+        let mut entry = status_entry(
+            status,
+            400.0,
+            versions.content_fingerprint,
+            versions.layout_settings_version,
+            versions.emote_resolution_version,
+            versions.channel_emote_version,
+        );
+        entry.identity.scale_bits =
+            crate::components::chat::canvas_renderer::layout_scale::current_bits();
+        entry.identity.mod_buttons =
+            crate::components::chat::canvas_renderer::layout_mode::mod_buttons();
+        manager
+            .statuses
+            .write_or_recover()
+            .insert(Arc::from(id), entry);
+        versions
+    }
+
+    fn ready_status(id: &str) -> LayoutStatus {
+        LayoutStatus::Ready(Arc::new(CanvasMessageLayout::new(id.to_string(), "c")))
+    }
+
+    #[test]
+    fn an_adopted_layout_leaves_the_status_map() {
+        let manager = AsyncLayoutManager::new();
+        let versions = insert_current_entry(&manager, "done", ready_status("done"));
+
+        let (layout, width) = manager
+            .take_ready_layout("done", &versions)
+            .expect("ready layout");
+        assert_eq!(width, quantize_width(400.0));
+        assert_eq!(manager.statuses_len(), 0);
+        assert_eq!(Arc::strong_count(&layout), 1);
+        assert!(manager.take_ready_layout("done", &versions).is_none());
+    }
+
+    #[test]
+    fn taking_a_layout_leaves_a_newer_job_in_place() {
+        let manager = AsyncLayoutManager::new();
+        let versions = insert_current_entry(&manager, "busy", LayoutStatus::Computing);
+
+        assert!(manager.take_ready_layout("busy", &versions).is_none());
+        assert!(matches!(
+            manager.get_status("busy", &versions),
+            LayoutStatus::Computing
+        ));
+    }
+
+    #[test]
+    fn a_finished_layout_for_old_content_is_dropped_not_adopted() {
+        let manager = AsyncLayoutManager::new();
+        let versions = insert_current_entry(&manager, "edited", ready_status("edited"));
+        let edited = LayoutVersions {
+            content_fingerprint: versions.content_fingerprint + 1,
+            ..versions
+        };
+
+        assert!(manager.take_ready_layout("edited", &edited).is_none());
+        assert_eq!(manager.statuses_len(), 0);
     }
 
     #[test]
