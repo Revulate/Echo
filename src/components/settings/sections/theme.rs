@@ -281,6 +281,14 @@ const ALTERNATE_MESSAGE_BACKGROUNDS: SettingDescriptor = SettingDescriptor {
     disclosures: &["chat-more-reading"],
 };
 
+const REPLY_CONTEXT: SettingDescriptor = SettingDescriptor {
+    id: "chat.show-reply-context",
+    label: "Show the message a reply answers",
+    aliases: &["reply context", "reply preview", "reply line", "compact"],
+    control_id: "show-reply-context",
+    disclosures: &["chat-more-reading"],
+};
+
 /// Chat › Display.
 pub const APPEARANCE_CHAT_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     USERNAME_STYLE,
@@ -288,6 +296,7 @@ pub const APPEARANCE_CHAT_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     LIVE_CHATTER_INDICATOR,
     SMOOTH_SCROLL,
     PACED_CHAT_REVEAL,
+    REPLY_CONTEXT,
     JOIN_PART_MESSAGES,
     CLIENT_DETECTION_ICONS,
     CHANNEL_UPDATE_MESSAGES,
@@ -301,6 +310,7 @@ pub const CHAT_MORE_NAME_SETTINGS: &[SettingDescriptor] = &[COLORIZE_USERS, LIVE
 pub const CHAT_MORE_MESSAGE_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     SMOOTH_SCROLL,
     PACED_CHAT_REVEAL,
+    REPLY_CONTEXT,
     ALTERNATE_MESSAGE_BACKGROUNDS,
     JOIN_PART_MESSAGES,
     CLIENT_DETECTION_ICONS,
@@ -2044,6 +2054,7 @@ pub fn chat_message_display_modified_count() -> usize {
     let defaults = settings_defaults();
     usize::from(settings::get_smooth_scroll_enabled() != defaults.smooth_scroll_enabled)
         + usize::from(settings::get_paced_chat_reveal() != defaults.paced_chat_reveal)
+        + usize::from(settings::get_show_reply_context() != defaults.show_reply_context)
         + usize::from(settings::get_show_join_part_messages() != defaults.show_join_part_messages)
         + usize::from(
             settings::get_show_client_detection_icons() != defaults.show_client_detection_icons,
@@ -2085,6 +2096,15 @@ pub fn render_chat_message_display_options<T: 'static>(
             settings::get_paced_chat_reveal(),
             defaults.paced_chat_reveal,
             settings::set_paced_chat_reveal,
+            stacked,
+            cx,
+        ))
+        .child(chat_presentation_toggle(
+            REPLY_CONTEXT,
+            "Quote the original message above each reply; when off, replies start with a mention instead.",
+            settings::get_show_reply_context(),
+            defaults.show_reply_context,
+            settings::set_show_reply_context,
             stacked,
             cx,
         ))

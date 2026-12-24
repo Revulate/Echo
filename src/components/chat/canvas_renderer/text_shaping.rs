@@ -527,10 +527,14 @@ pub fn build_message_layout(
         super::layout::LowTrustTreatment::None
     };
 
-    let has_reply = msg.reply.is_some();
-    layout.has_reply_indicator = has_reply;
+    let (reply_context, hidden_reply_context) = if settings::get_show_reply_context() {
+        (msg.reply.as_ref(), None)
+    } else {
+        (None, msg.reply.as_ref())
+    };
+    layout.has_reply_indicator = reply_context.is_some();
 
-    let content_y_offset = if let Some(ref reply) = msg.reply {
+    let content_y_offset = if let Some(reply) = reply_context {
         crate::log_ui!(
             debug,
             "Building reply indicator for msg {} -> replying to @{} (parent: {})",
@@ -784,9 +788,9 @@ pub fn build_message_layout(
     if msg.flags.is_similar {
         message_color = message_color.opacity(SIMILAR_MESSAGE_DIM_OPACITY);
     }
-    if msg.flags.is_deleted
-        && msg.flags.deleted_presentation == echo_core::message::DeletedPresentation::Collapsed
-    {
+    let is_deleted_placeholder = msg.flags.is_deleted
+        && msg.flags.deleted_presentation == echo_core::message::DeletedPresentation::Collapsed;
+    if is_deleted_placeholder {
         message_color = colors::text_muted();
     }
 
@@ -796,6 +800,31 @@ pub fn build_message_layout(
     let mut emoji_style = None;
     let has_message_mention_highlight =
         matches!(layout.highlight_type.as_ref(), Some(HighlightType::Mention));
+
+    // The message's own mention highlight already covers the row.
+    let marks_current_user = |login: &str| {
+        !has_message_mention_highlight
+            && !msg.flags.is_system
+            && current_user
+                .as_ref()
+                .is_some_and(|user| user.eq_ignore_ascii_case(login))
+    };
+
+    if let Some(reply) = hidden_reply_context
+        && !msg.flags.is_system
+        && !is_deleted_placeholder
+        && !opens_with_reply_mention(&msg.content, reply)
+    {
+        let login = reply.parent_user_login.as_ref();
+        add_mention(
+            &mut builder,
+            msg,
+            login,
+            &format!("@{}", reply.parent_display_name),
+            marks_current_user(login),
+        );
+        push_wrapped_text_fragment(&mut builder, " ", message_color);
+    }
 
     let render_units =
         resolve_render_units(&msg.slots, &resolver, settings::get_zero_width_enabled());
@@ -1068,62 +1097,18 @@ pub fn build_message_layout(
                 }
             }
             SlotRenderUnit::Mention(username) => {
-                builder.flush_text_segment();
-                builder.flush_layered_emote();
-
-                advance_before_link_like(&mut builder);
-
                 let mention_text = if msg.flags.is_system {
                     username.to_string()
                 } else {
                     format!("@{}", username)
                 };
-                let mention_width = builder.measure_text_width(&mention_text, true);
-
-                builder.wrap_unless_fits(mention_width);
-
-                let mention_start_x = builder.current_x;
-                let mention_y = builder.current_y;
-
-                let mention_color = if username.eq_ignore_ascii_case(&msg.sender) {
-                    msg.color
-                        .as_ref()
-                        .map(|c| get_cached_color(c))
-                        .unwrap_or_else(colors::text_primary)
-                } else {
-                    get_user_color(username)
-                        .map(|hex| get_cached_color(&hex))
-                        .unwrap_or_else(colors::text_primary)
-                };
-
-                builder.add_text_run(&mention_text, mention_color, true, false);
-
-                debug_assert!(
-                    builder.current_x > mention_start_x,
-                    "Mention '@{}' has zero width - hitbox will not be clickable!",
-                    username
+                add_mention(
+                    &mut builder,
+                    msg,
+                    username,
+                    &mention_text,
+                    marks_current_user(username),
                 );
-
-                builder.add_hitbox_guaranteed(HitboxKind::Mention {
-                    username: SharedString::from(username.clone()),
-                });
-
-                if !has_message_mention_highlight
-                    && !msg.flags.is_system
-                    && current_user
-                        .as_ref()
-                        .map(|u| u.eq_ignore_ascii_case(username.as_ref()))
-                        .unwrap_or(false)
-                {
-                    builder.add_mention_highlight(mention_start_x, mention_y, mention_width);
-                }
-
-                builder.flush_text_segment();
-                builder.last_token_type = if msg.flags.is_system {
-                    LastTokenType::Text
-                } else {
-                    LastTokenType::Link
-                };
             }
 
             SlotRenderUnit::Emoji { emoji, url } => {
@@ -1345,6 +1330,75 @@ pub fn build_message_layout(
 
     trace_guard.finish(&layout);
     layout
+}
+
+/// Whether a reply's text already names its parent, which happens when the
+/// mention was all it said.
+fn opens_with_reply_mention(content: &str, reply: &ReplyInfo) -> bool {
+    content.strip_prefix('@').is_some_and(|rest| {
+        [&reply.parent_user_login, &reply.parent_display_name]
+            .into_iter()
+            .any(|name| {
+                !name.is_empty()
+                    && rest
+                        .get(..name.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(name))
+                    && !rest[name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+            })
+    })
+}
+
+/// Append a mention of `login`, shown as `text`, in that chatter's colour.
+fn add_mention(
+    builder: &mut LayoutBuilder<'_>,
+    msg: &ChatMessage,
+    login: &str,
+    text: &str,
+    highlight: bool,
+) {
+    builder.flush_text_segment();
+    builder.flush_layered_emote();
+
+    advance_before_link_like(builder);
+
+    let mention_width = builder.measure_text_width(text, true);
+    builder.wrap_unless_fits(mention_width);
+
+    let mention_start_x = builder.current_x;
+    let mention_y = builder.current_y;
+
+    let mention_color = if login.eq_ignore_ascii_case(&msg.sender) {
+        msg.color
+            .as_ref()
+            .map(|c| get_cached_color(c))
+            .unwrap_or_else(colors::text_primary)
+    } else {
+        get_user_color(login)
+            .map(|hex| get_cached_color(&hex))
+            .unwrap_or_else(colors::text_primary)
+    };
+
+    builder.add_text_run(text, mention_color, true, false);
+
+    debug_assert!(
+        builder.current_x > mention_start_x,
+        "Mention '{text}' has zero width - hitbox will not be clickable!"
+    );
+
+    builder.add_hitbox_guaranteed(HitboxKind::Mention {
+        username: SharedString::from(login.to_string()),
+    });
+
+    if highlight {
+        builder.add_mention_highlight(mention_start_x, mention_y, mention_width);
+    }
+
+    builder.flush_text_segment();
+    builder.last_token_type = if msg.flags.is_system {
+        LastTokenType::Text
+    } else {
+        LastTokenType::Link
+    };
 }
 
 /// Build reply indicator segments (L-shaped connector + @user + preview)
@@ -1771,6 +1825,51 @@ mod tests {
             text_after_x > emoji_x + emoji_width,
             "authored whitespace after emoji should not reduce the media boundary gap"
         );
+    }
+
+    #[test]
+    fn a_reply_without_its_context_line_opens_with_one_mention() {
+        let reply = ReplyInfo {
+            parent_msg_id: Arc::from("parent"),
+            parent_user_login: Arc::from("alice"),
+            parent_display_name: Arc::from("アリス"),
+            parent_user_id: None,
+            parent_msg_body: Some(Arc::from("original")),
+            thread_root_id: None,
+        };
+        let layout = |body: &str, reply: Option<&ReplyInfo>| {
+            let msg = ChatMessage {
+                id: Arc::from("reply-msg"),
+                channel: Arc::from("test-channel"),
+                sender: Arc::from("tester"),
+                display_name: Arc::from("Tester"),
+                content: Arc::from(body),
+                slots: vec![MessageSlot::text(body)].into(),
+                reply: reply.cloned(),
+                ..ChatMessage::default()
+            };
+            build_message_layout(&msg, "test-channel", 900.0, false, None)
+        };
+
+        let plain = layout("hello", None);
+        let quoted = layout("hello", Some(&reply));
+        settings::set_show_reply_context(false);
+        let hidden = layout("hello", Some(&reply));
+        let only_mention = layout("@Alice", Some(&reply));
+        let other_name = layout("@alicent hi", Some(&reply));
+        settings::set_show_reply_context(true);
+
+        assert!(quoted.has_reply_indicator && quoted.height > plain.height);
+        assert_eq!(quoted.source_text, "Tester: hello");
+        assert!(!hidden.has_reply_indicator && !hidden.has_element_segments);
+        assert_eq!(hidden.height, plain.height);
+        assert_eq!(hidden.source_text, "Tester: @アリス hello");
+        assert!(hidden.hitbox_regions.iter().any(|region| matches!(
+            &region.kind,
+            HitboxKind::Mention { username } if username.as_ref() == "alice"
+        )));
+        assert_eq!(only_mention.source_text, "Tester: @Alice");
+        assert_eq!(other_name.source_text, "Tester: @アリス @alicent hi");
     }
 
     /// A message under a long username with timestamps on, so wrapped lines

@@ -93,6 +93,7 @@ static CACHED_USERNAME_RIGHT_CLICK_MODIFIER: AtomicU8 =
     AtomicU8::new(UsernameRightClickModifier::Shift as u8);
 static CACHED_SHOW_REPLY_BUTTON: AtomicBool = AtomicBool::new(false);
 static CACHED_SHOW_LAST_READ_INDICATOR: AtomicBool = AtomicBool::new(false);
+static CACHED_SHOW_REPLY_CONTEXT: AtomicBool = AtomicBool::new(true);
 /// Hot-path mirrors for per-frame render reads (zebra stripes, pause
 /// indicator). The render pass reads these once per split per frame and must
 /// not take the global settings mutex.
@@ -2014,6 +2015,9 @@ pub struct AppSettings {
     pub username_right_click_modifier_behavior: UsernameRightClickBehavior,
     pub username_right_click_modifier: UsernameRightClickModifier,
     pub show_reply_button: bool,
+    /// Show the replied-to message above a reply; when off, the reply opens
+    /// with a mention of its author instead.
+    pub show_reply_context: bool,
     /// Mark the last message seen before a tab or the window lost focus.
     pub show_last_read_indicator: bool,
     pub unified_input_mode: bool,
@@ -2826,6 +2830,7 @@ impl Default for AppSettings {
             username_right_click_modifier_behavior: UsernameRightClickBehavior::Reply,
             username_right_click_modifier: UsernameRightClickModifier::Shift,
             show_reply_button: false,
+            show_reply_context: true,
             show_last_read_indicator: false,
             unified_input_mode: false,
             compact_split_header: false,
@@ -3576,6 +3581,7 @@ fn publish_cached_settings_snapshot(settings: &AppSettings) {
     );
     CACHED_SHOW_REPLY_BUTTON.store(settings.show_reply_button, Ordering::Release);
     CACHED_SHOW_LAST_READ_INDICATOR.store(settings.show_last_read_indicator, Ordering::Release);
+    CACHED_SHOW_REPLY_CONTEXT.store(settings.show_reply_context, Ordering::Release);
     CACHED_ALTERNATE_MESSAGE_BACKGROUNDS
         .store(settings.alternate_message_backgrounds, Ordering::Release);
     CACHED_SHOW_PAUSE_INDICATOR.store(settings.show_pause_indicator, Ordering::Release);
@@ -7973,6 +7979,24 @@ pub fn set_show_reply_button(show: bool) {
     CACHED_SHOW_REPLY_BUTTON.store(show, Ordering::Release);
     save_settings();
     broadcast_settings_event(SettingsEvent::ChatInteractionChanged);
+}
+
+pub fn get_show_reply_context() -> bool {
+    mirror(&CACHED_SHOW_REPLY_CONTEXT).load(Ordering::Acquire)
+}
+
+pub fn set_show_reply_context(show: bool) {
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings.show_reply_context == show {
+            return;
+        }
+        settings.show_reply_context = show;
+    }
+    CACHED_SHOW_REPLY_CONTEXT.store(show, Ordering::Release);
+    save_settings();
+    bump_layout_settings_version();
+    broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
 }
 
 pub fn get_show_last_read_indicator() -> bool {
