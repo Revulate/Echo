@@ -591,12 +591,9 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
     if selection.includes(ImportGroup::Commands) {
         let existing = settings::get_custom_commands();
         for imported in &plan.commands {
-            let builtin = imported
-                .name
-                .strip_prefix('/')
-                .and_then(|name| name.split_whitespace().next())
-                .filter(|name| crate::backend::commands::is_builtin_command(name));
-            if let Some(builtin) = builtin {
+            if let Some(builtin) =
+                crate::backend::commands::builtin_command_for_trigger(&imported.name)
+            {
                 outcome.skipped.push(SkippedItem {
                     group: Some(ImportGroup::Commands),
                     item: imported.name.clone(),

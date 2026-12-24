@@ -1,6 +1,7 @@
 //! Commands settings section.
 
 use super::render_editor_footer;
+use crate::backend::commands::builtin_command_for_trigger;
 use crate::backend::settings::{self, CustomCommand};
 use crate::components::settings::editor_state::{EditorSnapshot, EditorState};
 use crate::components::settings::settings_navigation::{
@@ -556,6 +557,8 @@ fn render_command_row<T: 'static>(
     let command_id = command.id.clone();
     let command_id_for_delete = command.id.clone();
     let toggle_label = format!("Enable custom command {}", command.name);
+    let builtin_note = builtin_command_for_trigger(&command.name)
+        .map(|builtin| format!("Built-in /{builtin} runs instead"));
 
     div()
         .id(SharedString::from(format!("custom-command-{}", command.id)))
@@ -623,7 +626,16 @@ fn render_command_row<T: 'static>(
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .child(command.response.clone()),
-                ),
+                )
+                .when_some(builtin_note, |text, note| {
+                    text.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(FontSize::SM))
+                            .text_color(colors::warning())
+                            .child(note),
+                    )
+                }),
         )
         .child(
             div()
@@ -994,6 +1006,7 @@ fn save_editor_command(expected_generation: u64) {
         })
         .unwrap_or(true);
 
+    let builtin = builtin_command_for_trigger(&trigger).map(str::to_string);
     let command = CustomCommand {
         id: editor
             .editing_id
@@ -1011,11 +1024,17 @@ fn save_editor_command(expected_generation: u64) {
         settings::add_custom_command(command);
         "Added custom command"
     };
+    let status = match builtin {
+        Some(builtin) => format!(
+            "{status}, but Echo's built-in /{builtin} command runs instead. Choose another trigger to use it."
+        ),
+        None => status.to_string(),
+    };
 
     set_command_editor_state(CommandEditorState {
         import_export_json: editor.import_export_json,
         import_export_json_dirty: editor.import_export_json_dirty,
-        status: Some(status.to_string()),
+        status: Some(status),
         import_export_status: editor.import_export_status,
         ..CommandEditorState::default()
     });

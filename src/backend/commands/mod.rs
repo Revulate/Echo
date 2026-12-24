@@ -329,6 +329,16 @@ pub fn is_builtin_command(command: &str) -> bool {
         .any(|spec| spec.name.eq_ignore_ascii_case(command))
 }
 
+/// The built-in command that runs instead of a custom command with this
+/// trigger, as in `/ban` or `/ban spam`.
+pub fn builtin_command_for_trigger(trigger: &str) -> Option<&str> {
+    trigger
+        .trim_start()
+        .strip_prefix('/')
+        .and_then(|name| name.split_whitespace().next())
+        .filter(|name| is_builtin_command(name))
+}
+
 /// Parse and execute a command from chat input
 /// Returns CommandResult indicating what happened
 pub async fn execute_command(channel: &str, input: &str) -> CommandResult {
@@ -500,6 +510,16 @@ fn command_parts(without_slash: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
+
+    #[test]
+    fn a_trigger_whose_first_word_is_built_in_never_runs() {
+        for trigger in ["/ban", "/BAN", "/ban spam"] {
+            assert!(super::builtin_command_for_trigger(trigger).is_some());
+        }
+        for trigger in ["/bans", "ban", "!ban", "/", "/ ban2"] {
+            assert_eq!(super::builtin_command_for_trigger(trigger), None);
+        }
+    }
 
     #[test]
     fn command_parser_accepts_non_space_whitespace() {
