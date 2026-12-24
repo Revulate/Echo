@@ -905,14 +905,15 @@ impl Render for SearchModal {
                     .role(Role::Dialog)
                     .aria_label("Search messages")
                     .w(px(modal_fit.width))
-                    .max_h(px(modal_fit.height))
+                    .h(px(modal_fit.height))
+                    .flex()
+                    .flex_col()
                     .bg(colors::bg_elevated())
                     .rounded(Radii::lg())
                     .border_1()
                     .border_color(colors::border())
                     .shadow_xl()
-                    .overflow_hidden()
-                    .overflow_y_scroll(),
+                    .overflow_hidden(),
             )
             .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                 cx.stop_propagation();
@@ -934,6 +935,7 @@ impl SearchModal {
 
         div()
             .w_full()
+            .flex_shrink_0()
             .px_4()
             .py_3()
             .flex()
@@ -1027,14 +1029,17 @@ impl SearchModal {
 
         div()
             .w_full()
+            .flex_shrink_0()
             .px_4()
             .py_3()
             .flex()
+            .items_center()
             .gap_2()
             .child(
                 div()
                     .id("search-query-input")
                     .flex_1()
+                    .min_w_0()
                     .text_size(px(FontSize::MD))
                     .child(if let Some(input) = query_input.as_ref() {
                         Input::new(input)
@@ -1149,6 +1154,7 @@ impl SearchModal {
 
         div()
             .w_full()
+            .flex_shrink_0()
             .border_b_1()
             .border_color(colors::border())
             .flex()
@@ -1163,6 +1169,7 @@ impl SearchModal {
                     .gap_4()
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_2()
@@ -1212,6 +1219,7 @@ impl SearchModal {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_2()
@@ -1264,6 +1272,7 @@ impl SearchModal {
                             .id("search-filters-panel-toggle")
                             .role(Role::Button)
                             .aria_label("Toggle search filters panel")
+                            .flex_shrink_0()
                             .px_2p5()
                             .py_1()
                             .rounded(Radii::sm())
@@ -1299,11 +1308,14 @@ impl SearchModal {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(FontSize::MD))
                                     .text_color(colors::text_secondary())
                                     .child("Channel:"),
@@ -1379,59 +1391,58 @@ impl SearchModal {
             .role(Role::TabList)
             .aria_label("Channel filter")
             .aria_orientation(Orientation::Horizontal)
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
             .flex()
             .gap_1()
             .child(
-                div()
-                    .id("channel-all")
-                    .role(Role::Tab)
-                    .aria_label("All channels")
-                    .aria_selected(current.is_none())
-                    .px_2()
-                    .py_1()
-                    .text_size(px(FontSize::SM))
-                    .rounded(Radii::sm())
-                    .cursor_pointer()
-                    .bg(if current.is_none() {
-                        colors::accent()
-                    } else {
-                        colors::bg_surface()
-                    })
-                    .text_color(colors::text_primary())
-                    .hover(|s| s.bg(colors::bg_hover()))
-                    .on_activate(cx.listener(|this, _, _window, cx| {
-                        this.set_channel_filter(None);
-                        cx.notify();
-                    }))
-                    .child("All"),
+                Self::channel_tab(
+                    "channel-all".into(),
+                    "All channels".into(),
+                    current.is_none(),
+                )
+                .on_activate(cx.listener(|this, _, _window, cx| {
+                    this.set_channel_filter(None);
+                    cx.notify();
+                }))
+                .child("All"),
             )
             .children(channels.iter().map(|ch| {
                 let ch_clone = ch.clone();
-                let is_selected = current == Some(ch.as_str());
-
-                div()
-                    .id(SharedString::from(format!("channel-{}", ch)))
-                    .role(Role::Tab)
-                    .aria_label(SharedString::from(ch.to_string()))
-                    .aria_selected(is_selected)
-                    .px_2()
-                    .py_1()
-                    .text_size(px(FontSize::SM))
-                    .rounded(Radii::sm())
-                    .cursor_pointer()
-                    .bg(if is_selected {
-                        colors::accent()
-                    } else {
-                        colors::bg_surface()
-                    })
-                    .text_color(colors::text_primary())
-                    .hover(|s| s.bg(colors::bg_hover()))
-                    .on_activate(cx.listener(move |this, _, _window, cx| {
-                        this.set_channel_filter(Some(ch_clone.clone()));
-                        cx.notify();
-                    }))
-                    .child(ch.to_string())
+                Self::channel_tab(
+                    format!("channel-{ch}").into(),
+                    ch.to_string().into(),
+                    current == Some(ch.as_str()),
+                )
+                .on_activate(cx.listener(move |this, _, _window, cx| {
+                    this.set_channel_filter(Some(ch_clone.clone()));
+                    cx.notify();
+                }))
+                .child(ch.to_string())
             }))
+    }
+
+    fn channel_tab(id: SharedString, label: SharedString, selected: bool) -> Stateful<Div> {
+        div()
+            .id(id)
+            .role(Role::Tab)
+            .aria_label(label)
+            .aria_selected(selected)
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .px_2()
+            .py_1()
+            .text_size(px(FontSize::SM))
+            .rounded(Radii::sm())
+            .cursor_pointer()
+            .bg(if selected {
+                colors::accent()
+            } else {
+                colors::bg_surface()
+            })
+            .text_color(colors::text_primary())
+            .hover(|s| s.bg(colors::bg_hover()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1451,13 +1462,14 @@ impl SearchModal {
             .aria_size_of_set(rows.len())
             .w_full()
             .flex_1()
-            .min_h(px(300.0))
-            .max_h(px(400.0))
+            .min_h_0()
+            .flex()
+            .flex_col()
             .overflow_y_scroll()
             .child(if rows.is_empty() {
                 div()
                     .w_full()
-                    .h_full()
+                    .flex_1()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1478,6 +1490,7 @@ impl SearchModal {
             } else {
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .children(rows.iter().enumerate().map(|(idx, row)| {
@@ -1571,6 +1584,7 @@ impl SearchModal {
     ) -> impl IntoElement + use<> {
         div()
             .w_full()
+            .flex_shrink_0()
             .px_4()
             .py_3()
             .flex()
