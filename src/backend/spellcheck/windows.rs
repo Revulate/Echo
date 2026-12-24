@@ -38,8 +38,10 @@ impl ComApartment {
         // SAFETY: called on a thread Echo created; a success is balanced by
         // the `CoUninitialize` in `drop` on the same thread.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-            .is_ok()
-            .then_some(Self)
+            .ok()
+            .ok()?;
+        // Made only after a success, because dropping one leaves COM.
+        Some(Self)
     }
 }
 
