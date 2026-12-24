@@ -467,11 +467,18 @@ fn extract_ascii_mention_slice(word: &str) -> Option<(&str, usize)> {
     (end > 1).then_some((&word[1..end], end - 1))
 }
 
+/// An unassigned character that is meant to show as nothing.
+const INVISIBLE_FILLER: char = '\u{E0000}';
+
 /// Flush accumulated text into a Text slot
 fn flush_text(current_text: &mut String, slots: &mut Vec<MessageSlot>) {
     if current_text.is_empty() {
         return;
     }
+
+    // Bots put it into names so as not to mention anyone, and clients end a
+    // repeated message with it. It draws as an empty box where no font has it.
+    current_text.retain(|c| c != INVISIBLE_FILLER);
 
     // Trim trailing spaces for cleaner slots, but preserve structure
     let trimmed = current_text.trim_end();
@@ -938,6 +945,19 @@ mod tests {
         assert!(matches!(&slots[2], MessageSlot::Text(text) if text.as_ref() == "right"));
         assert!(matches!(&slots[3], MessageSlot::Emoji { emoji } if emoji.as_ref() == "♥"));
         assert!(matches!(&slots[4], MessageSlot::Text(text) if text.as_ref() == "tail"));
+    }
+
+    #[test]
+    fn the_invisible_filler_leaves_the_text_and_no_empty_slot() {
+        let mut twitch_emotes = TwitchEmoteMap::default();
+        twitch_emotes.insert(6, ("25".to_string(), 11));
+
+        let slots = parse_without_emotes("w\u{E0000}ord Kappa \u{E0000}", &twitch_emotes);
+
+        assert_eq!(slots.len(), 2);
+        assert!(matches!(&slots[0], MessageSlot::Text(text) if text.as_ref() == "word"));
+        assert!(matches!(&slots[1], MessageSlot::TwitchEmote { name, .. }
+            if name.as_ref() == "Kappa"));
     }
 
     #[test]
