@@ -34,6 +34,7 @@ pub mod emote_preferences;
 pub mod env;
 pub mod file_replace;
 pub mod filter_expression;
+pub mod filtered_rows;
 pub mod followed_live;
 pub mod freedesktop;
 pub mod fuzzy;
