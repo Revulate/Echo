@@ -498,6 +498,16 @@ impl OverlayManager {
             || self.thread_viewer.read(cx).is_open()
     }
 
+    /// Whether a dialog is open that covers the window and the panels floating
+    /// in it, so a panel opened now would take the keyboard unseen.
+    pub fn covering_dialog_open(&self, cx: &App) -> bool {
+        self.settings_modal.read(cx).is_open
+            || self.login_modal.read(cx).is_open
+            || self.channel_tools_modal.read(cx).is_open
+            || self.hotkey_cheat_sheet.read(cx).is_open()
+            || self.confirmation_modal.read(cx).state.is_open
+    }
+
     /// Push a layer onto the escape stack (call when overlay opens)
     pub fn push_escape_layer(&mut self, layer: EscapeLayer) {
         self.escape_stack.retain(|candidate| *candidate != layer);

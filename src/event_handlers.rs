@@ -751,6 +751,19 @@ pub fn dispatch_hotkey_action(
         dismiss_tab_transients(app, cx);
     }
 
+    // These panels are drawn below the dialogs that cover the window.
+    if matches!(
+        action,
+        HotkeyAction::OpenEmotePicker
+            | HotkeyAction::ToggleSearch
+            | HotkeyAction::ToggleGlobalSearch
+            | HotkeyAction::OpenViewerList
+            | HotkeyAction::ToggleModLog
+    ) && app.overlay_manager.read(cx).covering_dialog_open(cx)
+    {
+        return;
+    }
+
     match action {
         HotkeyAction::ToggleSettings => app.open_settings(None, cx),
         HotkeyAction::ToggleAccountSwitcher => {
