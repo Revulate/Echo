@@ -43,11 +43,14 @@ struct PendingInputSync {
     language: Option<String>,
     cross_target: Option<String>,
     cross_reason: Option<String>,
+    cross_filter: Option<String>,
     clear_prediction: bool,
 }
 
 pub struct ChannelToolsModal {
     pub is_open: bool,
+    /// Bumped on every open, so answers to an earlier one can be told apart.
+    open_generation: u64,
     active_tool: ActiveTool,
     channel: String,
     busy: bool,
@@ -59,7 +62,7 @@ pub struct ChannelToolsModal {
 
     // Edit Stream Info state
     stream_info: Option<EditableChannelInfo>,
-    selected_game_id: Option<String>,
+    picked_category: Option<TwitchCategory>,
     category_results: Vec<TwitchCategory>,
     is_branded_content: bool,
 
@@ -79,6 +82,7 @@ impl ChannelToolsModal {
     pub fn new(_cx: &mut Context<Self>) -> Self {
         Self {
             is_open: false,
+            open_generation: 0,
             active_tool: ActiveTool::EditStreamInfo,
             channel: String::new(),
             busy: false,
@@ -87,7 +91,7 @@ impl ChannelToolsModal {
             inputs: None,
             pending_sync: PendingInputSync::default(),
             stream_info: None,
-            selected_game_id: None,
+            picked_category: None,
             category_results: Vec::new(),
             is_branded_content: false,
             cross_unban_mode: false,
@@ -148,6 +152,11 @@ impl ChannelToolsModal {
                 .cross_reason
                 .update(cx, |i, cx| i.set_value(v, window, cx));
         }
+        if let Some(v) = self.pending_sync.cross_filter.take() {
+            inputs
+                .cross_filter
+                .update(cx, |i, cx| i.set_value(v, window, cx));
+        }
         if self.pending_sync.clear_prediction {
             self.pending_sync.clear_prediction = false;
             inputs
@@ -168,15 +177,28 @@ impl ChannelToolsModal {
 
     pub fn open(&mut self, req: ChannelToolsRequest, cx: &mut Context<Self>) {
         self.is_open = true;
+        self.open_generation = self.open_generation.wrapping_add(1);
         self.error_message = None;
         self.status_message = None;
         self.busy = false;
+        // Nothing loaded for the previous channel may stay behind: Save, Run
+        // Commercial and Refund act on it, and the new load can fail.
+        self.stream_info = None;
+        self.picked_category = None;
+        self.category_results.clear();
+        self.is_branded_content = false;
+        self.rewards_queue.clear();
+        self.moderated_channels.clear();
+        self.selected_channel_ids.clear();
 
         match req {
             ChannelToolsRequest::EditStreamInfo { channel } => {
                 self.active_tool = ActiveTool::EditStreamInfo;
                 self.channel = channel.trim().trim_start_matches('#').to_string();
-                self.category_results.clear();
+                self.pending_sync.title = Some(String::new());
+                self.pending_sync.category = Some(String::new());
+                self.pending_sync.tags = Some(String::new());
+                self.pending_sync.language = Some(String::new());
                 self.load_stream_info(cx);
             }
             ChannelToolsRequest::CrossBan { target_user, unban } => {
@@ -185,6 +207,7 @@ impl ChannelToolsModal {
                 self.pending_sync.cross_target =
                     Some(target_user.trim().trim_start_matches('@').to_string());
                 self.pending_sync.cross_reason = Some(String::new());
+                self.pending_sync.cross_filter = Some(String::new());
                 self.load_moderated_channels(cx);
             }
             ChannelToolsRequest::RewardsQueue { channel } => {
@@ -201,40 +224,62 @@ impl ChannelToolsModal {
         cx.notify();
     }
 
-    fn load_stream_info(&mut self, cx: &mut Context<Self>) {
-        let channel = self.channel.clone();
+    /// Run a request on the backend runtime and hand its value to `on_ok`. An
+    /// answer that arrives after the modal was opened for something else is
+    /// dropped, so it never shows up under another channel.
+    fn run_request<R: Send + 'static>(
+        &mut self,
+        request: impl Future<Output = Result<R, String>> + Send + 'static,
+        cx: &mut Context<Self>,
+        on_ok: impl FnOnce(&mut Self, R) + 'static,
+    ) {
         self.busy = true;
         self.error_message = None;
+        self.status_message = None;
         cx.notify();
 
+        let generation = self.open_generation;
         let (tx, rx) = tokio::sync::oneshot::channel();
         crate::backend::bridge::get_runtime().spawn(async move {
-            let _ = tx.send(channel_tools::fetch_channel_info(&channel).await);
+            let _ = tx.send(request.await);
         });
-
         cx.spawn(async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
+            let result = rx
+                .await
+                .unwrap_or_else(|_| Err("The request was interrupted.".to_string()));
             let _ = this.update(cx, |modal, cx| {
+                if modal.open_generation != generation {
+                    return;
+                }
                 modal.busy = false;
                 match result {
-                    Ok(info) => {
-                        modal.pending_sync.title = Some(info.title.clone());
-                        modal.pending_sync.category = Some(info.game_name.clone());
-                        modal.pending_sync.tags = Some(info.tags.join(", "));
-                        modal.pending_sync.language = Some(info.language.clone());
-                        modal.selected_game_id =
-                            (!info.game_id.is_empty()).then(|| info.game_id.clone());
-                        modal.is_branded_content = info.is_branded_content;
-                        modal.stream_info = Some(info);
-                    }
+                    Ok(value) => on_ok(modal, value),
                     Err(err) => modal.error_message = Some(err),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn load_stream_info(&mut self, cx: &mut Context<Self>) {
+        let channel = self.channel.clone();
+        self.run_request(
+            async move { channel_tools::fetch_channel_info(&channel).await },
+            cx,
+            |modal, info| {
+                modal.pending_sync.title = Some(info.title.clone());
+                modal.pending_sync.category = Some(info.game_name.clone());
+                modal.pending_sync.tags = Some(info.tags.join(", "));
+                modal.pending_sync.language = Some(info.language.clone());
+                modal.picked_category = (!info.game_id.is_empty()).then(|| TwitchCategory {
+                    id: info.game_id.clone(),
+                    name: info.game_name.clone(),
+                });
+                modal.is_branded_content = info.is_branded_content;
+                modal.stream_info = Some(info);
+            },
+        );
     }
 
     fn search_categories_action(&mut self, cx: &mut Context<Self>) {
@@ -242,43 +287,33 @@ impl ChannelToolsModal {
             return;
         };
         let query = inputs.category.read(cx).value().to_string();
-        self.busy = true;
-        self.error_message = None;
-        cx.notify();
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::backend::bridge::get_runtime().spawn(async move {
-            let _ = tx.send(channel_tools::search_categories(&query).await);
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |modal, cx| {
-                modal.busy = false;
-                match result {
-                    Ok(list) => modal.category_results = list,
-                    Err(err) => modal.error_message = Some(err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_request(
+            async move { channel_tools::search_categories(&query).await },
+            cx,
+            |modal, list| modal.category_results = list,
+        );
     }
 
     fn save_stream_info_action(&mut self, cx: &mut Context<Self>) {
-        let Some(inputs) = self.inputs.as_ref() else {
+        let (Some(inputs), Some(info)) = (self.inputs.as_ref(), self.stream_info.as_ref()) else {
             return;
         };
-        let Some(broadcaster_id) = self.stream_info.as_ref().map(|i| i.broadcaster_id.clone())
-        else {
-            self.error_message = Some("Channel info is not loaded yet.".to_string());
-            cx.notify();
-            return;
+        let game_id = match category_game_id(
+            inputs.category.read(cx).value(),
+            self.picked_category.as_ref(),
+        ) {
+            Ok(game_id) => game_id,
+            Err(message) => {
+                self.status_message = None;
+                self.error_message = Some(message.to_string());
+                cx.notify();
+                return;
+            }
         };
+        let broadcaster_id = info.broadcaster_id.clone();
         let patch = ChannelInfoPatch {
             title: inputs.title.read(cx).value().to_string(),
-            game_id: self.selected_game_id.clone(),
+            game_id,
             language: inputs.language.read(cx).value().to_string(),
             tags: inputs
                 .tags
@@ -290,29 +325,11 @@ impl ChannelToolsModal {
                 .collect(),
             is_branded_content: self.is_branded_content,
         };
-        self.busy = true;
-        self.error_message = None;
-        self.status_message = None;
-        cx.notify();
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::backend::bridge::get_runtime().spawn(async move {
-            let _ = tx.send(channel_tools::update_channel_info(&broadcaster_id, patch).await);
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |modal, cx| {
-                modal.busy = false;
-                match result {
-                    Ok(()) => modal.status_message = Some("Stream info updated.".to_string()),
-                    Err(err) => modal.error_message = Some(err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_request(
+            async move { channel_tools::update_channel_info(&broadcaster_id, patch).await },
+            cx,
+            |modal, ()| modal.status_message = Some("Stream info updated.".to_string()),
+        );
     }
 
     fn run_commercial_action(&mut self, length: u32, cx: &mut Context<Self>) {
@@ -320,64 +337,65 @@ impl ChannelToolsModal {
         else {
             return;
         };
-        self.busy = true;
-        self.error_message = None;
-        self.status_message = None;
-        cx.notify();
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::backend::bridge::get_runtime().spawn(async move {
-            let _ = tx.send(channel_tools::run_commercial(&broadcaster_id, length).await);
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |modal, cx| {
-                modal.busy = false;
-                match result {
-                    Ok(msg) => modal.status_message = Some(msg),
-                    Err(err) => modal.error_message = Some(err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_request(
+            async move { channel_tools::run_commercial(&broadcaster_id, length).await },
+            cx,
+            |modal, message| modal.status_message = Some(message),
+        );
     }
 
     fn load_moderated_channels(&mut self, cx: &mut Context<Self>) {
-        self.busy = true;
-        self.error_message = None;
-        cx.notify();
+        self.run_request(
+            channel_tools::fetch_moderated_channels(),
+            cx,
+            |modal, channels| {
+                modal.moderated_channels = channels;
+                modal.selected_channel_ids.clear();
+            },
+        );
+    }
 
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::backend::bridge::get_runtime().spawn(async move {
-            let _ = tx.send(channel_tools::fetch_moderated_channels().await);
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |modal, cx| {
-                modal.busy = false;
-                match result {
-                    Ok(channels) => {
-                        modal.moderated_channels = channels;
-                        modal.selected_channel_ids.clear();
-                    }
-                    Err(err) => modal.error_message = Some(err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    /// Moderated channels the filter field leaves in the list.
+    fn visible_moderated_channels(&self, cx: &App) -> Vec<&ModeratedChannel> {
+        let filter = self
+            .inputs
+            .as_ref()
+            .map(|inputs| inputs.cross_filter.read(cx).value().to_string())
+            .unwrap_or_default();
+        filter_moderated_channels(&self.moderated_channels, &filter)
+    }
+
+    fn select_visible_channels(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .visible_moderated_channels(cx)
+            .into_iter()
+            .map(|channel| channel.broadcaster_id.clone())
+            .collect();
+        self.selected_channel_ids.extend(ids);
+        cx.notify();
+    }
+
+    /// The username field without the `@` people paste with it.
+    fn cross_target(&self, cx: &App) -> String {
+        self.inputs
+            .as_ref()
+            .map(|inputs| {
+                inputs
+                    .cross_target
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .trim_start_matches('@')
+                    .to_string()
+            })
+            .unwrap_or_default()
     }
 
     fn execute_cross_ban_action(&mut self, cx: &mut Context<Self>) {
         let Some(inputs) = self.inputs.as_ref() else {
             return;
         };
-        let target = inputs.cross_target.read(cx).value().to_string();
+        let target = self.cross_target(cx);
         let reason = inputs.cross_reason.read(cx).value().to_string();
         let unban = self.cross_unban_mode;
         let selected: Vec<ModeratedChannel> = self
@@ -386,81 +404,45 @@ impl ChannelToolsModal {
             .filter(|ch| self.selected_channel_ids.contains(&ch.broadcaster_id))
             .cloned()
             .collect();
-
-        self.busy = true;
-        self.error_message = None;
-        self.status_message = None;
-        cx.notify();
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::backend::bridge::get_runtime().spawn(async move {
-            let _ = tx.send(
+        self.run_request(
+            async move {
                 channel_tools::execute_cross_ban(
                     &target,
                     selected,
                     (!reason.trim().is_empty()).then_some(reason),
                     unban,
                 )
-                .await,
-            );
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |modal, cx| {
-                modal.busy = false;
-                match result {
-                    Ok(summary) => {
-                        let verb = if unban { "Unbanned" } else { "Banned" };
-                        modal.status_message = Some(format!(
-                            "{verb} in {} channel(s); {} failed.",
-                            summary.succeeded.len(),
-                            summary.failed.len()
-                        ));
-                        if !summary.failed.is_empty() {
-                            let details = summary
-                                .failed
-                                .iter()
-                                .take(3)
-                                .map(|(ch, err)| format!("#{ch}: {err}"))
-                                .collect::<Vec<_>>()
-                                .join(" | ");
-                            modal.error_message = Some(details);
-                        }
-                    }
-                    Err(err) => modal.error_message = Some(err),
+                .await
+            },
+            cx,
+            move |modal, summary| {
+                let verb = if unban { "Unbanned" } else { "Banned" };
+                modal.status_message = Some(format!(
+                    "{verb} in {} channel(s); {} failed.",
+                    summary.succeeded.len(),
+                    summary.failed.len()
+                ));
+                if !summary.failed.is_empty() {
+                    let details = summary
+                        .failed
+                        .iter()
+                        .take(3)
+                        .map(|(ch, err)| format!("#{ch}: {err}"))
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    modal.error_message = Some(details);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn load_rewards_queue(&mut self, cx: &mut Context<Self>) {
         let channel = self.channel.clone();
-        self.busy = true;
-        self.error_message = None;
-        cx.notify();
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::backend::bridge::get_runtime().spawn(async move {
-            let _ = tx.send(channel_tools::fetch_custom_rewards_queue(&channel).await);
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |modal, cx| {
-                modal.busy = false;
-                match result {
-                    Ok(queue) => modal.rewards_queue = queue,
-                    Err(err) => modal.error_message = Some(err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_request(
+            async move { channel_tools::fetch_custom_rewards_queue(&channel).await },
+            cx,
+            |modal, queue| modal.rewards_queue = queue,
+        );
     }
 
     fn resolve_redemption_action(
@@ -471,46 +453,29 @@ impl ChannelToolsModal {
         fulfill: bool,
         cx: &mut Context<Self>,
     ) {
-        self.busy = true;
-        self.error_message = None;
-        cx.notify();
-
-        let red_id_copy = redemption_id.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::backend::bridge::get_runtime().spawn(async move {
-            let _ = tx.send(
+        let resolved_id = redemption_id.clone();
+        self.run_request(
+            async move {
                 channel_tools::update_redemption_status(
                     &broadcaster_id,
                     &reward_id,
                     &redemption_id,
                     fulfill,
                 )
-                .await,
-            );
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |modal, cx| {
-                modal.busy = false;
-                match result {
-                    Ok(()) => {
-                        modal
-                            .rewards_queue
-                            .retain(|item| item.redemption_id != red_id_copy);
-                        modal.status_message = Some(if fulfill {
-                            "Redemption marked fulfilled.".to_string()
-                        } else {
-                            "Redemption refunded.".to_string()
-                        });
-                    }
-                    Err(err) => modal.error_message = Some(err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                .await
+            },
+            cx,
+            move |modal, ()| {
+                modal
+                    .rewards_queue
+                    .retain(|item| item.redemption_id != resolved_id);
+                modal.status_message = Some(if fulfill {
+                    "Redemption marked fulfilled.".to_string()
+                } else {
+                    "Redemption refunded.".to_string()
+                });
+            },
+        );
     }
 
     fn create_prediction_action(&mut self, cx: &mut Context<Self>) {
@@ -525,31 +490,13 @@ impl ChannelToolsModal {
             .map(|inp| inp.read(cx).value().to_string())
             .collect();
         let duration = self.pred_duration_secs;
-
-        self.busy = true;
-        self.error_message = None;
-        self.status_message = None;
-        cx.notify();
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::backend::bridge::get_runtime().spawn(async move {
-            let _ = tx
-                .send(channel_tools::create_prediction(&channel, &title, outcomes, duration).await);
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            let _ = this.update(cx, |modal, cx| {
-                modal.busy = false;
-                match result {
-                    Ok(msg) => modal.status_message = Some(msg),
-                    Err(err) => modal.error_message = Some(err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_request(
+            async move {
+                channel_tools::create_prediction(&channel, &title, outcomes, duration).await
+            },
+            cx,
+            |modal, message| modal.status_message = Some(message),
+        );
     }
 }
 
@@ -695,6 +642,8 @@ impl ChannelToolsModal {
             return div().into_any_element();
         };
         let busy = self.busy;
+        let not_loaded = self.stream_info.is_none();
+        let not_ready = busy || not_loaded;
         let branded = self.is_branded_content;
         div()
             .flex()
@@ -719,7 +668,7 @@ impl ChannelToolsModal {
                                 "cat-search-btn",
                                 "Search",
                                 colors::accent(),
-                                false,
+                                busy,
                                 cx.listener(|this, _ev, _window, cx| {
                                     this.search_categories_action(cx)
                                 }),
@@ -728,10 +677,11 @@ impl ChannelToolsModal {
                     .when(!self.category_results.is_empty(), |el| {
                         el.child(div().flex().flex_wrap().gap_1().pt_1().children(
                             self.category_results.iter().enumerate().map(|(idx, cat)| {
-                                let cat_id = cat.id.clone();
-                                let cat_name = cat.name.clone();
-                                let selected =
-                                    self.selected_game_id.as_deref() == Some(cat.id.as_str());
+                                let picked = cat.clone();
+                                let selected = self
+                                    .picked_category
+                                    .as_ref()
+                                    .is_some_and(|picked| picked.id == cat.id);
                                 div()
                                     .id(("cat-pick", idx))
                                     .cursor_pointer()
@@ -754,10 +704,10 @@ impl ChannelToolsModal {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _ev, window, cx| {
-                                            this.selected_game_id = Some(cat_id.clone());
+                                            this.picked_category = Some(picked.clone());
                                             if let Some(inputs) = this.inputs.as_ref() {
                                                 inputs.category.update(cx, |i, cx| {
-                                                    i.set_value(cat_name.clone(), window, cx);
+                                                    i.set_value(picked.name.clone(), window, cx);
                                                 });
                                             }
                                             this.category_results.clear();
@@ -807,13 +757,13 @@ impl ChannelToolsModal {
                     .pt_2()
                     .child(action_btn(
                         "save-stream-info-btn",
-                        if busy {
+                        if busy && !not_loaded {
                             "Saving..."
                         } else {
                             "Save Stream Info"
                         },
                         colors::accent(),
-                        busy,
+                        not_ready,
                         cx.listener(|this, _ev, _window, cx| this.save_stream_info_action(cx)),
                     )),
             )
@@ -832,7 +782,7 @@ impl ChannelToolsModal {
                                 SharedString::from(format!("commercial-{secs}")),
                                 format!("{secs}s"),
                                 colors::warning(),
-                                busy,
+                                not_ready,
                                 cx.listener(move |this, _ev, _window, cx| {
                                     this.run_commercial_action(secs, cx);
                                 }),
@@ -848,16 +798,14 @@ impl ChannelToolsModal {
             return div().into_any_element();
         };
         let busy = self.busy;
-        let filter = inputs.cross_filter.read(cx).value().to_ascii_lowercase();
-        let filtered: Vec<&ModeratedChannel> = self
-            .moderated_channels
-            .iter()
-            .filter(|ch| {
-                filter.is_empty()
-                    || ch.broadcaster_login.to_ascii_lowercase().contains(&filter)
-                    || ch.broadcaster_name.to_ascii_lowercase().contains(&filter)
-            })
-            .collect();
+        let filtered = self.visible_moderated_channels(cx);
+        let selected_count = self.selected_channel_ids.len();
+        let hidden_count = selected_count
+            - filtered
+                .iter()
+                .filter(|ch| self.selected_channel_ids.contains(&ch.broadcaster_id))
+                .count();
+        let target = self.cross_target(cx);
         let unban = self.cross_unban_mode;
 
         div()
@@ -920,10 +868,10 @@ impl ChannelToolsModal {
                         div()
                             .text_size(px(FontSize::SM))
                             .text_color(colors::text_secondary())
-                            .child(format!(
-                                "Selected {} of {} moderated channel(s)",
-                                self.selected_channel_ids.len(),
-                                self.moderated_channels.len()
+                            .child(cross_selection_text(
+                                selected_count,
+                                self.moderated_channels.len(),
+                                hidden_count,
                             )),
                     )
                     .child(
@@ -936,10 +884,7 @@ impl ChannelToolsModal {
                                 colors::accent(),
                                 false,
                                 cx.listener(|this, _ev, _window, cx| {
-                                    for ch in &this.moderated_channels {
-                                        this.selected_channel_ids.insert(ch.broadcaster_id.clone());
-                                    }
-                                    cx.notify();
+                                    this.select_visible_channels(cx)
                                 }),
                             ))
                             .child(action_btn(
@@ -1013,19 +958,17 @@ impl ChannelToolsModal {
             )
             .child(action_btn(
                 "cross-execute-btn",
-                if busy {
-                    "Running..."
-                } else if unban {
-                    "Execute Cross-Unban"
+                if busy && !self.moderated_channels.is_empty() {
+                    "Running...".to_string()
                 } else {
-                    "Execute Cross-Ban"
+                    cross_action_label(unban, &target, selected_count)
                 },
                 if unban {
                     colors::success()
                 } else {
                     colors::error()
                 },
-                busy,
+                busy || target.is_empty() || selected_count == 0,
                 cx.listener(|this, _ev, _window, cx| this.execute_cross_ban_action(cx)),
             ))
             .into_any_element()
@@ -1284,6 +1227,58 @@ impl ChannelToolsModal {
     }
 }
 
+/// The category id to save. Text that is not the picked or loaded category is
+/// refused: Twitch takes an id, so it could only be dropped without a word.
+fn category_game_id(
+    typed: &str,
+    picked: Option<&TwitchCategory>,
+) -> Result<Option<String>, &'static str> {
+    let typed = typed.trim();
+    match picked {
+        Some(category) if category.name.trim().eq_ignore_ascii_case(typed) => {
+            Ok(Some(category.id.clone()))
+        }
+        None if typed.is_empty() => Ok(None),
+        _ => Err("Search for the category and pick it from the results."),
+    }
+}
+
+fn filter_moderated_channels<'a>(
+    channels: &'a [ModeratedChannel],
+    filter: &str,
+) -> Vec<&'a ModeratedChannel> {
+    let filter = filter.trim().to_lowercase();
+    channels
+        .iter()
+        .filter(|channel| {
+            filter.is_empty()
+                || channel.broadcaster_login.to_lowercase().contains(&filter)
+                || channel.broadcaster_name.to_lowercase().contains(&filter)
+        })
+        .collect()
+}
+
+fn cross_selection_text(selected: usize, total: usize, hidden: usize) -> String {
+    let mut text = format!("Selected {selected} of {total} moderated channel(s)");
+    if hidden > 0 {
+        text.push_str(&format!(", {hidden} hidden by the filter"));
+    }
+    text
+}
+
+/// Says who is banned and in how many channels, since the selection can reach
+/// past the rows in view.
+fn cross_action_label(unban: bool, target: &str, channels: usize) -> String {
+    let verb = if unban { "Unban" } else { "Ban" };
+    let who = if target.is_empty() {
+        "user".to_string()
+    } else {
+        format!("@{target}")
+    };
+    let noun = if channels == 1 { "channel" } else { "channels" };
+    format!("{verb} {who} in {channels} {noun}")
+}
+
 fn field_label(label: &'static str) -> Div {
     div()
         .text_size(px(FontSize::SM))
@@ -1349,5 +1344,70 @@ fn action_btn(
         base.cursor_pointer()
             .hover(move |s| s.bg(accent.opacity(0.24)))
             .on_mouse_down(MouseButton::Left, on_click)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn channel(id: &str, login: &str, name: &str) -> ModeratedChannel {
+        ModeratedChannel {
+            broadcaster_id: id.to_string(),
+            broadcaster_login: login.to_string(),
+            broadcaster_name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn filter_leaves_only_matching_channels() {
+        let channels = [
+            channel("1", "alpha", "Alpha"),
+            channel("2", "beta", "Beta"),
+            channel("3", "gamma", "AlphaTwo"),
+        ];
+        let ids = |filter: &str| -> Vec<&str> {
+            filter_moderated_channels(&channels, filter)
+                .into_iter()
+                .map(|channel| channel.broadcaster_id.as_str())
+                .collect()
+        };
+        assert_eq!(ids(""), ["1", "2", "3"]);
+        assert_eq!(ids(" ALPHA "), ["1", "3"]);
+        assert!(ids("delta").is_empty());
+    }
+
+    #[test]
+    fn typed_category_without_a_pick_is_refused() {
+        let picked = TwitchCategory {
+            id: "509658".to_string(),
+            name: "Just Chatting".to_string(),
+        };
+        assert_eq!(
+            category_game_id(" just chatting ", Some(&picked)),
+            Ok(Some("509658".to_string()))
+        );
+        assert_eq!(category_game_id("", None), Ok(None));
+        assert!(category_game_id("Chess", Some(&picked)).is_err());
+        assert!(category_game_id("", Some(&picked)).is_err());
+        assert!(category_game_id("Chess", None).is_err());
+    }
+
+    #[test]
+    fn cross_ban_button_states_its_reach() {
+        assert_eq!(
+            cross_action_label(false, "someone", 12),
+            "Ban @someone in 12 channels"
+        );
+        assert_eq!(
+            cross_action_label(true, "someone", 1),
+            "Unban @someone in 1 channel"
+        );
+        assert_eq!(cross_action_label(false, "", 0), "Ban user in 0 channels");
+        assert_eq!(
+            cross_selection_text(5, 9, 2),
+            "Selected 5 of 9 moderated channel(s), 2 hidden by the filter"
+        );
     }
 }
