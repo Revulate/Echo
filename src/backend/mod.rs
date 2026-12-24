@@ -6,6 +6,8 @@ pub mod activity_smoke;
 pub mod api_error;
 pub mod ascii_art;
 pub mod auth;
+#[cfg(windows)]
+pub mod autostart;
 pub mod badges;
 pub mod badges_core;
 pub mod blocked_users;

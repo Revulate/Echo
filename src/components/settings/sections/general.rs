@@ -46,6 +46,8 @@ use timestamp_builder::{
     timestamp_builder_snapshot, timestamp_literal_input,
 };
 mod configuration;
+#[cfg(windows)]
+mod startup;
 mod web_search;
 pub(super) use configuration::reset_settings_import_editor_after_settings_replace;
 use configuration::{
@@ -177,6 +179,8 @@ const OVERLAY_SAVED_POSITION: SettingDescriptor = SettingDescriptor {
 /// General › Window & startup.
 pub const GENERAL_SETTINGS_WINDOW_SETTINGS: &[SettingDescriptor] = &[
     SETTINGS_AS_POPOUT,
+    #[cfg(target_os = "windows")]
+    startup::START_WITH_WINDOWS,
     #[cfg(target_os = "windows")]
     MINIMIZE_TO_TRAY,
     #[cfg(target_os = "windows")]
@@ -2505,6 +2509,8 @@ pub fn render_settings_window_section<T: 'static>(
                 ),
             ))
             .when(cfg!(target_os = "windows"), |content| {
+                #[cfg(windows)]
+                let content = content.child(startup::render_start_with_windows(ui.stacked, cx));
                 content
                     .child(setting_target(
                         MINIMIZE_TO_TRAY,
@@ -2572,6 +2578,12 @@ pub fn render_settings_window_section<T: 'static>(
                     ))
             }),
     )
+}
+
+/// Forget what Windows last said about starting Echo at sign-in.
+pub(super) fn forget_autostart_state() {
+    #[cfg(windows)]
+    startup::forget_autostart_state();
 }
 
 fn render_window_settings<T: 'static>(

@@ -183,6 +183,13 @@ pub fn is_isolated() -> bool {
     profile_roots().is_some()
 }
 
+/// Whether this run may register itself with the operating system (start at
+/// sign-in, restart after a crash): only a release build on the user's own
+/// profile, never a development build, a benchmark profile or a test.
+pub fn may_register_with_system() -> bool {
+    !cfg!(debug_assertions) && !is_isolated()
+}
+
 pub fn profile_root() -> Option<PathBuf> {
     profile_roots().map(|roots| roots.profile.clone())
 }
