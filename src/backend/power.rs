@@ -12,10 +12,15 @@ use std::time::{Duration, Instant};
 const WAKE_NETWORK_WAIT: Duration = Duration::from_secs(30);
 const WAKE_NETWORK_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 const WAKE_NETWORK_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
-/// The recent-messages host that the post-wake gap-fill depends on.
-const WAKE_NETWORK_PROBE_URL: &str = "https://logs.zonian.dev/";
-/// Gap-fill falls back to this host directly, so it also proves the route.
-const WAKE_NETWORK_FALLBACK_PROBE_URL: &str = "https://recent-messages.robotty.de/";
+/// The recent-messages host that the post-wake gap-fill depends on, and the
+/// one it falls back to.
+const HISTORY_PROBE_URLS: [&str; 2] = [
+    "https://logs.zonian.dev/",
+    "https://recent-messages.robotty.de/",
+];
+/// Asked instead when recent messages are switched off, since nothing else
+/// contacts the history hosts then.
+const TWITCH_PROBE_URLS: [&str; 2] = ["https://id.twitch.tv/", "https://api.twitch.tv/"];
 
 /// Latest wake; an older wake's pending reconnect yields to a newer one.
 static WAKE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -82,12 +87,23 @@ async fn refresh_token_after_wake() {
     }
 }
 
+/// The hosts that show whether the network is back; either one is enough.
+fn network_probe_urls(load_recent_messages: bool) -> [&'static str; 2] {
+    if load_recent_messages {
+        HISTORY_PROBE_URLS
+    } else {
+        TWITCH_PROBE_URLS
+    }
+}
+
 /// Wait until an HTTP round trip succeeds through Echo's proxy-aware client,
 /// up to [`WAKE_NETWORK_WAIT`]. Any HTTP status proves the route is back.
 async fn wait_for_network() -> Duration {
     let start = Instant::now();
     let deadline = tokio::time::Instant::now() + WAKE_NETWORK_WAIT;
     let client = crate::backend::http::client();
+    let [primary_url, fallback_url] =
+        network_probe_urls(crate::backend::settings::get_load_recent_messages());
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -95,14 +111,8 @@ async fn wait_for_network() -> Duration {
         }
 
         let probe_timeout = WAKE_NETWORK_PROBE_TIMEOUT.min(remaining);
-        let primary = client
-            .head(WAKE_NETWORK_PROBE_URL)
-            .timeout(probe_timeout)
-            .send();
-        let fallback = client
-            .head(WAKE_NETWORK_FALLBACK_PROBE_URL)
-            .timeout(probe_timeout)
-            .send();
+        let primary = client.head(primary_url).timeout(probe_timeout).send();
+        let fallback = client.head(fallback_url).timeout(probe_timeout).send();
         tokio::pin!(primary);
         tokio::pin!(fallback);
 
@@ -127,5 +137,22 @@ async fn wait_for_network() -> Duration {
             return start.elapsed();
         }
         tokio::time::sleep(WAKE_NETWORK_PROBE_INTERVAL.min(remaining)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_wake_asks_no_history_host_when_recent_messages_are_off() {
+        let asks_history = |load_recent_messages| {
+            network_probe_urls(load_recent_messages)
+                .iter()
+                .any(|url| HISTORY_PROBE_URLS.contains(url))
+        };
+        assert!(asks_history(true));
+        assert!(!asks_history(false));
     }
 }
