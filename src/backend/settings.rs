@@ -6639,6 +6639,7 @@ pub fn apply_display_option(settings: &mut AppSettings, option: &ImportedDisplay
         ImportedDisplayOption::ChatFont(family) => {
             set(&mut settings.chat_font_family, Some(family.clone()))
         }
+        ImportedDisplayOption::CheckSpelling => set(&mut settings.check_spelling, true),
     }
 }
 

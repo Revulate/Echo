@@ -327,8 +327,8 @@ pub struct ImportedModButton {
     pub destructive: bool,
 }
 
-/// How chat looks, where Chatterino was set to something other than Echo's
-/// default.
+/// How chat looks and the composer behaves, where Chatterino was set to
+/// something other than Echo's default.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportedDisplayOption {
     HideTwitchBadges(TwitchBadgeGroup),
@@ -339,6 +339,8 @@ pub enum ImportedDisplayOption {
     FadeMessageHistory,
     AnimateOnlyWhenFocused,
     ChatFont(String),
+    /// Only on Windows, where Echo has a spell checker.
+    CheckSpelling,
 }
 
 impl ImportedDisplayOption {
@@ -361,6 +363,7 @@ impl ImportedDisplayOption {
             Self::FadeMessageHistory => "fade message history".to_string(),
             Self::AnimateOnlyWhenFocused => "animate only while Echo is focused".to_string(),
             Self::ChatFont(family) => format!("chat font {family} (after a restart)"),
+            Self::CheckSpelling => "check spelling while you type".to_string(),
         }
     }
 }
@@ -827,6 +830,7 @@ struct RawSettings {
     filtering: Option<Value>,
     moderation: Option<Value>,
     appearance: Option<Value>,
+    behaviour: Option<Value>,
     notifications: Option<Value>,
     logging: Option<Value>,
 }
@@ -889,7 +893,11 @@ fn parse_settings(plan: &mut ImportPlan, settings: &RawSettings) {
     parse_nicknames(plan, settings.nicknames.as_ref());
     parse_filters(plan, settings.filtering.as_ref());
     parse_mod_buttons(plan, settings.moderation.as_ref());
-    parse_display_options(plan, settings.appearance.as_ref());
+    parse_display_options(
+        plan,
+        settings.appearance.as_ref(),
+        settings.behaviour.as_ref(),
+    );
     parse_overlay(plan, settings.appearance.as_ref());
     plan.live_alert_channels = parse_channel_list(
         plan,
@@ -944,10 +952,12 @@ fn parse_channel_list(
 
 /// Chatterino writes only what the user changed, and its defaults match
 /// Echo's except for history fading, which counts only when it was set.
-fn parse_display_options(plan: &mut ImportPlan, appearance: Option<&Value>) {
-    let Some(appearance) = appearance else {
-        return;
-    };
+fn parse_display_options(
+    plan: &mut ImportPlan,
+    appearance: Option<&Value>,
+    behaviour: Option<&Value>,
+) {
+    let appearance = appearance.unwrap_or(&Value::Null);
     let options = &mut plan.display_options;
     if let Some(badges) = appearance.get("badges") {
         for (key, group) in [
@@ -988,6 +998,13 @@ fn parse_display_options(plan: &mut ImportPlan, appearance: Option<&Value>) {
     let font = trimmed(appearance, "currentFontFamily");
     if !font.is_empty() && !font.eq_ignore_ascii_case("Segoe UI") {
         options.push(ImportedDisplayOption::ChatFont(font.to_string()));
+    }
+    if cfg!(target_os = "windows")
+        && behaviour
+            .and_then(|behaviour| behaviour.get("spellChecking"))
+            .is_some_and(|spelling| flag(spelling, "enabled", false))
+    {
+        options.push(ImportedDisplayOption::CheckSpelling);
     }
     if !options.is_empty() {
         let list: Vec<String> = options
@@ -1374,7 +1391,7 @@ fn parse_windows(plan: &mut ImportPlan, windows: Option<&Value>) {
         ),
         (
             &differences.spell_check,
-            "had their own spell check setting, which Echo doesn't have.",
+            "had their own spell check setting, which Echo doesn't keep per split.",
         ),
     ] {
         if !splits.is_empty() {
@@ -2386,6 +2403,24 @@ mod tests {
             let plan = plan(Some(untouched), None, None);
             assert!(plan.display_options.is_empty(), "{untouched}");
             assert_eq!(plan.notes_for(ImportGroup::DisplayOptions).count(), 0);
+        }
+    }
+
+    #[test]
+    fn chatterino_import_turns_on_spell_checking_where_echo_has_it() {
+        let options = |settings: &str| plan(Some(settings), None, None).display_options;
+        let enabled = options(r#"{"behaviour": {"spellChecking": {"enabled": true}}}"#);
+        if cfg!(target_os = "windows") {
+            assert_eq!(enabled, [ImportedDisplayOption::CheckSpelling]);
+        } else {
+            assert!(enabled.is_empty());
+        }
+        for untouched in [
+            r#"{"behaviour": {"spellChecking": {"enabled": false, "suggestions": {"count": 3}}}}"#,
+            r#"{"behaviour": {"spellChecking": true}}"#,
+            r#"{"behaviour": []}"#,
+        ] {
+            assert!(options(untouched).is_empty(), "{untouched}");
         }
     }
 
