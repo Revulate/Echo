@@ -262,8 +262,8 @@ pub(super) enum ReadableLogFile {
 #[derive(Default)]
 pub(super) struct ReadableLogChannelFile {
     pub(super) recent: std::collections::VecDeque<ReadableLogRecentLine>,
-    /// The same for the per-stream copies. Every line in it is also a daily
-    /// line, so it reaches at least as far back as `recent`.
+    /// The same for the per-stream copies. A failed write empties only that
+    /// file's queue, so a line in `recent` can be missing here.
     pub(super) recent_stream: std::collections::VecDeque<ReadableLogRecentLine>,
 }
 
@@ -784,25 +784,30 @@ pub(super) fn redact_deleted_readable_log_line(
     message_id: &str,
     recent: Option<&mut ReadableLogChannelFile>,
 ) -> Result<bool, String> {
-    // Both copies are always tried: an error in one file must not leave the
-    // text in the other.
-    if let Some(recent) = recent {
-        let stream = redact_recent_readable_log_line(&mut recent.recent_stream, message_id);
-        let daily = redact_recent_readable_log_line(&mut recent.recent, message_id);
-        stream?;
-        if daily? {
-            return Ok(true);
-        }
+    // Each copy is looked up in its own index and then by scanning its files:
+    // a gap or an error in one must not leave the text in the other.
+    let (mut stream, mut daily) = match recent {
+        Some(recent) => (
+            redact_recent_readable_log_line(&mut recent.recent_stream, message_id),
+            redact_recent_readable_log_line(&mut recent.recent, message_id),
+        ),
+        None => (Ok(false), Ok(false)),
+    };
+    if stream == Ok(false) {
+        stream = redact_first_readable_log_tail(
+            newest_stream_log_paths(log_dir, channel_name),
+            message_id,
+        );
     }
-    let stream =
-        redact_first_readable_log_tail(newest_stream_log_paths(log_dir, channel_name), message_id);
-    let daily = redact_first_readable_log_tail(
-        [Some(day), day.pred_opt()]
-            .into_iter()
-            .flatten()
-            .map(|day| readable_log_day_path(log_dir, channel_name, extension, day)),
-        message_id,
-    );
+    if daily == Ok(false) {
+        daily = redact_first_readable_log_tail(
+            [Some(day), day.pred_opt()]
+                .into_iter()
+                .flatten()
+                .map(|day| readable_log_day_path(log_dir, channel_name, extension, day)),
+            message_id,
+        );
+    }
     stream?;
     daily
 }

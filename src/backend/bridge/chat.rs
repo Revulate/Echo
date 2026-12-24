@@ -1276,10 +1276,12 @@ pub fn is_twitch_stream_id(value: &str) -> bool {
     (1..=32).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Remember which stream a live channel is on. An offline status forgets it.
+/// Remember which stream an open, live channel is on. An offline status or
+/// closing the channel forgets it. A channel that is not open is skipped:
+/// nothing would say when that stream ended.
 pub fn set_cached_channel_stream_id(channel: &str, stream_id: &str) {
     let channel_key = normalize_stream_status_channel(channel);
-    if channel_key.is_empty() || !is_twitch_stream_id(stream_id) {
+    if !is_twitch_stream_id(stream_id) || !crate::backend::irc::is_channel_desired(&channel_key) {
         return;
     }
     if STREAM_IDS
@@ -1517,9 +1519,11 @@ fn stream_infos_from_poll(
     }
 }
 
-/// Forget a closed channel's offline-metadata refresh time.
+/// Forget a closed channel's stream id and offline-metadata refresh time.
 pub fn forget_channel_stream_metadata(channel: &str) {
-    OFFLINE_METADATA_FETCHED_AT.remove(&normalize_stream_status_channel(channel));
+    let channel_key = normalize_stream_status_channel(channel);
+    STREAM_IDS.remove(&channel_key);
+    OFFLINE_METADATA_FETCHED_AT.remove(&channel_key);
 }
 
 pub fn stage_eventsub_stream_info(channel: &str, is_live: bool, started_at: Option<i64>) -> u64 {
@@ -1985,8 +1989,10 @@ mod stream_poll_tests {
     }
 
     #[test]
-    fn a_stream_id_is_kept_until_the_channel_goes_offline() {
+    fn a_stream_id_is_kept_until_the_channel_goes_offline_or_closes() {
+        use crate::backend::irc::{add_desired_channel, remove_desired_channel};
         let channel = "#Stream_Id_Test";
+        add_desired_channel("stream_id_test");
         set_cached_channel_live_status(channel, true);
         assert_eq!(cached_channel_stream_id(channel), None);
 
@@ -2002,6 +2008,18 @@ mod stream_poll_tests {
 
         set_cached_channel_live_status(channel, false);
         assert_eq!(cached_channel_stream_id(channel), None);
+
+        set_cached_channel_stream_id(channel, "1002");
+        assert!(cached_channel_stream_id(channel).is_some());
+        remove_desired_channel("stream_id_test");
+        forget_channel_stream_metadata(channel);
+        assert_eq!(cached_channel_stream_id(channel), None);
+
+        // A lookup that was still running when the channel closed.
+        set_cached_channel_stream_id(channel, "1002");
+        add_desired_channel("stream_id_test");
+        assert_eq!(cached_channel_stream_id(channel), None);
+        remove_desired_channel("stream_id_test");
     }
 
     #[test]

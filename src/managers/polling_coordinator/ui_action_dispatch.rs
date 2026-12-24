@@ -306,7 +306,7 @@ fn dispatch_ui_action(
                 overlay_manager,
                 cx,
                 "Clear readable channel logs?".to_string(),
-                "Echo will delete the daily chat log files it wrote in your log folder. Other files in that folder are left alone.".to_string(),
+                "Echo will delete the daily and per-stream chat log files it wrote in your log folder. Other files in that folder are left alone.".to_string(),
                 "Delete logs",
                 Arc::new(|| {
                     spawn_clear_files(

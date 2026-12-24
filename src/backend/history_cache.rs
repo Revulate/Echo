@@ -1149,9 +1149,10 @@ mod tests {
         write(Some("1001"), log_line("a", "first stream"));
         write(Some("1002"), log_line("b", "second stream"));
         write(Some("1002"), log_line("c", "kept"));
+        write(Some("1002"), log_line("d", "after a gap"));
 
         let read = |path: &Path| std::fs::read_to_string(path).expect("log should be readable");
-        assert_eq!(read(&day_path).lines().count(), 5, "header and every line");
+        assert_eq!(read(&day_path).lines().count(), 6, "header and every line");
         assert_eq!(
             read(&first).lines().count(),
             2,
@@ -1159,7 +1160,7 @@ mod tests {
         );
         assert_eq!(
             read(&second).lines().count(),
-            3,
+            4,
             "a new id starts a new file"
         );
 
@@ -1169,11 +1170,17 @@ mod tests {
                 .expect("redaction should work")
         };
         assert!(redact("b", recent.get_mut("forsen")));
+        // A failed stream write empties the stream index and leaves the daily one.
+        let channel_file = recent.get_mut("forsen").expect("lines were indexed");
+        channel_file.recent_stream.clear();
+        assert!(redact("d", Some(channel_file)));
         assert!(redact("a", None));
         assert!(!redact("unknown", None));
         for (path, text) in [
             (&day_path, "second stream"),
             (&second, "second stream"),
+            (&day_path, "after a gap"),
+            (&second, "after a gap"),
             (&day_path, "first stream"),
             (&first, "first stream"),
         ] {
