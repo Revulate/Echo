@@ -1,5 +1,7 @@
 //! Standalone channel chat popup window.
 
+mod hotkeys;
+
 use crate::backend;
 use crate::backend::lock_utils::MutexExt;
 use crate::components::chat::chat_header_renderer::{
@@ -654,6 +656,15 @@ impl ChannelPopup {
             return;
         }
         if !ChatInputRenderer::composer_accepts_input(&self.channel) {
+            // Without a text field, the chat takes the scrolling and copy keys.
+            if window
+                .focused(cx)
+                .is_none_or(|focused| focused == self.input_focus)
+            {
+                let chat = self.chat_view.read(cx).canvas_list.clone();
+                let focus = chat.read(cx).focus_handle.clone();
+                window.focus(&focus, cx);
+            }
             return;
         }
         let menu_closed =
@@ -840,6 +851,7 @@ impl Render for ChannelPopup {
                     cx.notify();
                 }
             }))
+            .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(
                 cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
                     if this.sync_chat_pause_modifiers(

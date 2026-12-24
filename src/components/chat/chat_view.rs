@@ -476,6 +476,32 @@ impl ChatView {
         }
     }
 
+    /// Scroll by a page: -1 is up, 1 is down.
+    pub fn page(&mut self, direction: i32, cx: &mut Context<Self>) {
+        self.scroll_canvas(cx, |list| list.scroll_by_page(direction));
+    }
+
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.scroll_canvas(cx, |list| list.scroll_to_top());
+    }
+
+    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.scroll_canvas(cx, |list| list.scroll_to_bottom());
+    }
+
+    fn scroll_canvas(
+        &mut self,
+        cx: &mut Context<Self>,
+        scroll: impl FnOnce(&mut CanvasMessageList),
+    ) {
+        self.canvas_list.update(cx, |list, cx| {
+            scroll(list);
+            cx.notify();
+        });
+        self.mark_dirty_for(ChatViewDirtyReason::ManualScroll);
+        cx.notify();
+    }
+
     /// Show or hide inline moderation buttons (moderation mode) for this split.
     pub fn set_mod_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let changed = self

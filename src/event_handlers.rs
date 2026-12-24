@@ -24,7 +24,7 @@ pub(crate) fn is_typed_text(event: &KeyDownEvent) -> bool {
 
 /// A dead key (for example `^` before `e`). Left unhandled, Windows composes
 /// it with the next key into one character for the focused input.
-fn is_dead_key(event: &KeyDownEvent) -> bool {
+pub(crate) fn is_dead_key(event: &KeyDownEvent) -> bool {
     let modifiers = &event.keystroke.modifiers;
     event.prefer_character_input && !(modifiers.control || modifiers.alt || modifiers.platform)
 }
@@ -131,19 +131,17 @@ fn execute_custom_hotkey_action(app: &mut EchoApp, command: &str, cx: &mut Conte
         .draft(split_id)
         .cloned()
         .unwrap_or_default();
+    run_custom_hotkey(target_channel, command, &input_text);
+}
+
+/// Send a custom hotkey's `command` to `channel`, with its variables filled in
+/// from the composer text `draft`.
+pub(crate) fn run_custom_hotkey(channel: String, command: &str, draft: &str) {
     let username = backend::settings::get_username().unwrap_or_default();
-    let resolved = backend::hotkeys::resolve_hotkey_variables(
-        command,
-        &input_text,
-        &target_channel,
-        &username,
-    );
-
-    if resolved.trim().is_empty() {
-        return;
+    let resolved = backend::hotkeys::resolve_hotkey_variables(command, draft, &channel, &username);
+    if !resolved.trim().is_empty() {
+        backend::send_message_or_command_async(channel, resolved);
     }
-
-    backend::send_message_or_command_async(target_channel, resolved);
 }
 
 /// Register all event handlers for the application.

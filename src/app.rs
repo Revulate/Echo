@@ -297,6 +297,29 @@ fn tab_active_split_target(
     Some((split_id, channel))
 }
 
+/// Reconnect to Twitch and rejoin `channel`, and ask for its stream info again.
+pub(crate) fn reconnect_channel(channel: &str, app_state: &AppState) {
+    backend::irc::reconnect_with_current_auth();
+    backend::connect_channel(channel);
+    let last_hashes = app_state
+        .stream_info
+        .get(channel)
+        .map(|info| {
+            (
+                channel.to_string(),
+                backend::stream_info_gate_hash(info.as_ref()),
+            )
+        })
+        .into_iter()
+        .collect();
+    if !backend::queue_stream_info_refresh(vec![channel.to_string()], last_hashes) {
+        crate::log_net!(
+            debug,
+            "Reconnect stream refresh skipped for {channel}: poll in flight"
+        );
+    }
+}
+
 /// The root application view
 pub struct EchoApp {
     /// Global application state
@@ -2350,27 +2373,7 @@ impl EchoApp {
             return false;
         };
 
-        backend::irc::reconnect_with_current_auth();
-        backend::connect_channel(&channel);
-        let last_hashes = self
-            .app_state
-            .read(cx)
-            .stream_info
-            .get(&channel)
-            .map(|info| {
-                (
-                    channel.clone(),
-                    backend::stream_info_gate_hash(info.as_ref()),
-                )
-            })
-            .into_iter()
-            .collect();
-        if !backend::queue_stream_info_refresh(vec![channel.clone()], last_hashes) {
-            crate::log_net!(
-                debug,
-                "Reconnect stream refresh skipped for {channel}: poll in flight"
-            );
-        }
+        reconnect_channel(&channel, self.app_state.read(cx));
         cx.notify();
         true
     }
@@ -4386,14 +4389,7 @@ impl EchoApp {
         };
 
         if let Some(chat_view) = self.chat_views.get(&split_id) {
-            chat_view.update(cx, |view, cx| {
-                view.canvas_list.update(cx, |list, cx| {
-                    list.scroll_by_page(direction);
-                    cx.notify();
-                });
-                view.mark_dirty_for(ChatViewDirtyReason::ManualScroll);
-                cx.notify();
-            });
+            chat_view.update(cx, |view, cx| view.page(direction, cx));
         } else {
             crate::log_perf_render!(
                 debug,
@@ -4453,14 +4449,7 @@ impl EchoApp {
         };
 
         if let Some(chat_view) = self.chat_views.get(&split_id) {
-            chat_view.update(cx, |view, cx| {
-                view.canvas_list.update(cx, |list, cx| {
-                    list.scroll_to_top();
-                    cx.notify();
-                });
-                view.mark_dirty_for(ChatViewDirtyReason::ManualScroll);
-                cx.notify();
-            });
+            chat_view.update(cx, |view, cx| view.scroll_to_top(cx));
         }
     }
 
@@ -4471,14 +4460,7 @@ impl EchoApp {
         };
 
         if let Some(chat_view) = self.chat_views.get(&split_id) {
-            chat_view.update(cx, |view, cx| {
-                view.canvas_list.update(cx, |list, cx| {
-                    list.scroll_to_bottom();
-                    cx.notify();
-                });
-                view.mark_dirty_for(ChatViewDirtyReason::ManualScroll);
-                cx.notify();
-            });
+            chat_view.update(cx, |view, cx| view.scroll_to_bottom(cx));
         }
     }
 

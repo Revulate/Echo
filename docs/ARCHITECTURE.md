@@ -399,7 +399,10 @@ from the main window's, while the sent messages Up recalls are shared
 (`SentMessages`). Its emote button opens the picker popout, and it asks before
 an upload in its own window. Send results, upload links, composer menu edits
 and picked emotes name the composer's `SplitId`, and `pending_ui_work.rs` hands
-them to the popup with that id (`popup_with_composer`). Replies, mentions and
+them to the popup with that id (`popup_with_composer`). Keys the composer
+leaves run the hotkeys that concern the popup's own chat and composer
+(`channel_popup/hotkeys.rs`); those for tabs, splits, panels and dialogs do
+nothing in a popup. Replies, mentions and
 text inserts from chat carry the `SplitId` too; `pending_ui_work.rs` tries the
 tabs first and then the popup. Threads, link prompts and other
 dialogs draw in the main window, so whatever opens one from a popout also calls
