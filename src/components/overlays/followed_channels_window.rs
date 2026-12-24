@@ -335,6 +335,8 @@ impl Render for FollowedChannelsWindow {
                 let login_for_tab = stream.login.clone();
                 let login_for_popup = stream.login.clone();
                 let login_for_browser = stream.login.clone();
+                let login_for_alert = stream.login.clone();
+                let alerts = crate::backend::settings::is_live_alert_channel(&stream.login);
                 let display = stream.display_name.clone();
                 let login_differs = !display.eq_ignore_ascii_case(&stream.login);
                 let viewers_str = (!hide_viewers).then(|| format_viewers(stream.viewer_count));
@@ -458,6 +460,26 @@ impl Render for FollowedChannelsWindow {
                                             },
                                         );
                                     }),
+                                )
+                                .child(
+                                    Button::new(
+                                        SharedString::from(format!(
+                                            "followed-alert-{}",
+                                            stream.login
+                                        )),
+                                        "Notify",
+                                    )
+                                    .size(ButtonSize::Sm)
+                                    .variant(ButtonVariant::Ghost)
+                                    .toggled(alerts)
+                                    .aria_label(format!("Notify when {display} goes live"))
+                                    .on_accessible_activate(cx.listener(move |_, _, _, cx| {
+                                        crate::backend::settings::set_channels_live_alert(
+                                            std::slice::from_ref(&login_for_alert),
+                                            !alerts,
+                                        );
+                                        cx.notify();
+                                    })),
                                 )
                                 .child(
                                     Button::new(

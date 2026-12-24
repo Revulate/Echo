@@ -314,6 +314,11 @@ pub enum UiAction {
     ShowUpdateAvailableToast {
         version: String,
     },
+    /// Say that a channel on the live alert list went live. A click opens it.
+    ShowLiveAlertToast {
+        channel: String,
+        title: Option<String>,
+    },
     /// Show a success toast notification through the overlay manager.
     ShowSuccessToast {
         message: String,
@@ -925,7 +930,8 @@ pub fn drain_pending_quick_switches() -> Vec<PendingQuickSwitch> {
     drain(&PENDING_QUICK_SWITCHES)
 }
 
-/// Ask the app to open a followed live channel and focus it.
+/// Ask the app to open a live channel and focus it: a followed one, or one
+/// that raised a live alert.
 pub fn push_pending_followed_channel_open(login: String, fill_split: Option<SplitId>) {
     enqueue_bounded(
         &PENDING_FOLLOWED_CHANNEL_OPENS,

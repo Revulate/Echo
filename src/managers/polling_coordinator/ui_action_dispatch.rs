@@ -549,6 +549,15 @@ fn dispatch_ui_action(
                 });
             push_toast(overlay_manager, toast, cx);
         }
+        backend::UiAction::ShowLiveAlertToast { channel, title } => {
+            let toast = crate::components::overlays::Toast::info(format!("{channel} is live"))
+                .with_detail(title.unwrap_or_else(|| "Click to open the chat".to_string()))
+                .with_duration(10)
+                .with_on_click(move || {
+                    backend::ui_actions::push_pending_followed_channel_open(channel.clone(), None);
+                });
+            push_toast(overlay_manager, toast, cx);
+        }
         backend::UiAction::ShowSuccessToast { message, detail } => {
             let toast = crate::components::overlays::Toast::success(message);
             push_toast(overlay_manager, with_optional_detail(toast, detail), cx);

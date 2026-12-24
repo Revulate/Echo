@@ -2,15 +2,16 @@
 
 use crate::backend;
 use crate::backend::sound_events::supports_desktop_notification;
+use crate::components::settings::channel_list::{ChannelList, channel_count_label};
 use crate::components::settings::settings_navigation::{
     SettingDescriptor, SettingsSectionId, SettingsSubsectionId,
 };
 use crate::components::settings::settings_page::SettingsPage;
 use crate::components::settings::widgets::{
     SettingsMetrics, SettingsPageUi, SliderDrag, labelled_toggle, setting_float_modified,
-    setting_reset, setting_row_with_enabled, setting_target, settings_defaults,
-    settings_disclosure_with_layout, settings_group, settings_group_contents, settings_subheading,
-    settings_summary_disclosure, toggle_with_enabled,
+    setting_reset, setting_row_with_enabled, setting_target, setting_toggle_row, settings_defaults,
+    settings_disclosure_with_layout, settings_editor_row, settings_group, settings_group_contents,
+    settings_subheading, settings_summary_disclosure, toggle_with_enabled,
 };
 use crate::components::ui::ButtonExt;
 use crate::theme::colors;
@@ -203,11 +204,62 @@ const LIVE_STARTUP_DELAY: SettingDescriptor = SettingDescriptor {
     disclosures: &[NOTIFICATIONS_MORE_DISCLOSURE],
 };
 
-/// Notifications › Live channels.
-pub const NOTIFICATIONS_LIVE_SETTINGS: &[SettingDescriptor] = &[LIVE_STATUS, LIVE_STARTUP_DELAY];
+const LIVE_ALERT_CHANNELS: SettingDescriptor = SettingDescriptor {
+    id: "notifications.live-alert-channels",
+    label: "Notify when these channels go live",
+    aliases: &[
+        "go live",
+        "going live",
+        "favourite streamer",
+        "favorite channels",
+    ],
+    control_id: "live-alert-channels-field",
+    disclosures: &[LIVE_ALERTS_DISCLOSURE],
+};
 
-pub const NOTIFICATIONS_PRIMARY_SETTINGS: &[SettingDescriptor] =
-    &[DESKTOP_NOTIFICATIONS, LIVE_STATUS, LIVE_STARTUP_DELAY];
+const LIVE_ALERT_NOTIFY: SettingDescriptor = SettingDescriptor {
+    id: "notifications.live-alert-notify",
+    label: "Show a notification for listed channels",
+    aliases: &["go live", "toast"],
+    control_id: "live-alert-notify",
+    disclosures: &[LIVE_ALERTS_DISCLOSURE],
+};
+
+const LIVE_ALERT_SOUND: SettingDescriptor = SettingDescriptor {
+    id: "notifications.live-alert-sound",
+    label: "Play a sound for listed channels",
+    aliases: &["go live", "stream online sound"],
+    control_id: "live-alert-sound",
+    disclosures: &[LIVE_ALERTS_DISCLOSURE],
+};
+
+const LIVE_ALERT_FLASH: SettingDescriptor = SettingDescriptor {
+    id: "notifications.live-alert-flash",
+    label: "Flash window for listed channels",
+    aliases: &["go live", "taskbar", "attention"],
+    control_id: "live-alert-flash",
+    disclosures: &[LIVE_ALERTS_DISCLOSURE],
+};
+
+/// Notifications › Live channels.
+pub const NOTIFICATIONS_LIVE_SETTINGS: &[SettingDescriptor] = &[
+    LIVE_STATUS,
+    LIVE_ALERT_CHANNELS,
+    LIVE_ALERT_NOTIFY,
+    LIVE_ALERT_SOUND,
+    LIVE_ALERT_FLASH,
+    LIVE_STARTUP_DELAY,
+];
+
+pub const NOTIFICATIONS_PRIMARY_SETTINGS: &[SettingDescriptor] = &[
+    DESKTOP_NOTIFICATIONS,
+    LIVE_STATUS,
+    LIVE_ALERT_CHANNELS,
+    LIVE_ALERT_NOTIFY,
+    LIVE_ALERT_SOUND,
+    LIVE_ALERT_FLASH,
+    LIVE_STARTUP_DELAY,
+];
 
 const MUTED_CHANNELS: SettingDescriptor = SettingDescriptor {
     id: "notifications.muted-channels",
@@ -223,6 +275,7 @@ const MUTED_CHANNELS: SettingDescriptor = SettingDescriptor {
 };
 
 const SOUND_EVENTS_DISCLOSURE: &str = "sounds-events";
+const LIVE_ALERTS_DISCLOSURE: &str = "notifications-live-alerts";
 const NOTIFICATIONS_MORE_DISCLOSURE: &str = "notifications-more";
 const MUTED_CHANNELS_DISCLOSURE: &str = "notifications-muted";
 
@@ -261,6 +314,7 @@ pub const NOTIFICATIONS_MUTED_SETTINGS: &[SettingDescriptor] = &[MUTED_CHANNELS]
 /// Render the Sounds and notifications groups as direct scroll anchors.
 pub fn render_sounds_section<T: 'static>(
     ui: &mut SettingsPageUi,
+    window: &mut Window,
     cx: &mut Context<T>,
 ) -> SettingsPage {
     let sound_settings = backend::get_sound_settings();
@@ -296,6 +350,7 @@ pub fn render_sounds_section<T: 'static>(
                 live_notification_delay,
                 &notification_status,
                 ui,
+                window,
                 cx,
             ),
         )
@@ -378,6 +433,77 @@ fn render_live_notification_settings<T: 'static>(
             }),
             stacked,
         ))
+}
+
+/// The channels that alert when they go live, and how they do.
+fn render_live_alerts_row<T: 'static>(
+    ui: &mut SettingsPageUi,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> impl IntoElement + use<T> {
+    let stacked = ui.stacked;
+    let disclosure = ui.disclosure(LIVE_ALERTS_DISCLOSURE, cx);
+    let channels = backend::settings::get_live_alert_channels();
+    let choices = backend::settings::get_live_alert_choices();
+    let summary = format!(
+        "{}. Works for channels that are not open (requires Twitch sign-in).",
+        channel_count_label(channels.len())
+    );
+    let list = ChannelList {
+        key: LIVE_ALERT_CHANNELS.control_id,
+        label: LIVE_ALERT_CHANNELS.label,
+        empty: "No channels listed. Add one here or with \"Notify when live\" in a split's menu.",
+        set: backend::settings::set_channels_live_alert,
+    }
+    .prepare(channels, disclosure.clone(), window, cx);
+
+    settings_editor_row(
+        "live-alert-channels",
+        LIVE_ALERT_CHANNELS.label,
+        &summary,
+        "Edit",
+        false,
+        None,
+        &disclosure,
+        stacked,
+        cx,
+        move |cx| {
+            let defaults = settings_defaults();
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(setting_target(LIVE_ALERT_CHANNELS, list.render(cx)))
+                .child(setting_toggle_row(
+                    LIVE_ALERT_NOTIFY,
+                    choices.notify,
+                    defaults.live_alert_notify,
+                    "Show it in Echo, and on the desktop when Desktop notifications is on.",
+                    stacked,
+                    cx,
+                    backend::settings::set_live_alert_notify,
+                ))
+                .child(setting_toggle_row(
+                    LIVE_ALERT_SOUND,
+                    choices.sound,
+                    defaults.live_alert_sound,
+                    "Play the Stream online sound, also while that sound event is off.",
+                    stacked,
+                    cx,
+                    backend::settings::set_live_alert_sound,
+                ))
+                .child(setting_toggle_row(
+                    LIVE_ALERT_FLASH,
+                    choices.flash,
+                    defaults.live_alert_flash,
+                    "Flash the taskbar while Echo is in the background.",
+                    stacked,
+                    cx,
+                    backend::settings::set_live_alert_flash,
+                ))
+        },
+    )
 }
 
 fn render_live_notification_delay_row<T: 'static>(
@@ -649,7 +775,7 @@ fn render_sound_events_settings<T: 'static>(
                     stacked,
                     cx,
                 ))
-                .child(crate::components::settings::widgets::setting_toggle_row(
+                .child(setting_toggle_row(
                     SOUND_WHILE_FOCUSED,
                     while_focused,
                     sound_defaults().play_sounds_while_focused,
@@ -689,10 +815,12 @@ fn render_notifications_settings<T: 'static>(
     startup_delay_secs: u32,
     status: &backend::notifications::DesktopNotificationStatus,
     ui: &mut SettingsPageUi,
+    window: &mut Window,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let stacked = ui.stacked;
     let more = ui.disclosure(NOTIFICATIONS_MORE_DISCLOSURE, cx);
+    let live_alerts = render_live_alerts_row(ui, window, cx);
     let default = sound_defaults().desktop_notifications_enabled;
     let default_delay = settings_defaults().live_notification_startup_delay_secs;
     let delay_modified = startup_delay_secs != default_delay;
@@ -719,6 +847,7 @@ fn render_notifications_settings<T: 'static>(
                     stacked,
                     cx,
                 ))
+                .child(live_alerts)
                 .child(settings_disclosure_with_layout(
                     NOTIFICATIONS_MORE_DISCLOSURE,
                     "Notification timing",

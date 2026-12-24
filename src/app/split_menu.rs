@@ -38,6 +38,10 @@ enum SplitMenuAction {
     CrossBanUser,
     CycleDeletedMode,
     ShowFilters,
+    /// Put the channel on the live alert list, or take it off.
+    ToggleLiveAlert {
+        listed: bool,
+    },
     /// Put the channel on the list of channels to log, or take it off.
     ToggleLogging {
         logged: bool,
@@ -69,6 +73,7 @@ impl SplitMenuAction {
             | Self::OpenChannelPopup
             | Self::CycleDeletedMode
             | Self::ShowFilters
+            | Self::ToggleLiveAlert { .. }
             | Self::ToggleLogging { .. } => 2,
             Self::ModLog
             | Self::OpenUnbanRequests
@@ -88,6 +93,7 @@ impl SplitMenuAction {
     fn checked(self) -> Option<bool> {
         match self {
             Self::ToggleFilter { attached, .. } => Some(attached),
+            Self::ToggleLiveAlert { listed } => Some(listed),
             Self::ToggleLogging { logged } => Some(logged),
             _ => None,
         }
@@ -469,6 +475,13 @@ impl EchoApp {
                     shortcut: None,
                 },
                 filters_row,
+                SplitMenuRow {
+                    action: SplitMenuAction::ToggleLiveAlert {
+                        listed: backend::settings::is_live_alert_channel(&channel),
+                    },
+                    label: "Notify when live".into(),
+                    shortcut: None,
+                },
             ]);
             if let Some(logged) = backend::settings::channel_log_choice(&channel) {
                 rows.push(SplitMenuRow {
@@ -761,6 +774,14 @@ impl EchoApp {
                                     SplitMenuAction::ShowFilters => {
                                         this.show_split_menu_page(SplitMenuPage::Filters, cx);
                                         return;
+                                    }
+                                    SplitMenuAction::ToggleLiveAlert { listed } => {
+                                        if !backend::settings::set_channels_live_alert(
+                                            std::slice::from_ref(&ch),
+                                            !listed,
+                                        ) {
+                                            warn_channel_list_full();
+                                        }
                                     }
                                     SplitMenuAction::ToggleLogging { logged } => {
                                         if !backend::settings::set_channels_logged(

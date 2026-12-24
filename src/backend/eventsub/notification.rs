@@ -892,9 +892,7 @@ pub(super) fn play_event_sound(event: &TwitchEvent) {
     }
 
     if event.event_type == TwitchEventType::StreamOnline
-        && !crate::backend::settings::get_watching_tab_live_sound()
-        && crate::backend::browser_watching::current_channel()
-            .is_some_and(|ch| ch.eq_ignore_ascii_case(&event.channel))
+        && !crate::backend::live_alerts::watching_allows_live_sound(&event.channel)
     {
         return;
     }

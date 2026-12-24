@@ -689,6 +689,7 @@ fn normalize_runtime_settings(settings: &mut AppSettings) {
         normalize_deleted_log_char_limit_value(settings.deleted_log_char_limit);
     normalize_trusted_link_domains(settings);
     normalize_channel_list(&mut settings.logged_channels);
+    normalize_channel_list(&mut settings.live_alert_channels);
     normalize_chat_popup_window_descriptors(settings);
     normalize_message_timestamp_pattern(settings);
     echo_core::emote_display_rules::normalize_rules(&mut settings.emote_display_rules);
@@ -2404,6 +2405,12 @@ pub struct AppSettings {
     /// Play live notifications sound for channels already open in a `/watching` split.
     #[serde(default)]
     pub watching_tab_live_sound: bool,
+    /// Channels that alert when they go live, open in Echo or not.
+    pub live_alert_channels: Vec<String>,
+    /// How a channel in `live_alert_channels` alerts.
+    pub live_alert_notify: bool,
+    pub live_alert_sound: bool,
+    pub live_alert_flash: bool,
     /// Seconds of inactivity before `/watching` auto-detaches (0 = disabled).
     #[serde(default)]
     pub watching_detach_timeout_secs: u32,
@@ -3123,6 +3130,10 @@ impl Default for AppSettings {
             live_notifications_enabled: true,
             live_notification_startup_delay_secs: 30,
             watching_tab_live_sound: false,
+            live_alert_channels: Vec::new(),
+            live_alert_notify: true,
+            live_alert_sound: true,
+            live_alert_flash: false,
             watching_detach_timeout_secs: 0,
             use_bot_limits_join: false,
             custom_player_path: None,
@@ -4099,6 +4110,7 @@ fn replace_settings_snapshot(
     save_settings();
     bump_layout_settings_version();
     broadcast_imported_settings_events();
+    super::live_alerts::ensure_polling();
     Ok(SettingsImportResult {
         backup_path,
         skipped_launch_settings,
@@ -9188,6 +9200,61 @@ fn looks_like_executable_file_path(value: &str) -> bool {
 /// Check if live notifications are enabled
 pub fn get_live_notifications_enabled() -> bool {
     SETTINGS.lock_or_recover().live_notifications_enabled
+}
+
+/// How channels on the live alert list alert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveAlertChoices {
+    pub notify: bool,
+    pub sound: bool,
+    pub flash: bool,
+}
+
+pub fn get_live_alert_choices() -> LiveAlertChoices {
+    let settings = SETTINGS.lock_or_recover();
+    LiveAlertChoices {
+        notify: settings.live_alert_notify,
+        sound: settings.live_alert_sound,
+        flash: settings.live_alert_flash,
+    }
+}
+
+pub fn set_live_alert_notify(enabled: bool) {
+    SETTINGS.lock_or_recover().live_alert_notify = enabled;
+    save_settings();
+}
+
+pub fn set_live_alert_sound(enabled: bool) {
+    SETTINGS.lock_or_recover().live_alert_sound = enabled;
+    save_settings();
+}
+
+pub fn set_live_alert_flash(enabled: bool) {
+    SETTINGS.lock_or_recover().live_alert_flash = enabled;
+    save_settings();
+}
+
+pub fn get_live_alert_channels() -> Vec<String> {
+    SETTINGS.lock_or_recover().live_alert_channels.clone()
+}
+
+pub fn is_live_alert_channel(channel: &str) -> bool {
+    channel_is_listed(&SETTINGS.lock_or_recover().live_alert_channels, channel)
+}
+
+/// Put channels on the live alert list or take them off. False when the list
+/// has no room for them.
+pub fn set_channels_live_alert(channels: &[String], listed: bool) -> bool {
+    let (changed, fits) = set_channels_listed(
+        &mut SETTINGS.lock_or_recover().live_alert_channels,
+        channels,
+        listed,
+    );
+    if changed {
+        save_settings();
+        super::live_alerts::ensure_polling();
+    }
+    fits
 }
 
 pub fn get_watching_tab_live_sound() -> bool {

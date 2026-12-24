@@ -337,7 +337,7 @@ pub fn build_settings_page<T: 'static>(
         }
         SettingsSectionId::Highlights => {
             let mut highlights = render_highlights_section(ui, window, cx);
-            let mut sounds = render_sounds_section(ui, cx);
+            let mut sounds = render_sounds_section(ui, window, cx);
             SettingsPage::new(SettingsSectionId::Highlights)
                 .subsection(
                     SettingsSubsectionId::HighlightsBehavior,

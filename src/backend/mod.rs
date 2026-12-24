@@ -50,6 +50,7 @@ pub mod http;
 pub mod image_uploader;
 pub mod irc;
 pub mod link_types;
+pub mod live_alerts;
 pub mod lock_utils;
 pub mod memory_report;
 pub mod metrics;

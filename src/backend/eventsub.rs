@@ -1478,15 +1478,21 @@ impl EventSubClient {
         }
 
         update_active_prediction(&event);
+        let mut alerted_from_list = false;
         if matches!(
             event.event_type,
             TwitchEventType::StreamOnline | TwitchEventType::StreamOffline
         ) {
             let live = event.event_type == TwitchEventType::StreamOnline;
             crate::backend::bridge::set_cached_channel_live_status(&event.channel, live);
-            if live
-                && let Some(stream_id) = payload.event.get("id").and_then(serde_json::Value::as_str)
-            {
+            let stream_id = payload
+                .event
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|_| live);
+            alerted_from_list =
+                super::live_alerts::note_eventsub_change(&event.channel, live, stream_id) && live;
+            if let Some(stream_id) = stream_id {
                 crate::backend::bridge::set_cached_channel_stream_id(&event.channel, stream_id);
             }
             crate::backend::twitch_api::forget_proxy_stream_lookup(&event.channel);
@@ -1547,13 +1553,15 @@ impl EventSubClient {
 
         if notification::should_surface_event(&event) {
             push_event(event.clone());
-            notification::play_event_sound(&event);
+            if !alerted_from_list {
+                notification::play_event_sound(&event);
+                super::notifications::notify_twitch_event(&event);
+            }
             if event.event_type == TwitchEventType::AutomodMessageHold
                 && crate::backend::settings::get_flash_on_automod_hold()
             {
                 super::notifications::flash_taskbar_for_attention();
             }
-            super::notifications::notify_twitch_event(&event);
             if notification::should_insert_event_message(&event) {
                 crate::backend::bridge::insert_event_message(&event);
             }
@@ -2446,18 +2454,18 @@ fn clear_subscription_retry(channel: &str) {
     SUBSCRIPTION_RETRIES.lock_or_recover().remove(channel);
 }
 
-/// Reason-owned EventSub channel state. Open chat and future explicit live-watch ownership
-/// are independent so closing the last split cannot accidentally remove an opted-in watch.
+/// Reason-owned EventSub channel state. Only open chats own subscriptions:
+/// go-live alerts for other channels poll Helix (see `live_alerts`), which does
+/// not use up the session's subscription budget.
 #[derive(Clone, Debug, Default)]
 struct DesiredSubscription {
     broadcaster_id: Option<String>,
     open_channel: bool,
-    live_watch: bool,
 }
 
 impl DesiredSubscription {
     fn is_owned(&self) -> bool {
-        self.open_channel || self.live_watch
+        self.open_channel
     }
 }
 

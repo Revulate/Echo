@@ -4872,7 +4872,7 @@ mod exact_target_tests {
         let targets: Vec<_> = setting_targets()
             .filter(|target| target.location.section == SettingsSectionId::Highlights)
             .collect();
-        assert_eq!(targets.len(), 92);
+        assert_eq!(targets.len(), 96);
         for (id, anchor, chain) in [
             (
                 "highlights.flash-on-mention",
@@ -5011,7 +5011,7 @@ mod exact_target_tests {
             38,
         );
         assert_eq!(PAGE_ORDER.len(), 8);
-        let expected_setting_count = 430 + usize::from(cfg!(target_os = "windows")) * 2;
+        let expected_setting_count = 434 + usize::from(cfg!(target_os = "windows")) * 2;
         assert_eq!(setting_targets().count(), expected_setting_count);
     }
 

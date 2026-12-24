@@ -50,6 +50,8 @@ flowchart TD
   - `twitch_api.rs` (Helix) with typed failures in `api_error.rs`;
     `eventsub.rs` (the EventSub WebSocket client) with payload decoding and
     the surfacing policy in `eventsub/notification.rs`.
+    `live_alerts.rs` polls Helix for the channels on the go-live alert list,
+    open or not, only while that list has entries.
   - `emotes/`: the providers (`twitch.rs`, `bttv.rs`, `ffz.rs`, and 7TV REST
     in `seventv.rs`), the 7TV EventAPI (`seventv_eventapi.rs`), personal
     emotes (`personal.rs`), refresh scheduling (`refresh.rs`), the disk

@@ -830,6 +830,22 @@ impl SoundStore {
             return;
         }
 
+        if self.is_event_enabled(event_type) {
+            self.play_event_sound(event_type);
+        }
+    }
+
+    /// Play the Stream Online sound for a channel on the live alert list,
+    /// whose own switch stands in for that event's.
+    pub fn play_live_alert_sound(&self, channel: &str) {
+        if !self.is_channel_muted(channel) {
+            self.play_event_sound(SoundEventType::StreamOnline);
+        }
+    }
+
+    /// Play an event's sound while sounds are on, whatever the event's own
+    /// switch says.
+    fn play_event_sound(&self, event_type: SoundEventType) {
         let settings = self.settings.read_or_recover().clone();
 
         if !settings.global_enabled {
@@ -841,10 +857,6 @@ impl SoundStore {
             .get(&event_type)
             .cloned()
             .unwrap_or_else(|| event_type.default_settings());
-
-        if !event_settings.enabled {
-            return;
-        }
 
         let final_volume = settings.global_volume * event_settings.volume;
 

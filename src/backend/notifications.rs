@@ -175,25 +175,27 @@ pub fn test_desktop_notification() {
     );
 }
 
-/// Send a desktop notification for a mention
-pub fn notify_mention(mention: MentionNotification) {
-    if !desktop_notifications_enabled_for_event(Some(SoundEventType::Mention)) {
-        return;
-    }
-
-    if crate::backend::streamer_mode::should_suppress_notifications() {
-        return;
-    }
-
-    if is_window_focused() {
-        return;
+/// Whether an enabled notification may show now: Echo is in the background,
+/// streamer mode allows it, and the platform can deliver it.
+fn ready_for_desktop_notification() -> bool {
+    if crate::backend::streamer_mode::should_suppress_notifications() || is_window_focused() {
+        return false;
     }
 
     if !INITIALIZED.load(Ordering::Relaxed) {
         init_notifications();
     }
 
-    if !PERMISSION_GRANTED.load(Ordering::Relaxed) {
+    PERMISSION_GRANTED.load(Ordering::Relaxed)
+}
+
+/// Send a desktop notification for a mention
+pub fn notify_mention(mention: MentionNotification) {
+    if !desktop_notifications_enabled_for_event(Some(SoundEventType::Mention)) {
+        return;
+    }
+
+    if !ready_for_desktop_notification() {
         return;
     }
 
@@ -222,19 +224,7 @@ pub fn notify_highlight(highlight: HighlightNotification, event_type: SoundEvent
         return;
     }
 
-    if crate::backend::streamer_mode::should_suppress_notifications() {
-        return;
-    }
-
-    if is_window_focused() {
-        return;
-    }
-
-    if !INITIALIZED.load(Ordering::Relaxed) {
-        init_notifications();
-    }
-
-    if !PERMISSION_GRANTED.load(Ordering::Relaxed) {
+    if !ready_for_desktop_notification() {
         return;
     }
 
@@ -263,19 +253,7 @@ pub fn notify_whisper(from: &str, message: &str) {
         return;
     }
 
-    if crate::backend::streamer_mode::should_suppress_notifications() {
-        return;
-    }
-
-    if is_window_focused() {
-        return;
-    }
-
-    if !INITIALIZED.load(Ordering::Relaxed) {
-        init_notifications();
-    }
-
-    if !PERMISSION_GRANTED.load(Ordering::Relaxed) {
+    if !ready_for_desktop_notification() {
         return;
     }
 
@@ -310,19 +288,7 @@ pub fn notify_twitch_event(event: &TwitchEvent) {
         return;
     }
 
-    if crate::backend::streamer_mode::should_suppress_notifications() {
-        return;
-    }
-
-    if is_window_focused() {
-        return;
-    }
-
-    if !INITIALIZED.load(Ordering::Relaxed) {
-        init_notifications();
-    }
-
-    if !PERMISSION_GRANTED.load(Ordering::Relaxed) {
+    if !ready_for_desktop_notification() {
         return;
     }
 
@@ -341,6 +307,21 @@ pub fn notify_twitch_event(event: &TwitchEvent) {
     let body = truncate_message(&twitch_event_notification_body(event), 100);
 
     send_channel_notification(&event.channel, &title, &body);
+}
+
+/// Send a desktop notification for a channel on the live alert list.
+pub fn notify_live_alert(channel: &str, stream_title: Option<&str>) {
+    if !desktop_notifications_enabled_for_event(None) || !ready_for_desktop_notification() {
+        return;
+    }
+    let body = stream_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map_or_else(
+            || "Stream is now live.".to_string(),
+            |title| truncate_message(title, 100),
+        );
+    send_channel_notification(channel, &format!("{channel} is live"), &body);
 }
 
 fn format_live_channel_display(login: &str, display_name: Option<&str>) -> String {

@@ -524,6 +524,7 @@ pub fn initialize() {
             if !offline_scenario {
                 let recent_channels = crate::backend::settings::get_recent_channels();
                 start_recent_channel_emote_preload(recent_channels);
+                crate::backend::live_alerts::ensure_polling();
 
                 crate::backend::emotes::refresh::start_refresh_scheduler();
 
