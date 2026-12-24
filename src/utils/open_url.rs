@@ -222,8 +222,18 @@ fn launch_normal(url: &str, target: &str) {
             error,
             "Failed to open {}: {}",
             crate::log::redact_url(url),
-            e
+            loggable_launch_error(&e)
         ),
+    }
+}
+
+/// Why a launch failed, without the launcher's own text: that quotes its whole
+/// command line, and so the address with its query.
+fn loggable_launch_error(error: &std::io::Error) -> String {
+    if error.raw_os_error().is_some() {
+        error.to_string()
+    } else {
+        error.kind().to_string()
     }
 }
 
@@ -373,6 +383,17 @@ mod tests {
             "https://example.test/a%20b"
         );
         assert!(parse_external_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn launch_errors_are_logged_without_the_command_line() {
+        let launcher = std::io::Error::other(
+            r#"Launcher "xdg-open" "https://example.test/?q=secret" failed with 3"#,
+        );
+        assert!(!loggable_launch_error(&launcher).contains("secret"));
+
+        let os_error = std::io::Error::from_raw_os_error(2);
+        assert_eq!(loggable_launch_error(&os_error), os_error.to_string());
     }
 
     #[test]
