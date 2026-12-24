@@ -140,7 +140,9 @@ impl Render for HotkeyCheatSheet {
                 div()
                     .id("hotkey-cheat-sheet")
                     .w(px(modal_fit.width))
-                    .max_h(px(modal_fit.height))
+                    .h(px(modal_fit.height))
+                    .flex()
+                    .flex_col()
                     .bg(colors::bg_elevated())
                     .rounded(Radii::lg())
                     .border_1()
@@ -157,6 +159,7 @@ impl Render for HotkeyCheatSheet {
                             .id("hotkey-cheat-sheet-content")
                             .w_full()
                             .flex_1()
+                            .min_h_0()
                             .p_4()
                             .overflow_y_scroll()
                             .child(render_categories()),
@@ -169,6 +172,7 @@ impl Render for HotkeyCheatSheet {
 /// Render the modal header
 fn render_header(cx: &mut Context<HotkeyCheatSheet>) -> impl IntoElement + use<> {
     div()
+        .flex_shrink_0()
         .px(px(Spacing::LG))
         .py(px(Spacing::MD))
         .flex()
