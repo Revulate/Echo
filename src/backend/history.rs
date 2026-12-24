@@ -5,7 +5,7 @@
 use super::irc::format::{CTCP_ACTION_PREFIX_CHARS, strip_ctcp_action};
 use super::irc::{
     AccountRelation, MessageSource, PrivmsgFacts, PrivmsgRules, PrivmsgTagFacts, UsernoticeFacts,
-    run_usernotice_filters, usernotice_system_text,
+    run_usernotice_filters, shown_usernotice_highlight, usernotice_system_text,
 };
 use super::models::{ChatMessage, HighlightType, MessageFlags, SystemMessageType};
 use super::slots::compute_structure_hash;
@@ -604,6 +604,8 @@ fn convert_irc_message(
             if rules.hidden() {
                 return None;
             }
+            // Only the row's look: history plays no sound and sends no alert.
+            let (decision, _) = rules.decide_highlight(false);
 
             let source_room_id = tag_value(&msg, "source-room-id");
             let source_broadcaster_login = tag_value(&msg, "source-broadcaster-user-login");
@@ -672,15 +674,6 @@ fn convert_irc_message(
                 .unwrap_or_else(|| sender.clone());
 
             let twitch_emotes_tag = msg.tags.0.get("emotes").cloned();
-            let is_mention = !username_lower.is_empty()
-                && !sender.eq_ignore_ascii_case(username_lower)
-                && super::models::contains_ascii_case_insensitive(&clean_content, username_lower);
-            let highlight_type = if is_mention {
-                Some(super::models::HighlightType::Mention)
-            } else {
-                None
-            };
-
             let sender_arc: std::sync::Arc<str> = sender.into();
             let display_name_arc: std::sync::Arc<str> = if display_name == sender_arc.as_ref() {
                 std::sync::Arc::clone(&sender_arc)
@@ -707,7 +700,7 @@ fn convert_irc_message(
                 reply,
                 flags: super::models::MessageFlags {
                     is_action,
-                    highlight_type,
+                    highlight_type: decision.highlight_type,
                     is_first_message: tag_facts.is_first_msg,
                     is_shared_chat: source_broadcaster_login.is_some()
                         || source_room_id
@@ -774,6 +767,7 @@ fn convert_history_usernotice(
     if filters.hide && source != MessageSource::Fake {
         return None;
     }
+    let highlight_type = shown_usernotice_highlight(highlight_type, filters);
     let base_id = tag_value(msg, "id").unwrap_or_else(|| Uuid::new_v4().to_string());
     let timestamp = tag_value(msg, "tmi-sent-ts")
         .and_then(|ts| ts.parse::<i64>().ok())
@@ -1059,6 +1053,71 @@ mod tests {
             },
         );
         assert!(history("luna", "histspam now"));
+    }
+
+    #[test]
+    fn history_rows_get_the_highlights_of_live_chat() {
+        use settings::{HighlightRuleTarget, is_builtin_highlight_enabled};
+
+        let _switches = crate::backend::highlight_decision::tests::SWITCHES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let highlight = |login: &str, tags: &str, text: &str| {
+            parse(&privmsg(login, tags, text), MessageSource::History)
+                .expect("a visible row")
+                .flags
+                .highlight_type
+        };
+        let plain = "first-msg=0";
+        assert_eq!(highlight("luna", plain, "a me_login_channel"), None);
+        assert_eq!(
+            highlight("luna", plain, "hi @me_login!"),
+            Some(HighlightType::Mention)
+        );
+        let reply = "reply-parent-msg-id=histroot;reply-parent-user-login=";
+        assert_eq!(
+            highlight("luna", &format!("{reply}me_login"), "sure"),
+            Some(HighlightType::Mention),
+            "a reply to you that does not name you"
+        );
+        assert_ne!(
+            highlight("me_login", plain, "me_login here"),
+            Some(HighlightType::Mention)
+        );
+        assert_eq!(
+            highlight("luna", &format!("{reply}stella"), "sure"),
+            Some(HighlightType::ParticipatedReply {
+                username: "me_login".to_string()
+            }),
+            "the thread was answered above"
+        );
+        assert!(is_builtin_highlight_enabled("first_message"));
+        assert_eq!(
+            highlight("luna", "first-msg=1", "hello"),
+            Some(HighlightType::FirstMessage)
+        );
+        assert_eq!(
+            highlight("luna", "first-msg=0;bits=100", "Cheer100"),
+            Some(HighlightType::BitsBadge)
+        );
+
+        let rule = settings::HighlightRule {
+            id: "history-test-phrase".to_string(),
+            target: HighlightRuleTarget::Phrase,
+            pattern: "histphrase".to_string(),
+            regex: false,
+            case_sensitive: false,
+            show_in_mentions: false,
+            play_sound: false,
+            alert: false,
+            sound_path: None,
+            enabled: true,
+            color: None,
+        };
+        settings::add_highlight_rule(rule.clone());
+        let matched = highlight("luna", plain, "a histphrase here");
+        settings::remove_highlight_rule(&rule.id);
+        assert!(matches!(matched, Some(HighlightType::CustomPhrase { .. })));
     }
 
     #[test]

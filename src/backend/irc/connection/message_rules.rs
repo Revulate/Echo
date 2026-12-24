@@ -453,6 +453,38 @@ pub(crate) fn run_usernotice_filters(facts: &UsernoticeFacts<'_>) -> PrivmsgFilt
     })
 }
 
+/// The highlight a USERNOTICE row shows: its own when that kind is on, else a
+/// highlighting filter's.
+pub(crate) fn shown_usernotice_highlight(
+    highlight_type: Option<HighlightType>,
+    filters: PrivmsgFilterOutcome,
+) -> Option<HighlightType> {
+    use crate::backend::settings::is_builtin_highlight_enabled;
+
+    let enabled = highlight_type.filter(|highlight| {
+        let key = match highlight {
+            HighlightType::Subscription => "subscription",
+            HighlightType::Raid => "raid",
+            HighlightType::Announcement { .. } => "announcement",
+            HighlightType::BitsBadge => "bits",
+            HighlightType::WatchStreak => "watchstreak",
+            _ => return true,
+        };
+        is_builtin_highlight_enabled(key)
+    });
+    if enabled.is_some() || !is_builtin_highlight_enabled("filter") {
+        return enabled;
+    }
+    filters
+        .matched_text
+        .map(|pattern| HighlightType::Phrase { pattern })
+        .or_else(|| {
+            filters
+                .highlighted
+                .then_some(HighlightType::HighlightedMessage)
+        })
+}
+
 /// Drop rows of the disk cache that a filter hides. Rows are filtered before
 /// they are saved, so this catches those saved before the rule existed. The
 /// cache keeps only part of what a filter can read; a rule that reads anything

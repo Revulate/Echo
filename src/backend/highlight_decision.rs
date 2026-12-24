@@ -788,7 +788,7 @@ fn describe_alert(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use core::prelude::v1::test;
 
@@ -978,7 +978,7 @@ mod tests {
 
     /// Held by tests that change or depend on the process-wide switches for
     /// custom rules, custom badges and the Phrase sound.
-    static SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn matching_rules_keep_their_effects_whichever_highlight_wins() {

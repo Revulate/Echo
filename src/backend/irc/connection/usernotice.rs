@@ -48,11 +48,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
     let color = msg
         .name_color
         .map(|color| format_color_rgb(color.r, color.g, color.b).to_string());
-    let PrivmsgFilterOutcome {
-        hide: should_hide,
-        highlighted: filter_highlighted,
-        matched_text: filter_highlight_match,
-    } = run_usernotice_filters(&UsernoticeFacts {
+    let filters = run_usernotice_filters(&UsernoticeFacts {
         source: MessageSource::Live,
         tags: &msg.source.tags,
         channel: &msg.channel_login,
@@ -63,7 +59,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         authored_text,
         highlight_type: highlight_type.as_ref(),
     });
-    if should_hide {
+    if filters.hide {
         crate::log_irc!(
             debug,
             "Filter: Hiding {} USERNOTICE in {}",
@@ -72,26 +68,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         );
         return;
     }
-    highlight_type = highlight_type.filter(|ht| match ht {
-        HighlightType::Subscription => {
-            crate::backend::settings::is_builtin_highlight_enabled("subscription")
-        }
-        HighlightType::Raid => crate::backend::settings::is_builtin_highlight_enabled("raid"),
-        HighlightType::Announcement { .. } => {
-            crate::backend::settings::is_builtin_highlight_enabled("announcement")
-        }
-        HighlightType::BitsBadge => crate::backend::settings::is_builtin_highlight_enabled("bits"),
-        HighlightType::WatchStreak => {
-            crate::backend::settings::is_builtin_highlight_enabled("watchstreak")
-        }
-        _ => true,
-    });
-    if highlight_type.is_none() && crate::backend::settings::is_builtin_highlight_enabled("filter")
-    {
-        highlight_type = filter_highlight_match
-            .map(|pattern| HighlightType::Phrase { pattern })
-            .or_else(|| filter_highlighted.then_some(HighlightType::HighlightedMessage));
-    }
+    highlight_type = shown_usernotice_highlight(highlight_type, filters);
 
     let display_name = msg
         .source
