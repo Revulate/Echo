@@ -4,8 +4,8 @@
 use super::traits::{Openable, block_overlay_pointer_passthrough};
 use crate::EchoApp;
 use crate::backend::{self, ChatMessage};
-use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Input, InputEvent, InputState};
+use crate::components::ui::{Button, ButtonExt, ButtonVariant};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::{format_date_time, parse_user_color_opt};
@@ -682,31 +682,20 @@ impl SearchModal {
                 )
             })
             .child(
-                div()
-                    .id("docked-search-submit")
-                    .px_3()
-                    .py_1()
-                    .rounded(Radii::sm())
-                    .cursor_pointer()
-                    .bg(colors::accent())
-                    .text_size(px(FontSize::MD))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors::text_primary())
-                    .hover(|style| {
-                        let mut hover = colors::accent();
-                        hover.l = (hover.l + 0.1).min(1.0);
-                        style.bg(hover)
-                    })
-                    .on_activate(cx.listener(|this, _, _window, cx| {
-                        this.submit_query(cx);
-                        this.notify_docked_owner(cx);
-                        cx.notify();
-                    }))
-                    .child(if pane_width >= 400.0 {
+                Button::new(
+                    "docked-search-submit",
+                    if pane_width >= 400.0 {
                         "Search"
                     } else {
                         "Find"
-                    }),
+                    },
+                )
+                .variant(ButtonVariant::Primary)
+                .on_accessible_activate(cx.listener(|this, _, _window, cx| {
+                    this.submit_query(cx);
+                    this.notify_docked_owner(cx);
+                    cx.notify();
+                })),
             )
             .when_some(
                 (pane_width >= 460.0).then_some(status).flatten(),
@@ -1025,7 +1014,6 @@ impl SearchModal {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let query_input = self.query_input.clone();
-        let entity = cx.entity();
 
         div()
             .w_full()
@@ -1051,72 +1039,22 @@ impl SearchModal {
             )
             .when(has_query, |el| {
                 el.child(
-                    div()
-                        .id("search-clear-btn")
-                        .role(Role::Button)
+                    Button::new("search-clear-btn", "Clear")
                         .aria_label("Clear search query")
-                        .px_3()
-                        .py_2()
-                        .bg(colors::bg_surface())
-                        .border_1()
-                        .border_color(colors::border())
-                        .rounded(Radii::sm())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(colors::bg_hover()))
-                        .on_activate(cx.listener(|this, _, window, cx| {
+                        .on_accessible_activate(cx.listener(|this, _, window, cx| {
                             this.clear_query(window, cx);
                             cx.notify();
-                        }))
-                        .on_a11y_action(AccessibleAction::Click, {
-                            let entity = entity.clone();
-                            move |_data, window, app| {
-                                entity.update(app, |this, cx| {
-                                    this.clear_query(window, cx);
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .child(
-                            div()
-                                .text_size(px(FontSize::MD))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colors::text_secondary())
-                                .child("Clear"),
-                        ),
+                        })),
                 )
             })
             .child(
-                div()
-                    .id("search-btn")
-                    .role(Role::Button)
+                Button::new("search-btn", "Search")
+                    .variant(ButtonVariant::Primary)
                     .aria_label("Search messages")
-                    .px_4()
-                    .py_2()
-                    .bg(colors::accent())
-                    .rounded(Radii::sm())
-                    .cursor_pointer()
-                    .hover(|s| {
-                        let mut hover = colors::accent();
-                        hover.l = (hover.l + 0.1).min(1.0);
-                        s.bg(hover)
-                    })
-                    .on_activate(cx.listener(|this, _, _window, cx| {
+                    .on_accessible_activate(cx.listener(|this, _, _window, cx| {
                         this.submit_query(cx);
                         cx.notify();
-                    }))
-                    .on_a11y_action(AccessibleAction::Click, move |_data, _window, app| {
-                        entity.update(app, |this, cx| {
-                            this.submit_query(cx);
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .text_size(px(FontSize::MD))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors::text_primary())
-                            .child("Search"),
-                    ),
+                    })),
             )
     }
 
@@ -1166,145 +1104,39 @@ impl SearchModal {
                     .py_2()
                     .flex()
                     .items_center()
-                    .gap_4()
+                    .gap_2()
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("regex-toggle")
-                                    .role(Role::Switch)
-                                    .aria_label("Use regular expression")
-                                    .aria_toggled(if use_regex {
-                                        Toggled::True
-                                    } else {
-                                        Toggled::False
-                                    })
-                                    .w(px(36.0))
-                                    .h(px(20.0))
-                                    .rounded(Radii::xl())
-                                    .cursor_pointer()
-                                    .bg(if use_regex {
-                                        colors::accent()
-                                    } else {
-                                        colors::bg_surface()
-                                    })
-                                    .border_1()
-                                    .border_color(colors::border())
-                                    .hover(|s| s.border_color(colors::accent()))
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .w(px(16.0))
-                                            .h(px(16.0))
-                                            .rounded(Radii::lg())
-                                            .bg(colors::text_primary())
-                                            .ml(if use_regex { px(18.0) } else { px(2.0) }),
-                                    )
-                                    .on_activate(cx.listener(|this, _, _window, cx| {
-                                        this.set_use_regex(!this.state.use_regex);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(FontSize::MD))
-                                    .text_color(colors::text_secondary())
-                                    .child("Regex"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("case-sensitive-toggle")
-                                    .role(Role::Switch)
-                                    .aria_label("Match case")
-                                    .aria_toggled(if case_sensitive {
-                                        Toggled::True
-                                    } else {
-                                        Toggled::False
-                                    })
-                                    .w(px(36.0))
-                                    .h(px(20.0))
-                                    .rounded(Radii::xl())
-                                    .cursor_pointer()
-                                    .bg(if case_sensitive {
-                                        colors::accent()
-                                    } else {
-                                        colors::bg_surface()
-                                    })
-                                    .border_1()
-                                    .border_color(colors::border())
-                                    .hover(|s| s.border_color(colors::accent()))
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .w(px(16.0))
-                                            .h(px(16.0))
-                                            .rounded(Radii::lg())
-                                            .bg(colors::text_primary())
-                                            .ml(if case_sensitive { px(18.0) } else { px(2.0) }),
-                                    )
-                                    .on_activate(cx.listener(|this, _, _window, cx| {
-                                        this.set_case_sensitive(!this.state.case_sensitive);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(FontSize::MD))
-                                    .text_color(colors::text_secondary())
-                                    .child("Case"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("search-filters-panel-toggle")
-                            .role(Role::Button)
-                            .aria_label("Toggle search filters panel")
-                            .flex_shrink_0()
-                            .px_2p5()
-                            .py_1()
-                            .rounded(Radii::sm())
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(if filters_panel_open {
-                                colors::accent()
-                            } else {
-                                colors::border()
-                            })
-                            .bg(if filters_panel_open {
-                                colors::accent().opacity(0.18)
-                            } else {
-                                colors::bg_surface()
-                            })
-                            .hover(|s| s.border_color(colors::accent()))
-                            .text_size(px(FontSize::SM))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if filters_panel_open {
-                                colors::text_primary()
-                            } else {
-                                colors::text_secondary()
-                            })
-                            .on_activate(cx.listener(|this, _, _window, cx| {
-                                this.filters_panel_open = !this.filters_panel_open;
+                        Button::new("regex-toggle", "Regex")
+                            .aria_label("Use regular expression")
+                            .toggled(use_regex)
+                            .on_accessible_activate(cx.listener(|this, _, _window, cx| {
+                                this.set_use_regex(!this.state.use_regex);
                                 cx.notify();
-                            }))
-                            .child(if filters_panel_open {
+                            })),
+                    )
+                    .child(
+                        Button::new("case-sensitive-toggle", "Match case")
+                            .toggled(case_sensitive)
+                            .on_accessible_activate(cx.listener(|this, _, _window, cx| {
+                                this.set_case_sensitive(!this.state.case_sensitive);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(
+                            "search-filters-panel-toggle",
+                            if filters_panel_open {
                                 "Filters ▴"
                             } else {
                                 "Filters ▾"
-                            }),
+                            },
+                        )
+                        .aria_label("Toggle search filters panel")
+                        .expanded(filters_panel_open)
+                        .on_accessible_activate(cx.listener(|this, _, _window, cx| {
+                            this.filters_panel_open = !this.filters_panel_open;
+                            cx.notify();
+                        })),
                     )
                     .child(
                         div()
@@ -1424,6 +1256,11 @@ impl SearchModal {
     }
 
     fn channel_tab(id: SharedString, label: SharedString, selected: bool) -> Stateful<Div> {
+        let state = if selected {
+            colors::selected_control()
+        } else {
+            colors::secondary_control()
+        };
         div()
             .id(id)
             .role(Role::Tab)
@@ -1436,13 +1273,9 @@ impl SearchModal {
             .text_size(px(FontSize::SM))
             .rounded(Radii::sm())
             .cursor_pointer()
-            .bg(if selected {
-                colors::accent()
-            } else {
-                colors::bg_surface()
-            })
-            .text_color(colors::text_primary())
-            .hover(|s| s.bg(colors::bg_hover()))
+            .bg(state.fill)
+            .text_color(state.foreground)
+            .hover(move |s| s.bg(state.hover_fill))
     }
 
     #[allow(clippy::too_many_arguments)]
