@@ -33,9 +33,16 @@ pub const BATCH_GAP: Duration = Duration::from_millis(50);
 /// A row arriving while nothing is held shows at once when its allowance is
 /// at most this far from complete: about one frame at 60 Hz. Ordinary network
 /// jitter would otherwise hold most rows of a steady stream, and every held
-/// row costs a wake and a draw of its own. Rows already held keep the exact
-/// pace, so a burst plays out unchanged.
+/// row costs a wake and a draw of its own. The missing part is charged to the
+/// rows after it, so rows that keep coming faster than the measured rate are
+/// held once they run this far ahead of it.
 pub const RELEASE_TOLERANCE: Duration = Duration::from_millis(16);
+/// How much faster than the measured rate allowance builds while nothing is
+/// held. [`RevealPacer::rate`] reads a little low when rows are closer than
+/// [`BATCH_GAP`]; at exactly that rate a steady stream would never pay off its
+/// early rows and would end up held. A burst comes many times faster than
+/// this, so it is still caught.
+const IDLE_CATCH_UP: f64 = 1.25;
 /// Shortest wake interval the pacer asks for, about one frame at 120-144 Hz.
 pub const MIN_WAKE: Duration = Duration::from_millis(6);
 /// Longest wake interval while rows are held, so a stale rate estimate is
@@ -61,7 +68,8 @@ pub struct RevealPacer {
     held: VecDeque<Instant>,
     /// Arrival times within `RATE_WINDOW`, for the release rate.
     arrivals: VecDeque<Instant>,
-    /// Fractional rows already earned toward the next release.
+    /// Fractional rows already earned toward the next release. Negative after
+    /// a row was shown before it was fully earned (see [`RELEASE_TOLERANCE`]).
     allowance: f64,
     last_tick: Option<Instant>,
 }
@@ -164,7 +172,7 @@ impl RevealPacer {
         if was_holding {
             self.allowance += rate * dt.as_secs_f64();
         } else {
-            self.allowance = (self.allowance + rate * dt.as_secs_f64()).min(1.0);
+            self.allowance = (self.allowance + IDLE_CATCH_UP * rate * dt.as_secs_f64()).min(1.0);
         }
         if self.held.is_empty() {
             self.allowance = self.allowance.min(1.0);
@@ -177,13 +185,14 @@ impl RevealPacer {
             .take_while(|&&at| now.saturating_duration_since(at) >= MAX_HOLD)
             .count();
         release = release.max(overdue);
-        if release == 0
-            && !was_holding
-            && (1.0 - self.allowance) / rate <= RELEASE_TOLERANCE.as_secs_f64()
-        {
+        if release > 0 {
+            self.allowance = (self.allowance - release as f64).max(0.0);
+        } else if !was_holding && (1.0 - self.allowance) / rate <= RELEASE_TOLERANCE.as_secs_f64() {
+            // The missing part stays owed. Forgiving it would let a fast
+            // channel's whole burst through when it arrives row by row.
             release = 1;
+            self.allowance -= 1.0;
         }
-        self.allowance = (self.allowance - release as f64).max(0.0);
         self.release(release);
         visible += release;
 
@@ -292,10 +301,10 @@ mod tests {
         assert!(max_held <= 4, "held {max_held} rows of a steady stream");
     }
 
-    /// Feed one row every 50 ms, up to 15 ms late, through a list of at most
-    /// `capacity` rows for 60 s, following the pacer's wakes in between.
-    /// Returns how many rows were held on arrival after the first 10 s.
-    fn held_arrivals_of_a_jittery_stream(capacity: usize) -> usize {
+    /// Feed 1,200 rows, one every `interval_ms` and up to 15 ms late, through
+    /// a list of at most `capacity` rows, following the pacer's wakes in
+    /// between. Returns how many of the last 1,000 were held on arrival.
+    fn held_arrivals_of_a_jittery_stream(interval_ms: u64, capacity: usize) -> usize {
         let mut pacer = RevealPacer::new();
         let t0 = Instant::now();
         pace(&mut pacer, &rows(0..100), t0);
@@ -304,7 +313,7 @@ mod tests {
         let mut list = rows(0..100);
         for step in 1..=1_200u64 {
             let jitter = (step * 7_919) % 16;
-            let now = t0 + Duration::from_millis(50 * step + jitter);
+            let now = t0 + Duration::from_millis(interval_ms * step + jitter);
             while let Some(wake) = wake_at.filter(|&wake| wake < now) {
                 wake_at = pace(&mut pacer, &list, wake)
                     .next_wake
@@ -323,11 +332,45 @@ mod tests {
 
     #[test]
     fn arrival_jitter_does_not_hold_a_steady_stream() {
-        // 1,000 arrivals are counted, in a growing list and in a full one
-        // where every arrival evicts the oldest row.
-        for capacity in [usize::MAX, 120] {
-            let held = held_arrivals_of_a_jittery_stream(capacity);
-            assert!(held <= 20, "held {held} of 1000 (capacity {capacity})");
+        // A growing list and a full one where every arrival evicts the oldest
+        // row, at 10, 20 and 50 rows per second.
+        for interval_ms in [100, 50, 20] {
+            for capacity in [usize::MAX, 120] {
+                let held = held_arrivals_of_a_jittery_stream(interval_ms, capacity);
+                assert!(
+                    held <= 20,
+                    "held {held} of 1000 (every {interval_ms} ms, capacity {capacity})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fast_burst_arriving_row_by_row_is_still_held() {
+        // At 80 rows per second one row is earned in less than the release
+        // tolerance, so every row of the burst is within it on its own.
+        const BURST: usize = 240;
+        let mut pacer = RevealPacer::new();
+        let t0 = Instant::now();
+        let mut total = 10;
+        pace(&mut pacer, &rows(0..total), t0);
+        for cycle in 0..4u64 {
+            let mut now = t0 + Duration::from_secs(3 * cycle + 1);
+            for _ in 0..BURST {
+                now += Duration::from_millis(1);
+                total += 1;
+                pace(&mut pacer, &rows(0..total), now);
+            }
+            // The first burst has no measured rate to pace against.
+            let held = pacer.held();
+            assert!(
+                cycle == 0 || held >= BURST * 3 / 4,
+                "cycle {cycle} held {held} of {BURST}"
+            );
+            let list = rows(0..total);
+            while let Some(wake) = pace(&mut pacer, &list, now).next_wake {
+                now += wake;
+            }
         }
     }
 
