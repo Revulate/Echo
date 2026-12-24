@@ -286,7 +286,9 @@ flowchart TD
   answer to whether the bubble shows, which `app.rs` uses to reserve the
   pinned strip above the chat. A collapsed header shows the bubble too, in
   the strip beside the capsule; in a split too narrow for it the toggle
-  stays, with the pin in its tooltip, and toggles nothing. The polling
+  stays, with the pin in its tooltip, and toggles nothing. A narrow bubble
+  drops its unpin button first, then expand; the close button always fits.
+  The polling
   coordinator's `refresh_pinned_chat` refetches the active tab's pins on the
   stream-info cadence and repaints when the pin cache version changes, so a
   pin set or removed in an idle chat still reaches its header.

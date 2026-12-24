@@ -29,6 +29,13 @@ const PINNED_CHAT_BUBBLE_LEFT_PX: f32 = 8.0;
 const PINNED_CHAT_BUBBLE_MAX_WIDTH_PX: f32 = 420.0;
 /// Narrower than this the bubble would be little more than its close button.
 const PINNED_CHAT_BUBBLE_MIN_WIDTH_PX: f32 = 48.0;
+const PINNED_CHAT_BUBBLE_BUTTON_PX: f32 = 24.0;
+/// The bubble's border, its body padding and the close button, which is always
+/// there.
+const PINNED_CHAT_BUBBLE_FIXED_WIDTH_PX: f32 =
+    2.0 * Spacing::HAIRLINE + 2.0 * Spacing::SM + PINNED_CHAT_BUBBLE_BUTTON_PX;
+/// Room for the `PINNED` label, kept free before the unpin button is offered.
+const PINNED_CHAT_BUBBLE_LABEL_WIDTH_PX: f32 = 40.0;
 /// The collapsed-header capsule's `Show` and menu segments.
 const COLLAPSED_HEADER_CAPSULE_WIDTH_PX: f32 = 60.0;
 const COLLAPSED_HEADER_CAPSULE_RIGHT_PX: f32 = 8.0;
@@ -57,6 +64,25 @@ pub(crate) fn pinned_chat_bubble_max_width(pane_width: f32, header_collapsed: bo
     let max_width = (pane_width - PINNED_CHAT_BUBBLE_LEFT_PX - right_clearance)
         .min(PINNED_CHAT_BUBBLE_MAX_WIDTH_PX);
     (max_width >= PINNED_CHAT_BUBBLE_MIN_WIDTH_PX).then_some(max_width)
+}
+
+/// The buttons a bubble at most `max_width` wide has room for besides its close
+/// button. The bubble clips what does not fit, so the button that hides it here
+/// must never be pushed out by the one that unpins for the whole channel.
+#[derive(Debug, PartialEq, Eq)]
+struct PinnedBubbleButtons {
+    expand: bool,
+    unpin: bool,
+}
+
+impl PinnedBubbleButtons {
+    fn for_width(max_width: f32) -> Self {
+        let room = max_width - PINNED_CHAT_BUBBLE_FIXED_WIDTH_PX;
+        Self {
+            expand: room >= PINNED_CHAT_BUBBLE_BUTTON_PX,
+            unpin: room >= 2.0 * PINNED_CHAT_BUBBLE_BUTTON_PX + PINNED_CHAT_BUBBLE_LABEL_WIDTH_PX,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -767,7 +793,9 @@ fn render_pinned_chat_bubble<T: 'static>(
     let max_width = pinned_chat_bubble_max_width(pane_width, header_collapsed)?;
 
     let redact = crate::backend::streamer_mode::is_streamer_mode_active();
-    let expanded = !redact
+    let buttons = PinnedBubbleButtons::for_width(max_width);
+    let can_expand = !redact && buttons.expand;
+    let expanded = can_expand
         && split_pane.read(cx).is_pinned_chat_expanded(
             &pinned.message_id,
             pinned.updated_at.as_deref(),
@@ -830,7 +858,7 @@ fn render_pinned_chat_bubble<T: 'static>(
         "Show full pinned message"
     };
     let expansion_action_label_for_hover = expansion_action_label.to_string();
-    let unpin_button = crate::backend::irc::can_moderate_channel(&channel)
+    let unpin_button = (buttons.unpin && crate::backend::irc::can_moderate_channel(&channel))
         .then(|| unpin_bubble_button(split_id, channel.clone(), message_id.clone()));
 
     Some(
@@ -916,11 +944,11 @@ fn render_pinned_chat_bubble<T: 'static>(
                     ),
             )
             .children(unpin_button)
-            .when(!redact, move |bubble| {
+            .when(can_expand, move |bubble| {
                 bubble.child(
                     div()
                         .id(("pinned-chat-bubble-expand", split_id.as_u64()))
-                        .size(px(24.0))
+                        .size(px(PINNED_CHAT_BUBBLE_BUTTON_PX))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -972,7 +1000,7 @@ fn render_pinned_chat_bubble<T: 'static>(
             .child(
                 div()
                     .id(("pinned-chat-bubble-close", split_id.as_u64()))
-                    .size(px(24.0))
+                    .size(px(PINNED_CHAT_BUBBLE_BUTTON_PX))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -1027,7 +1055,7 @@ fn unpin_bubble_button(split_id: SplitId, channel: String, message_id: String) -
     let tooltip_source = format!("pinned-chat-bubble-{}-unpin", split_id.as_u64());
     div()
         .id(("pinned-chat-bubble-unpin", split_id.as_u64()))
-        .size(px(24.0))
+        .size(px(PINNED_CHAT_BUBBLE_BUTTON_PX))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -1602,4 +1630,43 @@ pub fn render_chat_pane(
         })
         .children(pinned_chat_bubble)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_narrow_pinned_bubble_drops_unpin_first_and_never_clips_its_buttons() {
+        for pane_width in 100..=700 {
+            for header_collapsed in [false, true] {
+                let Some(max_width) =
+                    pinned_chat_bubble_max_width(pane_width as f32, header_collapsed)
+                else {
+                    continue;
+                };
+                let buttons = PinnedBubbleButtons::for_width(max_width);
+                let extra = usize::from(buttons.expand) + usize::from(buttons.unpin);
+                assert!(
+                    PINNED_CHAT_BUBBLE_FIXED_WIDTH_PX + extra as f32 * PINNED_CHAT_BUBBLE_BUTTON_PX
+                        <= max_width,
+                    "{pane_width} px split, collapsed header: {header_collapsed}"
+                );
+                assert!(buttons.expand || !buttons.unpin);
+            }
+        }
+
+        let buttons_in = |pane_width| {
+            PinnedBubbleButtons::for_width(
+                pinned_chat_bubble_max_width(pane_width, true).expect("the bubble fits"),
+            )
+        };
+        let close_only = PinnedBubbleButtons {
+            expand: false,
+            unpin: false,
+        };
+        assert_eq!(buttons_in(170.0), close_only);
+        assert!(buttons_in(300.0).unpin);
+    }
 }
