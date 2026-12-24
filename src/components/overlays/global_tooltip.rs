@@ -124,12 +124,11 @@ static GLOBAL_TOOLTIP_ANIMATION_WAKER_OWNER: LazyLock<Mutex<Option<AnyWindowHand
 
 /// Show the tooltip of a chat canvas hitbox. Returns true when the target
 /// changed and the overlay must be repainted. A pointer move over the same
-/// target stores nothing and needs no canvas repaint: in the main window
-/// EchoApp's root mouse-move handler moves the tooltip
-/// ([`update_global_tooltip_position`]), and the channel popout, the only
-/// other window with a chat canvas, does not draw the global tooltip. A
-/// hitbox without tooltip content clears this source's tooltip instead and
-/// returns false.
+/// target stores nothing and needs no canvas repaint: the root mouse-move
+/// handlers of the two windows with a chat canvas, EchoApp and the channel
+/// popup, move the tooltip ([`update_global_tooltip_position`]). A hitbox
+/// without tooltip content clears this source's tooltip instead and returns
+/// false.
 pub fn show_canvas_hitbox_tooltip(
     owner_window: AnyWindowHandle,
     source: &str,
@@ -210,6 +209,12 @@ pub fn update_global_tooltip_position(
         state.position = Some(position);
     }
     changed
+}
+
+/// Whether `owner_window` has a tooltip to draw.
+pub fn window_has_global_tooltip(owner_window: AnyWindowHandle) -> bool {
+    let state = lock_or_reset(&GLOBAL_TOOLTIP_STATE, "state");
+    state.owner_window == Some(owner_window) && state.kind.is_some()
 }
 
 pub fn clear_global_tooltip_if_source(source: &str) {

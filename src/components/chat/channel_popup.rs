@@ -9,7 +9,10 @@ use crate::components::chat::chat_header_renderer::{
 use crate::components::chat::chat_settings_bar::{
     active_room_state_label_count, clear_chat_settings_tooltips,
 };
-use crate::components::overlays::{clear_global_tooltip, clear_global_tooltip_if_source};
+use crate::components::overlays::{
+    clear_global_tooltip, clear_global_tooltip_if_source, ensure_global_tooltip_animation_waker,
+    render_global_tooltip_overlay, update_global_tooltip_position, window_has_global_tooltip,
+};
 use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Input, InputEvent, InputState};
 use crate::state::{AppState, SplitId};
@@ -271,6 +274,8 @@ pub struct ChannelPopup {
     chat_view: Entity<ChatView>,
     input: Option<Entity<InputState>>,
     pending_clear_input: bool,
+    /// Whether the last frame drew a tooltip, so its removal is repainted.
+    tooltip_drawn: bool,
     last_persisted_position: Option<(f32, f32)>,
     last_persisted_size: (f32, f32),
     last_persisted_maximized: bool,
@@ -345,6 +350,7 @@ impl ChannelPopup {
             chat_view,
             input: None,
             pending_clear_input: false,
+            tooltip_drawn: false,
             last_persisted_position,
             last_persisted_size,
             last_persisted_maximized,
@@ -534,6 +540,22 @@ impl ChannelPopup {
         );
     }
 
+    /// Move this window's tooltip with the pointer, and repaint once when what
+    /// it described is no longer hovered.
+    fn follow_pointer_with_tooltip(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = window.window_handle();
+        if update_global_tooltip_position(owner, event.position)
+            || (self.tooltip_drawn && !window_has_global_tooltip(owner))
+        {
+            cx.notify();
+        }
+    }
+
     fn sync_chat_pause_modifiers(
         &self,
         modifiers: Modifiers,
@@ -635,14 +657,29 @@ impl Render for ChannelPopup {
                 .insert(self.channel.clone(), snapshot);
         }
 
+        ensure_global_tooltip_animation_waker(window.window_handle(), cx);
+        let tooltip = render_global_tooltip_overlay(
+            window.window_handle(),
+            window.viewport_size(),
+            window.mouse_position(),
+        );
+        self.tooltip_drawn = tooltip.is_some();
+
         div()
             .id("channel-popup")
+            .relative()
             .size_full()
             .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
             .bg(colors::bg_void())
+            .on_mouse_move(cx.listener(Self::follow_pointer_with_tooltip))
+            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                if !*hovered && this.tooltip_drawn {
+                    cx.notify();
+                }
+            }))
             .on_modifiers_changed(
                 cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
                     if this.sync_chat_pause_modifiers(
@@ -788,6 +825,7 @@ impl Render for ChannelPopup {
                         )
                     })
             )
+            .children(tooltip)
     }
 }
 
