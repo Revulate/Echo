@@ -58,6 +58,7 @@ pub use rows::{
 };
 pub(crate) use search_target::{SettingTargetCapture, set_search_match_labels};
 pub use search_target::{SettingTargetElement, setting_target};
+pub(crate) use segmented::option_group_keys;
 pub use segmented::{KeyDownListener, select_buttons};
 pub use select::{SelectOption, SettingsSelectState, settings_menu_button, settings_select};
 pub use slider::{IntensitySliderDrag, SliderDrag, slider, slider_keyboard};

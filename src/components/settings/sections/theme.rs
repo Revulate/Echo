@@ -6,10 +6,12 @@ use crate::components::settings::settings_navigation::SettingDescriptor;
 use crate::components::settings::widgets::{
     ColorAlphaMode, ColorEditorOptions, IntensitySliderDrag, SelectOption, SettingsMetrics,
     SettingsPageUi, SettingsSelectState, button_keyed, color_setting_row, labelled_toggle,
-    reset_color_editor_draft, setting_float_modified, setting_reset, setting_reset_with_window,
-    setting_row, setting_row_full, setting_slider_row, setting_target, settings_defaults,
-    settings_disclosure, settings_group, settings_select, slider,
+    option_group_keys, reset_color_editor_draft, setting_float_modified, setting_reset,
+    setting_reset_with_window, setting_row, setting_row_full, setting_slider_row, setting_target,
+    settings_defaults, settings_disclosure, settings_group, settings_keyboard_control,
+    settings_select, slider,
 };
+use crate::components::ui::{ButtonExt, PressToClick};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Sizes, Spacing};
 use gpui::prelude::FluentBuilder;
@@ -1333,14 +1335,28 @@ fn render_theme_preset_cards<T: 'static>(
     ];
 
     let accent = colors::accent();
+    let selected_index = CARDS
+        .iter()
+        .position(|card| current_theme.eq_ignore_ascii_case(card.value));
+    let key_listener = option_group_keys(
+        CARDS.iter().map(|card| card.value.to_string()).collect(),
+        selected_index,
+        cx,
+        |value, cx| {
+            backend::set_theme(&value);
+            cx.notify();
+        },
+    );
 
-    div()
+    settings_keyboard_control(div().id("theme-preset-cards").role(Role::RadioGroup), cx)
         .w_full()
         .flex()
         .flex_wrap()
         .gap(px(Spacing::SM))
-        .children(CARDS.iter().map(|card| {
-            let is_selected = current_theme.eq_ignore_ascii_case(card.value);
+        .rounded(Radii::md())
+        .on_key_down(key_listener)
+        .children(CARDS.iter().enumerate().map(|(index, card)| {
+            let is_selected = selected_index == Some(index);
             let (card_bg, card_sidebar, card_line): (Hsla, Hsla, Hsla) = match card.colors {
                 ThemeCardColors::Live(mode) => {
                     let preview = colors::theme_preview_surfaces(mode);
@@ -1359,7 +1375,16 @@ fn render_theme_preset_cards<T: 'static>(
                 .id(id)
                 .role(Role::RadioButton)
                 .aria_label(SharedString::new_static(card.label))
+                // Windows SelectionItem reads aria-checked for radio roles.
+                .aria_toggled(if is_selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
                 .aria_selected(is_selected)
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(CARDS.len())
+                .when(is_selected, |card| card.aria_active_descendant())
                 .flex_1()
                 .min_w(px(108.0))
                 .p(px(Spacing::XS_PLUS))
@@ -1379,13 +1404,10 @@ fn render_theme_preset_cards<T: 'static>(
                         colors::text_muted()
                     })
                 })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |_this, _, _window, cx| {
-                        backend::set_theme(&value);
-                        cx.notify();
-                    }),
-                )
+                .on_completed_click(cx.listener(move |_this, _, _window, cx| {
+                    backend::set_theme(&value);
+                    cx.notify();
+                }))
                 .flex()
                 .flex_col()
                 .gap(px(Spacing::XS))
@@ -1514,36 +1536,43 @@ fn render_accent_quick_swatches<T: 'static>(
                     let selected = colors_match(current_accent, hex);
                     let hex_owned = (*hex).to_string();
                     let swatch_color = colors::hex_to_hsla(hex).unwrap_or_else(colors::accent);
-                    div()
-                        .id(SharedString::from(format!("quick-accent-{hex}")))
-                        .role(Role::Button)
-                        .aria_label(SharedString::new_static(name))
-                        .size(px(20.0))
-                        .rounded(Radii::full())
-                        .bg(swatch_color)
-                        .border_2()
-                        .border_color(if selected {
-                            colors::text_primary()
-                        } else {
-                            transparent_black()
-                        })
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(colors::text_secondary()))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |_this, _, window, cx| {
-                                backend::set_accent_color(&hex_owned);
-                                reset_color_editor_draft(
-                                    PRIMARY_ACCENT.control_id,
-                                    Some(&hex_owned),
-                                    None,
-                                    ColorAlphaMode::Opaque,
-                                    window,
-                                    cx,
-                                );
-                                cx.notify();
-                            }),
-                        )
+                    settings_keyboard_control(
+                        div()
+                            .id(SharedString::from(format!("quick-accent-{hex}")))
+                            .role(Role::Button),
+                        cx,
+                    )
+                    .aria_label(SharedString::new_static(name))
+                    .aria_toggled(if selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .size(px(20.0))
+                    .rounded(Radii::full())
+                    .bg(swatch_color)
+                    .border_2()
+                    .border_color(if selected {
+                        colors::text_primary()
+                    } else {
+                        transparent_black()
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(colors::text_secondary()))
+                    .on_accessible_activate(cx.listener(
+                        move |_this, _, window, cx| {
+                            backend::set_accent_color(&hex_owned);
+                            reset_color_editor_draft(
+                                PRIMARY_ACCENT.control_id,
+                                Some(&hex_owned),
+                                None,
+                                ColorAlphaMode::Opaque,
+                                window,
+                                cx,
+                            );
+                            cx.notify();
+                        },
+                    ))
                 })),
         )
 }
@@ -2105,58 +2134,42 @@ pub fn render_chat_message_display_options<T: 'static>(
             cx,
         ))
         .when(color_cycle_enabled, |el| {
-            let modes = [
-                (ChatColorCycleMode::Sequential, "Sequential"),
-                (ChatColorCycleMode::Random, "Random"),
-                (ChatColorCycleMode::Rainbow, "Rainbow"),
-            ];
-            el.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .pb_2()
-                    .child(
-                        div()
-                            .text_size(px(FontSize::SM))
-                            .text_color(colors::text_secondary())
-                            .child("Color cycle mode:"),
+            let default_mode = defaults.chat_color_cycle_mode;
+            let modified = color_cycle_mode != default_mode;
+            el.child(crate::components::settings::widgets::setting_compact_row(
+                "chat-color-cycle-mode-row",
+                "Color cycle mode",
+                None,
+                crate::components::settings::widgets::select_buttons(
+                    "chat-color-cycle-mode",
+                    &[
+                        SelectOption::new(ChatColorCycleMode::Sequential.as_str(), "Sequential"),
+                        SelectOption::new(ChatColorCycleMode::Random.as_str(), "Random"),
+                        SelectOption::new(ChatColorCycleMode::Rainbow.as_str(), "Rainbow"),
+                    ],
+                    color_cycle_mode.as_str(),
+                    cx,
+                    |value, cx| {
+                        settings::set_chat_color_cycle_mode(ChatColorCycleMode::from_str_value(
+                            &value,
+                        ));
+                        cx.notify();
+                    },
+                ),
+                modified,
+                modified.then(|| {
+                    setting_reset(
+                        "reset-chat-color-cycle-mode",
+                        "Color cycle mode",
+                        cx,
+                        move |cx| {
+                            settings::set_chat_color_cycle_mode(default_mode);
+                            cx.notify();
+                        },
                     )
-                    .children(modes.into_iter().enumerate().map(|(idx, (mode, label))| {
-                        let active = color_cycle_mode == mode;
-                        div()
-                            .id(("chat-color-cycle-mode", idx))
-                            .cursor_pointer()
-                            .px_2()
-                            .py_0p5()
-                            .rounded(Radii::sm())
-                            .border_1()
-                            .border_color(if active {
-                                colors::accent()
-                            } else {
-                                colors::border_subtle()
-                            })
-                            .bg(if active {
-                                colors::accent().opacity(0.16)
-                            } else {
-                                colors::bg_surface()
-                            })
-                            .text_size(px(FontSize::SM))
-                            .text_color(if active {
-                                colors::text_primary()
-                            } else {
-                                colors::text_muted()
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |_this, _ev, _window, cx| {
-                                    settings::set_chat_color_cycle_mode(mode);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(label)
-                    })),
-            )
+                }),
+                stacked,
+            ))
         })
 }
 

@@ -8,8 +8,10 @@ use crate::components::settings::settings_navigation::SettingDescriptor;
 use crate::components::settings::widgets::{
     SelectOption, SettingsPageUi, action_button_keyed, empty_state, labelled_toggle, setting_reset,
     setting_row, setting_target, settings_defaults, settings_disclosure_with_layout,
-    settings_group_contents, settings_select, settings_subheading, settings_summary_disclosure,
+    settings_group_contents, settings_keyboard_control, settings_select, settings_subheading,
+    settings_summary_disclosure,
 };
+use crate::components::ui::ButtonExt;
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
@@ -579,8 +581,18 @@ pub fn render_chat_emotes_more<T: 'static>(
                                             .iter()
                                             .any(|item| item.eq_ignore_ascii_case(key));
                                         let key_owned = key.to_string();
-                                        div()
-                                            .id(("emote-modifier-chip", idx))
+                                        settings_keyboard_control(
+                                            div()
+                                                .id(("emote-modifier-chip", idx))
+                                                .role(Role::Button)
+                                                .aria_label(label),
+                                            cx,
+                                        )
+                                            .aria_toggled(if is_enabled {
+                                                Toggled::True
+                                            } else {
+                                                Toggled::False
+                                            })
                                             .cursor_pointer()
                                             .px_2()
                                             .py_0p5()
@@ -602,16 +614,15 @@ pub fn render_chat_emotes_more<T: 'static>(
                                             } else {
                                                 colors::text_muted()
                                             })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |_this, _ev, _window, cx| {
+                                            .on_accessible_activate(cx.listener(
+                                                move |_this, _ev, _window, cx| {
                                                     settings::set_emote_modifier_enabled(
                                                         &key_owned,
                                                         !is_enabled,
                                                     );
                                                     cx.notify();
-                                                }),
-                                            )
+                                                },
+                                            ))
                                             .child(label)
                                     }),
                             ),

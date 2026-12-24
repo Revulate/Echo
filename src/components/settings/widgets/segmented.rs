@@ -13,13 +13,14 @@ use gpui::*;
 /// [`InteractiveElement::on_key_down`](gpui::InteractiveElement::on_key_down).
 pub type KeyDownListener = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App) + 'static>;
 
-/// Roving-selection key handler shared by the segmented and radio groups.
+/// Roving-selection key handler shared by the segmented group and the theme
+/// cards.
 ///
 /// The group itself is the tab stop and keeps keyboard focus; arrows move the
 /// selection and `aria_active_descendant` reports the selected option as the
 /// focused node. That is the composite-widget pattern GPUI supports without
 /// per-option focus handles.
-fn option_group_keys<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'static>(
+pub(crate) fn option_group_keys<T: 'static, F: Fn(String, &mut Context<T>) + Clone + 'static>(
     values: Vec<String>,
     selected_index: Option<usize>,
     cx: &mut Context<T>,
