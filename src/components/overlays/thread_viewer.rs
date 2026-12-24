@@ -34,6 +34,9 @@ const THREAD_COMPLETION_ROW_HEIGHT: f32 = 36.0;
 const THREAD_COMPLETION_IMAGE_SIZE: f32 = 26.0;
 const THREAD_COMPOSER_HEIGHT: f32 = 44.0;
 const THREAD_SEND_RAIL_WIDTH: f32 = 64.0;
+/// Distance from the end of the list that still counts as reading the newest
+/// message.
+const THREAD_FOLLOW_TOLERANCE: f32 = 4.0;
 
 /// Thread viewer state
 #[derive(Clone, Debug, Default)]
@@ -88,6 +91,7 @@ pub struct ThreadViewer {
     pending_clear_reply_input: bool,
     focus_reply_input_on_open: bool,
     _subscriptions: Vec<Subscription>,
+    messages_scroll: ScrollHandle,
     /// Drag state
     drag_mode: Option<DragMode>,
     drag_start: Point<Pixels>,
@@ -118,6 +122,7 @@ impl ThreadViewer {
             pending_clear_reply_input: false,
             focus_reply_input_on_open: false,
             _subscriptions: Vec::new(),
+            messages_scroll: ScrollHandle::new(),
             drag_mode: None,
             drag_start: Point::default(),
             initial_pos: (0.0, 0.0),
@@ -258,6 +263,7 @@ impl ThreadViewer {
         self.tab_completion = None;
         self.drag_mode = None;
         self.refresh();
+        self.messages_scroll.scroll_to_bottom();
     }
 
     fn ensure_reply_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -621,9 +627,16 @@ impl ThreadViewer {
                             return true;
                         }
 
+                        let follow = scrolled_to_end(
+                            viewer.messages_scroll.offset().y.into(),
+                            viewer.messages_scroll.max_offset().y.into(),
+                        );
                         let before = std::mem::take(&mut viewer.thread_messages);
                         viewer.refresh();
                         if Self::thread_messages_changed(&before, &viewer.thread_messages) {
+                            if follow {
+                                viewer.messages_scroll.scroll_to_bottom();
+                            }
                             crate::backend::metrics::record_ui_notify_source(
                                 "thread_viewer.refresh_waker",
                             );
@@ -862,6 +875,7 @@ impl ThreadViewer {
                 self.tab_completion = None;
                 self.pending_clear_reply_input = true;
                 self.refresh();
+                self.messages_scroll.scroll_to_bottom();
                 cx.notify();
             }
         }
@@ -908,7 +922,7 @@ impl Render for ThreadViewer {
             viewer_fit.margin_y,
         );
 
-        div()
+        let panel = div()
             .id("thread-viewer")
             .absolute()
             .left(px(self.state.x))
@@ -923,7 +937,16 @@ impl Render for ThreadViewer {
             .flex()
             .flex_col()
             .overflow_hidden()
+            // The drag handlers below are added after the shared isolation
+            // chain, so they run first and own the left button and moves.
             .block_overlay_pointer_passthrough()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _window, cx| this.end_drag(cx)),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                this.apply_drag(event, cx);
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_thread_dropped_files(paths.paths().to_vec(), window, cx);
                 cx.stop_propagation();
@@ -1037,12 +1060,58 @@ impl Render for ThreadViewer {
             }))
             .child(self.render_header(cx))
             .child(self.render_messages(cx))
-            .child(self.render_reply_input(cx))
+            .child(self.render_reply_input(cx));
+
+        if self.drag_mode.is_none() {
+            return panel.into_any_element();
+        }
+        // Full-window drag shield: keeps the drag alive when the pointer
+        // outruns the panel. Same handler ordering as the panel itself.
+        div()
+            .absolute()
+            .inset_0()
+            .block_overlay_pointer_passthrough()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _window, cx| this.end_drag(cx)),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                this.apply_drag(event, cx);
+            }))
+            .child(panel)
             .into_any_element()
     }
 }
 
+/// Whether a list scrolled to `offset_y` (zero at the top, negative further
+/// down) shows its end, which lies `max_offset_y` below the top.
+fn scrolled_to_end(offset_y: f32, max_offset_y: f32) -> bool {
+    max_offset_y + offset_y <= THREAD_FOLLOW_TOLERANCE
+}
+
 impl ThreadViewer {
+    fn apply_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.drag_mode != Some(DragMode::Move) {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.end_drag(cx);
+            return;
+        }
+        self.state.x = self.initial_pos.0 + f32::from(event.position.x - self.drag_start.x);
+        self.state.y = self.initial_pos.1 + f32::from(event.position.y - self.drag_start.y);
+        cx.notify();
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.drag_mode.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let channel = self.state.channel.clone().unwrap_or_default();
         let msg_count = self.thread_messages.len();
@@ -1059,29 +1128,13 @@ impl ThreadViewer {
             .cursor_grab()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                     this.drag_mode = Some(DragMode::Move);
                     this.drag_start = event.position;
                     this.initial_pos = (this.state.x, this.state.y);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _window, _cx| {
-                    this.drag_mode = None;
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if this.drag_mode == Some(DragMode::Move) {
-                    let delta_x: f32 = event.position.x.into();
-                    let delta_y: f32 = event.position.y.into();
-                    let start_x: f32 = this.drag_start.x.into();
-                    let start_y: f32 = this.drag_start.y.into();
-                    this.state.x = this.initial_pos.0 + delta_x - start_x;
-                    this.state.y = this.initial_pos.1 + delta_y - start_y;
                     cx.notify();
-                }
-            }))
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -1161,7 +1214,9 @@ impl ThreadViewer {
         div()
             .id("thread-messages")
             .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.messages_scroll)
             .px_2()
             .py_2()
             .children(self.thread_messages.iter().enumerate().map(|(idx, msg)| {
@@ -1877,4 +1932,19 @@ fn split_preserving_whitespace(text: &str) -> Vec<String> {
     }
 
     fragments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn list_follows_only_from_its_end() {
+        assert!(scrolled_to_end(0.0, 0.0), "a thread that fits");
+        assert!(scrolled_to_end(-300.0, 300.0));
+        assert!(scrolled_to_end(-297.0, 300.0));
+        assert!(!scrolled_to_end(-280.0, 300.0));
+        assert!(!scrolled_to_end(0.0, 300.0));
+    }
 }
