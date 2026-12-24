@@ -1567,8 +1567,11 @@ fn render_top_bar<T: SettingsSurfaceHost>(
                     .cursor(CursorStyle::OpenHand)
                     .on_mouse_down(MouseButton::Left, |_event, window, _cx| {
                         if crate::utils::handle_titlebar_click() {
-                            crate::utils::toggle_maximize(window);
+                            window.zoom_window();
                         }
+                    })
+                    .on_right_click(|event, window, _cx| {
+                        window.show_window_menu(event.position());
                     })
                     .on_mouse_move(|_event: &MouseMoveEvent, window, _cx| {
                         if crate::utils::should_start_drag() {
@@ -1587,6 +1590,8 @@ fn render_top_bar<T: SettingsSurfaceHost>(
                 .gap_2()
                 .child(
                     div()
+                        .id("settings-search-slot")
+                        .block_right_press()
                         .flex_1()
                         .max_w(px(500.0))
                         .min_w_0()
@@ -1810,6 +1815,7 @@ fn render_modified_filter_chip<T: SettingsSurfaceHost>(
     let idle = !active && count == 0;
     div()
         .id("settings-modified-filter")
+        .block_right_press()
         .role(Role::Button)
         .aria_label(format!("Modified settings ({count})"))
         .h(px(SettingsMetrics::SEARCH_FIELD_HEIGHT))
@@ -2007,6 +2013,7 @@ fn render_popout_window_controls<T: SettingsSurfaceHost>(cx: &mut Context<T>) ->
 
     div()
         .id("settings-window-controls")
+        .block_right_press()
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -2043,13 +2050,9 @@ fn render_popout_window_controls<T: SettingsSurfaceHost>(cx: &mut Context<T>) ->
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
-                .on_press_click(|_, window, _| {
-                    if window.is_maximized() {
-                        crate::utils::restore_window(window);
-                    } else {
-                        window.zoom_window();
-                    }
-                })
+                // The hit area is what makes Windows 11 offer Snap Layouts here.
+                .window_control_area(WindowControlArea::Max)
+                .on_press_click(|_, window, _| window.zoom_window())
                 .child(
                     div()
                         .w(px(10.0))

@@ -8,9 +8,9 @@
 use super::benchmark_hooks;
 use crate::backend;
 use crate::components::chat::chat_ui::format_viewer_count;
-use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{InputEvent, InputState, SelectAll};
 use crate::components::ui::menu::MenuRow;
+use crate::components::ui::{ButtonExt, PressToClick};
 use crate::config;
 use crate::managers::tab_manager::{
     ScrollDirection, TAB_CONTEXT_MENU_ITEMS, TabDropTarget, TabManager, TabMenuItem,
@@ -1402,6 +1402,7 @@ impl TabBarRenderer {
                 el.child(
                     div()
                         .id("tab-scroll-left")
+                        .block_right_press()
                         .role(Role::Button)
                         .aria_label("Scroll tabs left")
                         .tab_index(0)
@@ -1557,6 +1558,7 @@ impl TabBarRenderer {
                 el.child(
                     div()
                         .id("tab-scroll-right")
+                        .block_right_press()
                         .role(Role::Button)
                         .aria_label("Scroll tabs right")
                         .tab_index(0)
@@ -1879,6 +1881,7 @@ impl TabBarRenderer {
 
         div()
             .id("tab-overflow-btn")
+            .block_right_press()
             .relative()
             .role(Role::Button)
             .aria_label(label)
@@ -1945,6 +1948,7 @@ impl TabBarRenderer {
 
         div()
             .id("add-tab")
+            .block_right_press()
             .role(Role::Button)
             .aria_label("New tab")
             .w(px(if minimal_style {

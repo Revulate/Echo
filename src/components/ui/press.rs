@@ -50,6 +50,12 @@ pub trait PressToClick: StatefulInteractiveElement + Sized {
             }
         })
     }
+
+    /// Keeps right presses on this control, so a right-click surface behind it
+    /// (a title bar and its system menu) does not answer for it.
+    fn block_right_press(self) -> Self {
+        self.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+    }
 }
 
 impl<E: StatefulInteractiveElement> PressToClick for E {}

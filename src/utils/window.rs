@@ -432,55 +432,6 @@ pub fn flash_main_window_taskbar() {
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn flash_main_window_taskbar() {}
 
-/// Restore a maximized window to its normal state
-/// On Windows, this uses ShowWindowAsync (same as GPUI's zoom_window) with SW_RESTORE
-#[cfg(target_os = "windows")]
-pub fn restore_window(_window: &Window) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, SW_RESTORE, ShowWindowAsync,
-    };
-
-    // SAFETY: ShowWindowAsync accepts any HWND, including a stale or null one.
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-    }
-}
-
-/// GPUI's Linux `zoom_window` toggles the compositor's maximized state.
-#[cfg(not(target_os = "windows"))]
-pub fn restore_window(window: &Window) {
-    if window.is_maximized() {
-        window.zoom_window();
-    }
-}
-
-/// Toggle window maximize state
-#[cfg(target_os = "windows")]
-pub fn toggle_maximize(_window: &Window) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetForegroundWindow, GetWindowLongW, SW_MAXIMIZE, SW_RESTORE, ShowWindowAsync,
-        WS_MAXIMIZE,
-    };
-
-    // SAFETY: these calls take no pointers and accept any HWND, including a stale or null one.
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-
-        if (style & WS_MAXIMIZE.0) != 0 {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-        } else {
-            let _ = ShowWindowAsync(hwnd, SW_MAXIMIZE);
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn toggle_maximize(window: &Window) {
-    window.zoom_window();
-}
-
 /// Persist window position and size to settings when they change.
 ///
 /// Compares the current window bounds against the last persisted values and calls
