@@ -14,8 +14,16 @@ pub fn button_hover(style: StyleRefinement) -> StyleRefinement {
 /// so widening one on focus would reflow the row. The ring color is
 /// contrast-qualified, so a low-contrast custom accent falls back to a readable
 /// foreground instead of vanishing.
+///
+/// A shadow fills the box it is cast from, so a second one covers it with
+/// `surface`: without it, a control with a see-through background would turn
+/// into a solid block of the ring color.
 pub fn focus_ring(surface: Hsla) -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.0), px(0.0), colors::focus_ring_color(surface)).spread_radius(px(2.0))]
+    let shadow = |color| BoxShadow::new(px(0.0), px(0.0), color);
+    vec![
+        shadow(colors::focus_ring_color(surface)).spread_radius(px(2.0)),
+        shadow(Hsla { a: 1.0, ..surface }),
+    ]
 }
 
 /// Enter or Space without modifiers.
