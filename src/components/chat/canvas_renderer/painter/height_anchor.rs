@@ -1,6 +1,7 @@
 //! Height updates that preserve viewport anchoring.
 
 use super::*;
+use echo_render_core::height_tree::HeightTree;
 
 #[derive(Clone)]
 pub(super) struct ViewportScrollAnchor {
@@ -8,28 +9,39 @@ pub(super) struct ViewportScrollAnchor {
     row_fraction: f32,
 }
 
+/// The row at the top edge of a viewport scrolled to `offset`, and how much of
+/// it is scrolled past. Rows laid out ahead above the edge do not count: they
+/// cannot say where inside the edge's row it is.
+fn row_at_viewport_top(tree: &HeightTree, offset: f32) -> (usize, f32) {
+    let (index, _) = tree.visible_range(offset, 0.0, 0.0);
+    let height = tree.height_at(index).unwrap_or(1.0).max(1.0);
+    let fraction = (offset - tree.y_position(index)) / height;
+    (index, fraction.clamp(0.0, 1.0))
+}
+
 impl CanvasMessageList {
     /// Capture the first visible message and the relative position inside it.
     /// Pixel offsets and whole-buffer ratios both drift when a DPI/settings
     /// change rebuilds row heights; an identity anchor survives that rebuild.
+    ///
+    /// `None` for a view at the bottom, and for one with a scroll target still
+    /// queued: that target is where the view belongs, not the offset it has
+    /// before its first layout.
     pub(super) fn capture_viewport_scroll_anchor(&self) -> Option<ViewportScrollAnchor> {
-        if self.message_model.height_tree.is_empty() || self.is_at_bottom() {
+        if self.message_model.height_tree.is_empty()
+            || self.message_state.pending_scroll_to_bottom
+            || self.message_state.pending_scroll_ratio.is_some()
+            || self.is_at_bottom()
+        {
             return None;
         }
 
-        let (index, _) = self.get_visible_range();
-        let message_id = self.message_model.message_order.get(index)?.clone();
-        let row_y = self.message_model.height_tree.y_position(index);
-        let row_height = self
-            .message_model
-            .height_tree
-            .height_at(index)
-            .unwrap_or(1.0)
-            .max(1.0);
-        let row_fraction = ((self.scroll_controller.offset - row_y) / row_height).clamp(0.0, 1.0);
-
+        let (index, row_fraction) = row_at_viewport_top(
+            &self.message_model.height_tree,
+            self.scroll_controller.offset,
+        );
         Some(ViewportScrollAnchor {
-            message_id,
+            message_id: self.message_model.message_order.get(index)?.clone(),
             row_fraction,
         })
     }
@@ -86,5 +98,25 @@ impl CanvasMessageList {
         }
 
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeightTree, row_at_viewport_top};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_anchor_row_gives_the_same_offset_back() {
+        let mut tree = HeightTree::new();
+        for height in [20.0, 60.0, 20.0, 45.0, 20.0] {
+            tree.push(height);
+        }
+        for (offset, row) in [(0.0, 0), (25.0, 1), (79.0, 1), (90.0, 2), (120.0, 3)] {
+            let (index, fraction) = row_at_viewport_top(&tree, offset);
+            assert_eq!(index, row, "{offset}");
+            let restored = tree.y_position(index) + tree.height_at(index).unwrap() * fraction;
+            assert!((restored - offset).abs() < 0.01, "{offset} -> {restored}");
+        }
     }
 }
