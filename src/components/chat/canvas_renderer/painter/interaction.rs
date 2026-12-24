@@ -1055,6 +1055,8 @@ impl CanvasMessageList {
             icon: None,
             is_destructive: false,
         };
+        // A collapsed row stands in for the original, which the message menu uses too.
+        let original = self.original_message(message_id);
         let resolved = crate::backend::bridge::resolve_mod_button(
             &button,
             crate::backend::mod_buttons::ModButtonContext {
@@ -1062,7 +1064,9 @@ impl CanvasMessageList {
                 user_display_name: &msg.display_name,
                 user_id: msg.user_id.as_deref().unwrap_or_default(),
                 message_id: &msg.id,
-                message_text: &msg.content,
+                message_text: original
+                    .as_ref()
+                    .map_or(&msg.content, |original| &original.content),
                 channel: &channel,
                 ..Default::default()
             },
