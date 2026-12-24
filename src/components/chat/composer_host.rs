@@ -644,6 +644,16 @@ pub(crate) trait ComposerHost: Sized + 'static {
                         failed.delivery_unknown,
                     );
                 }
+            } else {
+                // The composer closed or moved to another channel meanwhile.
+                // The channel may still be open elsewhere.
+                backend::bridge::publish_failed_send_row(
+                    &failed.channel,
+                    failed.action,
+                    &failed.error,
+                    true,
+                    failed.delivery_unknown,
+                );
             }
             self.advance_pasted_send(&failed.origin, false, "Target changed", cx);
             return;
