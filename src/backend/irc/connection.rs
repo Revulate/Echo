@@ -53,6 +53,7 @@ use uuid::Uuid;
 
 use super::join_scheduler;
 
+mod action_receipts;
 mod activity;
 mod anonymous;
 mod blocked_visibility;
@@ -71,6 +72,7 @@ mod thread_follow;
 mod usernotice;
 mod whisper;
 
+use action_receipts::*;
 pub use activity::*;
 pub use anonymous::*;
 pub(crate) use blocked_visibility::*;
@@ -1653,8 +1655,9 @@ async fn connect_and_listen_inner(
                     }
                 }
                 let text = msg.message_text.trim();
-                if !text.is_empty()
-                    && let Some(channel) = msg.channel_login.as_deref()
+                if let Some(channel) = msg.channel_login.as_deref()
+                    && !refuse_action(channel, msg.message_id.as_deref().unwrap_or_default(), text)
+                    && !text.is_empty()
                 {
                     let message_id = msg
                         .message_id

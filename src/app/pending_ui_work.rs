@@ -256,20 +256,15 @@ impl EchoApp {
             let split_id = completed.origin.split_id;
             let still_open = self.composer_target_is_current(split_id, &completed.channel, cx);
             let matched = self.chat_input_renderer.update(cx, |renderer, cx| {
-                renderer.finish_send(
-                    &completed.origin,
-                    &completed.channel,
-                    completed.notice.clone(),
-                    cx,
-                )
+                renderer.finish_send(&completed.origin, &completed.channel, None, cx)
             });
             if matched && still_open {
                 self.notify_split_leaf(split_id, cx);
             }
             self.advance_pasted_send(
                 &completed.origin,
-                matched && still_open && completed.notice.is_none(),
-                completed.notice.as_deref().unwrap_or("Target changed"),
+                matched && still_open,
+                "Target changed",
                 cx,
             );
         }

@@ -39,11 +39,11 @@ flowchart TD
   - `irc/`: the Twitch IRC connection, built on `twitch-irc`.
     `connection.rs` is the read-connection supervisor (watchdog, reconnect
     backoff) and `connection/` holds one file per concern: PRIVMSG ingestion,
-    USERNOTICE, whispers, moderation lines, sending, anonymous mode,
-    history loading, emote loading, retokenizing, self state, system rows,
-    chatters, activity and blocked-user visibility. `message_rules.rs` there
-    evaluates filters and highlight rules for live chat, history and
-    `/fakemsg` alike. `format.rs` holds the
+    USERNOTICE, whispers, moderation lines, sending, confirming `/me`,
+    anonymous mode, history loading, emote loading, retokenizing, self state,
+    system rows, chatters, activity and blocked-user visibility.
+    `message_rules.rs` there evaluates filters and highlight rules for live
+    chat, history and `/fakemsg` alike. `format.rs` holds the
     text helpers shared by ingestion, history and chat replay;
     `join_scheduler.rs` paces JOINs process-wide; `room_state.rs` and
     `user_colors.rs` keep per-channel and per-user state.

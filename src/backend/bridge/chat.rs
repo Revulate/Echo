@@ -123,13 +123,12 @@ impl ComposerSendCompletion {
         }
     }
 
-    fn accepted(&mut self, unconfirmed: bool) {
+    fn accepted(&mut self) {
         if let Some(origin) = self.origin.take() {
             crate::backend::ui_actions::push_pending_completed_send(
                 crate::backend::ui_actions::PendingCompletedSend {
                     origin,
                     channel: self.channel.clone(),
-                    notice: unconfirmed.then(|| "Not confirmed — check chat".to_string()),
                 },
             );
         }
@@ -152,12 +151,6 @@ impl Drop for ComposerSendCompletion {
             });
         }
     }
-}
-
-fn unconfirmed_action(message: &str) -> bool {
-    message
-        .get(..4)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/me "))
 }
 
 fn publish_send_failure(channel: &str, action: &str, error: &str, delivery_unknown: bool) {
@@ -459,7 +452,7 @@ pub fn send_message_from_draft_async(
             crate::log_irc!(error, "Failed to send message to {}: {}", channel, e);
             completion.failed(&e);
         } else {
-            completion.accepted(unconfirmed_action(&message));
+            completion.accepted();
             crate::backend::chat_color_cycler::on_chat_message_sent();
         }
     });
@@ -538,7 +531,7 @@ pub fn send_message_or_command_from_draft_async(
                     crate::log_irc!(error, "Failed to send message to {}: {}", channel, e);
                     completion.failed(&e);
                 } else {
-                    completion.accepted(unconfirmed_action(&message));
+                    completion.accepted();
                     crate::backend::chat_color_cycler::on_chat_message_sent();
                 }
             }
@@ -564,7 +557,7 @@ pub fn send_message_or_command_from_draft_async(
                         }
                     });
                 }
-                completion.accepted(false);
+                completion.accepted();
                 if let Some(failures) = report.failures.as_deref() {
                     let action = if report.delivery_unknown {
                         "Not confirmed in every channel"
@@ -673,7 +666,7 @@ pub fn send_reply_from_draft_async(
         if let Err(e) = result {
             crate::log_irc!(error, "Failed to send reply to {}: {}", channel, e);
             completion.failed(&e);
-        } else { completion.accepted(unconfirmed_action(&message)); }
+        } else { completion.accepted(); }
     });
 }
 

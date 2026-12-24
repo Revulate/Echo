@@ -461,7 +461,6 @@ pub struct SendDraftOrigin {
 pub struct PendingCompletedSend {
     pub origin: SendDraftOrigin,
     pub channel: String,
-    pub notice: Option<String>,
 }
 
 /// A rejected composer send waiting for EchoApp to restore or point at history.

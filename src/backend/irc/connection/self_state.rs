@@ -50,6 +50,7 @@ pub(super) fn clear_self_channel_states() {
     let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
     SELF_CHANNEL_STATE.lock().clear();
     drop(visibility_commit);
+    clear_waiting_actions();
     crate::backend::irc::room_state::reset_send_exemptions();
 }
 
@@ -115,4 +116,9 @@ pub(super) fn process_userstate_message(
     if cache_self_state(&msg.channel_login, color, badges) {
         crate::backend::eventsub::refresh_channel_authorization(&msg.channel_login);
     }
+    // Last, so the confirmed row takes the color and badges just cached.
+    confirm_action(
+        &msg.channel_login,
+        msg.source.tags.0.get("id").map(String::as_str),
+    );
 }

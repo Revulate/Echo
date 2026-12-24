@@ -22,6 +22,15 @@ pub(super) struct ConfirmedSendLane {
 const DUPLICATE_MESSAGE_WINDOW: Duration = Duration::from_secs(35);
 
 impl ConfirmedSendLane {
+    /// Take one of the lane's places for a message Twitch has not answered yet.
+    fn acquire(&self, channel_key: &str) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+        self.capacity.clone().try_acquire_owned().map_err(|_| {
+            format!(
+                "Too many messages are waiting to be confirmed for #{channel_key}; wait for Twitch before sending more."
+            )
+        })
+    }
+
     /// `text` as it should go to Twitch: varied when it repeats the previous
     /// message closely enough to be dropped as a duplicate.
     fn wire_text<'a>(&self, account: &str, channel: &str, text: &'a str) -> Cow<'a, str> {
@@ -115,8 +124,9 @@ pub(super) struct HelixChatDropReason {
 /// allowed only for a positive `is_sent` result with Twitch's real message ID.
 /// A failed chat send. `delivery_unknown` marks failures after which Twitch
 /// may still have posted the message (network error, 5xx, an unreadable or
-/// inconsistent send result, an account switch mid-request, IRC `/me`), so
-/// the text must not go back into the draft where a second Enter repeats it.
+/// inconsistent send result, an account switch mid-request, an IRC `/me`
+/// Twitch did not answer), so the text must not go back into the draft where
+/// a second Enter repeats it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SendError {
     pub message: String,
@@ -225,11 +235,7 @@ pub(super) async fn send_confirmed_helix_message(
     }
 
     let lane = confirmed_send_lane(&auth.user_id, &channel_key);
-    let _pending_permit = lane.capacity.clone().try_acquire_owned().map_err(|_| {
-        format!(
-            "Too many messages are waiting to be confirmed for #{channel_key}; wait for Twitch before sending more."
-        )
-    })?;
+    let _pending_permit = lane.acquire(&channel_key)?;
     let _serial = lane.serial.lock().await;
     ensure_authenticated_send_ready()?;
     ensure_channel_send_ready(&channel_key)?;
@@ -254,6 +260,56 @@ pub(super) async fn send_confirmed_helix_message(
         lane.note_sent(&message);
     }
     result
+}
+
+/// Send a `/me` message, which Helix does not take, over IRC. Like a Helix
+/// send, it returns once Twitch has accepted or refused the message, and holds
+/// the lane until then so the next message cannot overtake it.
+async fn send_confirmed_action(
+    channel: &str,
+    action_body: &str,
+    reply: Option<ReplyInfo>,
+    auth: crate::backend::auth::AuthenticatedUserResource,
+) -> Result<(), SendError> {
+    ensure_authenticated_send_ready()?;
+    let channel_key = ensure_channel_send_ready(channel)?;
+    let lane = confirmed_send_lane(&auth.user_id, &channel_key);
+    let _pending_permit = lane.acquire(&channel_key)?;
+    let _serial = lane.serial.lock().await;
+    ensure_authenticated_send_ready()?;
+    ensure_channel_send_ready(&channel_key)?;
+    if !auth.is_current() {
+        return Err("The active Twitch account changed before the message was sent.".into());
+    }
+    let client = get_irc_client().ok_or("IRC client not connected")?;
+    let wire_text = lane.wire_text(&auth.user_id, &channel_key, action_body);
+
+    let receipt = expect_action_receipt(&channel_key);
+    match &reply {
+        Some(reply) => {
+            let target = (channel_key.as_str(), reply.parent_msg_id.as_ref());
+            client.me_in_reply_to(&target, wire_text.to_string()).await
+        }
+        None => client.me(channel_key.clone(), wire_text.to_string()).await,
+    }
+    .map_err(|error| {
+        SendError::delivery_unknown(format!("Failed to send action message: {error}"))
+    })?;
+    let result = receipt.wait(ACTION_RECEIPT_TIMEOUT).await;
+    if result
+        .as_ref()
+        .err()
+        .is_none_or(|error| error.delivery_unknown)
+    {
+        lane.note_sent(&wire_text);
+    }
+    commit_confirmed_send(
+        &channel_key,
+        &format!("/me {wire_text}"),
+        &result?,
+        reply,
+        &auth,
+    )
 }
 
 /// Post one message to Helix and publish its row. The caller holds the lane.
@@ -385,12 +441,23 @@ async fn post_confirmed_helix_message(
         });
     }
     let message_id = accepted_helix_chat_message_id(response)?;
+    commit_confirmed_send(channel_key, message, &message_id, local_reply, &auth)
+}
+
+/// Publish the row of a message Twitch accepted as `message_id`.
+fn commit_confirmed_send(
+    channel_key: &str,
+    message: &str,
+    message_id: &str,
+    local_reply: Option<ReplyInfo>,
+    auth: &crate::backend::auth::AuthenticatedUserResource,
+) -> Result<(), SendError> {
     let authenticated_user_id = auth.user_id.clone();
     auth.commit_if_current(|| {
         publish_confirmed_message(
             channel_key,
             message,
-            &message_id,
+            message_id,
             local_reply,
             &authenticated_user_id,
         );
@@ -403,8 +470,7 @@ async fn post_confirmed_helix_message(
         SendError::delivery_unknown(
             "The active Twitch account changed while Twitch processed the message; it was not shown locally.",
         )
-    })?;
-    Ok(())
+    })
 }
 
 /// Send a message bound to the account that owned the composer submission.
@@ -419,28 +485,7 @@ pub(crate) async fn send_message_with_auth(
         return Err("The active Twitch account changed before the message was sent.".into());
     }
     if let Some(action_body) = action_message_body(message) {
-        ensure_authenticated_send_ready()?;
-        let channel_key = ensure_channel_send_ready(channel)?;
-        let lane = confirmed_send_lane(&auth.user_id, &channel_key);
-        let _serial = lane.serial.lock().await;
-        if !auth.is_current() {
-            return Err("The active Twitch account changed before the message was sent.".into());
-        }
-        let client = get_irc_client().ok_or("IRC client not connected")?;
-        let wire_text = lane.wire_text(&auth.user_id, &channel_key, action_body);
-        client
-            .me(channel_key, wire_text.to_string())
-            .await
-            .map_err(|error| {
-                SendError::delivery_unknown(format!("Failed to send action message: {error}"))
-            })?;
-        lane.note_sent(&wire_text);
-        add_system_message(
-            channel.trim_start_matches('#'),
-            "Action message submitted over IRC. Delivery is unconfirmed; no local sent row has been added.",
-            SystemMessageType::Info,
-        );
-        return Ok(());
+        return send_confirmed_action(channel, action_body, None, auth).await;
     }
 
     let channel_key = ensure_channel_send_ready(channel)?;
@@ -725,37 +770,15 @@ pub(crate) async fn send_reply_with_auth(
         return Err("The active Twitch account changed before the reply was sent.".into());
     }
     let channel_key = ensure_channel_send_ready(channel)?;
-    if let Some(action_body) = action_message_body(message) {
-        ensure_authenticated_send_ready()?;
-        let reply_target = (channel_key.as_str(), reply_to_msg_id);
-        let lane = confirmed_send_lane(&auth.user_id, &channel_key);
-        let _serial = lane.serial.lock().await;
-        if !auth.is_current() {
-            return Err("The active Twitch account changed before the reply was sent.".into());
-        }
-        let client = get_irc_client().ok_or("IRC client not connected")?;
-        let wire_text = lane.wire_text(&auth.user_id, &channel_key, action_body);
-        client
-            .me_in_reply_to(&reply_target, wire_text.to_string())
-            .await
-            .map_err(|error| {
-                SendError::delivery_unknown(format!("Failed to send action reply: {error}"))
-            })?;
-        lane.note_sent(&wire_text);
-        add_system_message(
-            &channel_key,
-            "Action reply submitted over IRC. Delivery is unconfirmed; no local sent row has been added.",
-            SystemMessageType::Info,
-        );
-        return Ok(());
-    }
-
     let reply = reply_info_for_confirmed_message(
         &channel_key,
         reply_to_msg_id,
         reply_to_user,
         reply_to_user,
     );
+    if let Some(action_body) = action_message_body(message) {
+        return send_confirmed_action(&channel_key, action_body, Some(reply), auth).await;
+    }
     send_confirmed_helix_message(
         &channel_key,
         message,
