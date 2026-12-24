@@ -111,27 +111,6 @@ pub(super) fn process_clearchat_message(msg: twitch_irc::message::ClearChatMessa
     apply_deleted_message_display_for_sender(&msg.channel_login, deleted_sender);
 }
 
-/// Feed a raw CLEARMSG or CLEARCHAT line through the live moderation path.
-/// Only the chat replay fixture calls this, so a run without an account can
-/// exercise deletions, timeouts, bans and chat clears. Returns whether the
-/// line was one of those commands.
-pub(crate) fn replay_raw_moderation_line(raw: &str) -> bool {
-    let Ok(irc) = twitch_irc::message::IRCMessage::parse(raw) else {
-        return false;
-    };
-    match ServerMessage::try_from(irc) {
-        Ok(ServerMessage::ClearMsg(msg)) => {
-            process_clearmsg_message(msg);
-            true
-        }
-        Ok(ServerMessage::ClearChat(msg)) => {
-            process_clearchat_message(msg);
-            true
-        }
-        _ => false,
-    }
-}
-
 /// Process a CLEARMSG message (single message deletion)
 pub(super) fn process_clearmsg_message(msg: twitch_irc::message::ClearMsgMessage) {
     let original_message = find_buffered_message_by_id(&msg.channel_login, &msg.message_id);

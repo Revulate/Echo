@@ -2,12 +2,17 @@
 //!
 //! This is intentionally gated behind environment variables so normal app
 //! launches keep using live IRC. Replay messages are inserted through the same
-//! backend message buffer and observer path as local/optimistic messages.
+//! backend message buffer and observer path as local/optimistic messages. That
+//! path starts after ingestion: filters, highlight rules, duplicate and
+//! similarity checks, mentions and chatter tracking do not run. Raw IRC lines
+//! (`ECHO_CHAT_REPLAY_RAW`, or events of kind `irc`) go through the live
+//! handlers instead and do run them.
 
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -15,6 +20,7 @@ use serde::Deserialize;
 use serde_json::json;
 use smallvec::SmallVec;
 
+use crate::backend::irc::ReplayLine;
 use crate::backend::irc::format::{format_badge, normalize_message_text};
 use crate::backend::models::{ChatMessage, MessageFlags, ReplyInfo, SystemMessageType};
 use crate::backend::slots::compute_structure_hash;
@@ -29,6 +35,17 @@ const REPLAY_MAX_EVENTS_ENV: &str = "ECHO_CHAT_REPLAY_MAX_EVENTS";
 const REPLAY_CLEAR_CHANNEL_ENV: &str = "ECHO_CHAT_REPLAY_CLEAR_CHANNEL";
 const REPLAY_PRESERVE_TIMESTAMPS_ENV: &str = "ECHO_CHAT_REPLAY_PRESERVE_TIMESTAMPS";
 const REPLAY_INSERT_CONTROL_ENV: &str = "ECHO_CHAT_REPLAY_INSERT_CONTROL_MESSAGES";
+const REPLAY_RAW_ENV: &str = "ECHO_CHAT_REPLAY_RAW";
+
+/// Set once this process has fed a recorded chat line to live ingestion.
+static RAW_CHAT_REPLAYED: AtomicBool = AtomicBool::new(false);
+
+/// Whether highlight sounds, taskbar flashes and desktop notifications stay
+/// off: replayed chat evaluates the rules that ask for them, but nobody sent
+/// those messages.
+pub fn suppresses_alerts() -> bool {
+    RAW_CHAT_REPLAYED.load(Ordering::Relaxed)
+}
 
 /// Returns whether this process is configured to inject a benchmark chat replay.
 ///
@@ -51,6 +68,8 @@ struct ReplayConfig {
     clear_channel: bool,
     preserve_timestamps: bool,
     insert_control_messages: bool,
+    /// Replay `message` events from the raw line recorded with them.
+    raw: bool,
 }
 
 #[derive(Default)]
@@ -58,6 +77,10 @@ struct ReplayStats {
     total_events: usize,
     inserted_messages: usize,
     inserted_control_messages: usize,
+    /// Raw chat lines whose row reached the buffer, and those a rule, the
+    /// block list or the duplicate check kept out.
+    raw_messages_shown: usize,
+    raw_messages_hidden: usize,
     control_events: usize,
     parse_errors: usize,
     skipped_events: usize,
@@ -77,6 +100,13 @@ struct ReplayEvent {
     message: Option<ReplayMessage>,
     tags: Option<ReplayTags>,
     detail: Option<String>,
+    irc: Option<ReplayIrc>,
+}
+
+/// The raw line a generated fixture records beside a `message` event.
+#[derive(Debug, Deserialize)]
+struct ReplayIrc {
+    line: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,6 +189,7 @@ impl ReplayConfig {
             clear_channel: echo_core::env::flag(REPLAY_CLEAR_CHANNEL_ENV),
             preserve_timestamps: echo_core::env::flag(REPLAY_PRESERVE_TIMESTAMPS_ENV),
             insert_control_messages: echo_core::env::flag(REPLAY_INSERT_CONTROL_ENV),
+            raw: echo_core::env::flag(REPLAY_RAW_ENV),
         })
     }
 }
@@ -232,14 +263,22 @@ fn run_chat_replay(config: ReplayConfig) {
                     }
                 }
                 previous_fixture_ts = Some(fixture_ts);
+                let first_fixture_ts = stats.first_fixture_timestamp_ms.unwrap_or(fixture_ts);
 
-                if event.kind == "message" {
-                    match build_replay_message(
-                        &event,
-                        &config,
-                        base_timestamp_ms,
-                        stats.first_fixture_timestamp_ms.unwrap_or(fixture_ts),
-                    ) {
+                let raw_line = if event.kind == "irc" {
+                    event.detail.as_deref()
+                } else if config.raw && event.kind == "message" {
+                    event.irc.as_ref().map(|irc| irc.line.as_str())
+                } else {
+                    None
+                };
+                if let Some(raw) = raw_line {
+                    let sent_at_ms = (!config.preserve_timestamps)
+                        .then(|| rebased_timestamp(&event, base_timestamp_ms, first_fixture_ts));
+                    replay_raw_line(raw, sent_at_ms, &config, &mut cleared_channels, &mut stats);
+                } else if event.kind == "message" {
+                    match build_replay_message(&event, &config, base_timestamp_ms, first_fixture_ts)
+                    {
                         Some((channel, message)) => {
                             if config.clear_channel && cleared_channels.insert(channel.clone()) {
                                 crate::backend::irc::clear_channel_messages(&channel);
@@ -253,13 +292,7 @@ fn run_chat_replay(config: ReplayConfig) {
                         }
                     }
                 } else if event.kind == "irc" {
-                    // `detail` holds a raw CLEARMSG/CLEARCHAT line.
-                    match event.detail.as_deref() {
-                        Some(raw) if crate::backend::irc::replay_raw_moderation_line(raw) => {
-                            stats.control_events += 1;
-                        }
-                        _ => stats.skipped_events += 1,
-                    }
+                    stats.skipped_events += 1;
                 } else {
                     stats.control_events += 1;
                     if config.insert_control_messages {
@@ -297,10 +330,61 @@ fn run_chat_replay(config: ReplayConfig) {
         path = ?config.path,
         total_events = stats.total_events,
         inserted_messages = stats.inserted_messages,
+        raw_messages_shown = stats.raw_messages_shown,
+        raw_messages_hidden = stats.raw_messages_hidden,
         control_events = stats.control_events,
         parse_errors = stats.parse_errors,
         "Echo chat replay completed"
     );
+}
+
+/// Feed one recorded line to the handler live messages of its kind use.
+fn replay_raw_line(
+    raw: &str,
+    sent_at_ms: Option<i64>,
+    config: &ReplayConfig,
+    cleared_channels: &mut std::collections::BTreeSet<String>,
+    stats: &mut ReplayStats,
+) {
+    let Some(line) = ReplayLine::parse(raw, config.channel_override.as_deref(), sent_at_ms) else {
+        stats.skipped_events += 1;
+        return;
+    };
+    let runtime = crate::backend::bridge::get_runtime();
+    let Some(channel) = line.chat_channel().map(str::to_string) else {
+        runtime.block_on(line.replay());
+        stats.control_events += 1;
+        return;
+    };
+    // Ingestion also records mentions, chatters and chat logs, which must not
+    // end up in a normal profile.
+    if !crate::storage_roots::is_isolated() {
+        stats.skipped_events += 1;
+        return;
+    }
+    if config.clear_channel && cleared_channels.insert(channel.clone()) {
+        crate::backend::irc::clear_channel_messages(&channel);
+    }
+    RAW_CHAT_REPLAYED.store(true, Ordering::Relaxed);
+    if runtime.block_on(line.replay()) {
+        stats.raw_messages_shown += 1;
+        *stats.channels.entry(channel).or_default() += 1;
+    } else {
+        stats.raw_messages_hidden += 1;
+    }
+}
+
+/// An event's time moved from the recording onto this replay's start.
+fn rebased_timestamp(
+    event: &ReplayEvent,
+    base_timestamp_ms: i64,
+    first_fixture_timestamp_ms: i64,
+) -> i64 {
+    base_timestamp_ms
+        + event
+            .timestamp_ms
+            .unwrap_or(0)
+            .saturating_sub(first_fixture_timestamp_ms)
 }
 
 fn build_replay_message(
@@ -346,11 +430,7 @@ fn build_replay_message(
     let timestamp = if config.preserve_timestamps {
         event.timestamp_ms.unwrap_or(base_timestamp_ms)
     } else {
-        base_timestamp_ms
-            + event
-                .timestamp_ms
-                .unwrap_or(0)
-                .saturating_sub(first_fixture_timestamp_ms)
+        rebased_timestamp(event, base_timestamp_ms, first_fixture_timestamp_ms)
     };
 
     let chat_msg = ChatMessage {
@@ -490,16 +570,19 @@ fn write_replay_report(
         "clear_channel": config.clear_channel,
         "preserve_timestamps": config.preserve_timestamps,
         "insert_control_messages": config.insert_control_messages,
+        "raw": config.raw,
         "total_events": stats.total_events,
         "inserted_messages": stats.inserted_messages,
         "inserted_control_messages": stats.inserted_control_messages,
+        "raw_messages_shown": stats.raw_messages_shown,
+        "raw_messages_hidden": stats.raw_messages_hidden,
         "control_events": stats.control_events,
         "parse_errors": stats.parse_errors,
         "skipped_events": stats.skipped_events,
         "first_fixture_timestamp_ms": stats.first_fixture_timestamp_ms,
         "last_fixture_timestamp_ms": stats.last_fixture_timestamp_ms,
         "channels": &stats.channels,
-        "replay_injected": stats.inserted_messages > 0,
+        "replay_injected": stats.inserted_messages + stats.raw_messages_shown > 0,
         "decision": decision,
     });
 
@@ -512,5 +595,50 @@ fn write_replay_report(
         Err(error) => {
             crate::log_app!(warn, "Failed to serialize Echo chat replay report: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReplayEvent;
+    use crate::backend::settings::{AppSettings, FilterAction, HighlightRuleTarget};
+    use core::prelude::v1::test;
+    use echo_core::filter_expression::FilterExpression;
+
+    #[test]
+    fn the_rule_fixture_loads_and_its_expressions_parse() {
+        let settings: AppSettings = serde_json::from_str(include_str!(
+            "../../benchmarks/fixtures/chat-replay-rules.settings.json"
+        ))
+        .unwrap();
+        assert_eq!(settings.highlight_rules.len(), 4);
+        assert_eq!(settings.filters.len(), 3);
+        for rule in &settings.highlight_rules {
+            if rule.target == HighlightRuleTarget::Filter {
+                FilterExpression::parse(&rule.pattern).unwrap();
+            }
+        }
+        for rule in &settings.filters {
+            if !matches!(rule.action, FilterAction::Replace) {
+                FilterExpression::parse(&rule.expression).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn the_recorded_chat_has_a_raw_line_for_every_message() {
+        let fixture = include_str!("../../benchmarks/fixtures/chat-replay-normal.ndjson");
+        let mut messages = 0;
+        for line in fixture.lines() {
+            let event: ReplayEvent = serde_json::from_str(line).unwrap();
+            if event.kind != "message" {
+                continue;
+            }
+            messages += 1;
+            let raw = event.irc.unwrap().line;
+            let parsed = twitch_irc::message::IRCMessage::parse(&raw).unwrap();
+            assert!(twitch_irc::message::PrivmsgMessage::try_from(parsed).is_ok());
+        }
+        assert_eq!(messages, 600);
     }
 }

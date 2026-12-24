@@ -128,6 +128,7 @@ connecting live (`src/backend/chat_replay.rs`).
 | `ECHO_CHAT_REPLAY_MAX_EVENTS` | Stop after this many events. |
 | `ECHO_CHAT_REPLAY_PRESERVE_TIMESTAMPS` | Boolean. Keep the recorded message timestamps instead of rebasing them onto the replay's start time. |
 | `ECHO_CHAT_REPLAY_INSERT_CONTROL_MESSAGES` | Boolean. Insert the file's non-moderation control events as local system rows. |
+| `ECHO_CHAT_REPLAY_RAW` | Boolean. Replay each message from the raw IRC line recorded with it, through the live handlers (filters, highlight rules, duplicate checks, mentions), instead of inserting the finished row. Needs `ECHO_BENCH_PROFILE_ROOT` and an open split on the target channel; other messages are skipped. |
 
 ## Benchmark harness
 

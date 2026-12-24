@@ -733,7 +733,8 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     );
     drop(visibility_commit);
 
-    match highlight_decision.sound() {
+    let alerts = !crate::backend::chat_replay::suppresses_alerts();
+    match highlight_decision.sound().filter(|_| alerts) {
         Some(PrivmsgHighlightSound::Event(sound)) => {
             SOUND_STORE.play_sound_for_channel(sound, &msg.channel_login);
         }
@@ -747,7 +748,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         None => {}
     }
     match highlight_decision.alert() {
-        PrivmsgHighlightAlert::Mention => {
+        PrivmsgHighlightAlert::Mention if alerts => {
             if crate::backend::settings::get_flash_on_mention() {
                 crate::backend::notifications::flash_taskbar_for_attention();
             }
@@ -757,7 +758,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
                 message: chat_msg.content.to_string(),
             });
         }
-        PrivmsgHighlightAlert::Rule => {
+        PrivmsgHighlightAlert::Rule if alerts => {
             crate::backend::notifications::flash_taskbar_for_attention();
             notify_highlight(
                 HighlightNotification {
@@ -768,7 +769,9 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
                 SoundEventType::Phrase,
             );
         }
-        PrivmsgHighlightAlert::None => {}
+        PrivmsgHighlightAlert::Mention
+        | PrivmsgHighlightAlert::Rule
+        | PrivmsgHighlightAlert::None => {}
     }
 
     preload_message_content(

@@ -264,7 +264,9 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
         msg.channel_login,
         filter_text
     );
-    if let Some(sound) = sound_for_highlight_type(highlight_type.as_ref()) {
+    if let Some(sound) = sound_for_highlight_type(highlight_type.as_ref())
+        && !crate::backend::chat_replay::suppresses_alerts()
+    {
         SOUND_STORE.play_sound_for_channel(sound, &msg.channel_login);
     }
     if authored_text.is_some() {

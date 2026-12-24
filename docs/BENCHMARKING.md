@@ -49,11 +49,30 @@ run. It is honored only together with `ECHO_BENCH_PROFILE_ROOT`.
 
 `ECHO_CHAT_REPLAY=<file>` replays a recorded chat file into a channel, so every
 run sees the same messages. Replayed rows go through the same message buffer and
-observer path as other messages (`src/backend/chat_replay.rs`). The companion
+observer path as other messages (`src/backend/chat_replay.rs`), but they are
+inserted as finished rows: filters, highlight rules, the block list, duplicate
+and similarity checks, mentions, chatter tracking and sounds do not run, so a
+change to any of those shows no difference in such a run. The companion
 variables set the target channel (`ECHO_CHAT_REPLAY_CHANNEL`), clear it first
 (`ECHO_CHAT_REPLAY_CLEAR_CHANNEL`), delay the start (`ECHO_CHAT_REPLAY_DELAY_MS`),
 speed it up (`ECHO_CHAT_REPLAY_SPEEDUP`), cap it (`ECHO_CHAT_REPLAY_MAX_EVENTS`),
 and write a report when it ends (`ECHO_CHAT_REPLAY_REPORT`).
+
+`ECHO_CHAT_REPLAY_RAW=1` measures ingestion as well: each message is replayed
+from the raw IRC line recorded with it (`irc.line`, which the generated fixtures
+have) through the handler a live message takes, everything above included.
+Events of kind `irc` carry a raw line in `detail` and always take that path
+(PRIVMSG, USERNOTICE, CLEARMSG or CLEARCHAT). Rules are evaluated, but the
+sounds, taskbar flashes and notifications they ask for are suppressed for the
+rest of the process, and no badge or emote load is started for the channel. Raw
+chat lines need an isolated profile, because ingestion also stores mentions and
+chat logs, and a split that has the target channel open; other lines, and lines
+relayed from a shared chat, count as `skipped_events`. The report counts the
+rows that reached the buffer (`raw_messages_shown`) and those a rule, the block
+list or a repeated id kept out (`raw_messages_hidden`). To include the cost of
+rules, copy `benchmarks/fixtures/chat-replay-rules.settings.json` to
+`<profile>/config/settings.json`; with `chat-replay-normal.ndjson` its hide rule
+keeps out 75 of the 600 messages.
 
 A replay file is NDJSON, one event per line. Fixtures:
 
@@ -61,6 +80,8 @@ A replay file is NDJSON, one event per line. Fixtures:
   `#echo-bench` covering plain text, mentions, Twitch and third-party emotes,
   badges, links, long messages and reply-like rows. The Linux application smoke
   uses it.
+- `benchmarks/fixtures/chat-replay-rules.settings.json`: a settings file with a
+  few highlight and filter rules matching that chat, for `ECHO_CHAT_REPLAY_RAW`.
 - `benchmarks/fixtures/perf-rig/`: the three-split tab layout and mixed-rate
   animated-emote replay used by `run-perf-rig.ps1`.
 - `benchmarks/fixtures/7tv-eventapi/`: recorded 7TV EventAPI traffic for

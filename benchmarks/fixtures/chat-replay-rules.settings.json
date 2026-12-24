@@ -1,0 +1,13 @@
+{
+  "highlight_rules": [
+    { "id": "replay-phrase", "target": "phrase", "pattern": "emote payload", "play_sound": true, "alert": true },
+    { "id": "replay-regex", "target": "phrase", "pattern": "\\bpayload \\d*9\\b", "regex": true, "color": "#3A6EA5" },
+    { "id": "replay-user", "target": "user", "pattern": "benchuser0039" },
+    { "id": "replay-filter", "target": "filter", "pattern": "message.length > 180 && !(author.badges contains \"moderator\")" }
+  ],
+  "filters": [
+    { "id": "replay-hide", "expression": "message.content contains \"badge-heavy\"", "action": "hide" },
+    { "id": "replay-highlight", "expression": "author.badges contains \"moderator\" && message.content contains \"link payload\"", "action": "highlight" },
+    { "id": "replay-replace", "expression": "deterministic", "action": "replace", "replacement": "recorded" }
+  ]
+}
