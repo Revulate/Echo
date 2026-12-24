@@ -283,6 +283,9 @@ pub struct ImportedNickname {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportedFilter {
+    /// Chatterino's id for it, which the splits of [`ImportPlan::tabs`] that
+    /// use it hold in their `filters`.
+    pub id: String,
     pub name: String,
     pub expression: String,
 }
@@ -1132,15 +1135,16 @@ fn parse_filters(plan: &mut ImportPlan, filtering: Option<&Value>) {
             plan.skip(group, label, "has no expression");
             continue;
         }
-        if let Err(error) = FilterExpression::parse(expression) {
+        if let Err(error) = FilterExpression::parse_for_rows(expression) {
             plan.skip(
                 group,
                 label,
-                format!("isn't an expression Echo understands ({error})"),
+                format!("isn't an expression Echo can filter a split with ({error})"),
             );
             continue;
         }
         plan.filters.push(ImportedFilter {
+            id: filter_id(trimmed(entry, "id")),
             name: name.to_string(),
             expression: expression.to_string(),
         });
@@ -1148,11 +1152,15 @@ fn parse_filters(plan: &mut ImportPlan, filtering: Option<&Value>) {
     if !plan.filters.is_empty() {
         plan.note(
             group,
-            "Echo filters apply to every channel, so Chatterino's split filters arrive turned \
-             off with the Allow action and without their names. Turn one on in Moderation & \
-             filters to use it.",
+            "These arrive as split filters. Choose them under Filters in a split's menu, or \
+             edit them in Moderation & filters.",
         );
     }
+}
+
+/// A filter's id in one spelling, however Chatterino wrote it.
+fn filter_id(id: &str) -> String {
+    uuid::Uuid::parse_str(id).map_or_else(|_| id.to_string(), |id| id.to_string())
 }
 
 fn parse_mod_buttons(plan: &mut ImportPlan, moderation: Option<&Value>) {
@@ -1277,7 +1285,7 @@ fn parse_windows(plan: &mut ImportPlan, windows: Option<&Value>) {
         ),
         (
             &differences.split_filters,
-            "had split filters. Echo filters apply to every channel, so they weren't attached.",
+            "had split filters. Import Filters too, so they keep them.",
         ),
         (
             &differences.spell_check,
@@ -1489,17 +1497,23 @@ impl SplitWalker<'_> {
         if flag(node, "moderationMode", false) {
             self.differences.moderation_mode.push(label.clone());
         }
-        if node
+        let filters: Vec<String> = node
             .get("filters")
             .and_then(Value::as_array)
-            .is_some_and(|filters| !filters.is_empty())
-        {
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|id| filter_id(id.trim()))
+            .collect();
+        if !filters.is_empty() {
             self.differences.split_filters.push(label.clone());
         }
         if node.get("checkSpelling").is_some_and(Value::is_boolean) {
             self.differences.spell_check.push(label);
         }
-        Some(SplitNode::leaf(channel))
+        let mut leaf = SplitNode::leaf(channel);
+        leaf.set_filters_at_path(&[], filters);
+        Some(leaf)
     }
 }
 
@@ -1932,9 +1946,12 @@ mod tests {
               turn it on in the split."
         ));
         assert!(notes.contains(
-            &"Split #forsen (Main) had split filters. Echo filters apply to every channel, so \
-              they weren't attached."
+            &"Split #forsen (Main) had split filters. Import Filters too, so they keep them."
         ));
+        assert_eq!(
+            plan.tabs[0].layout.filters_at_path(&[0]),
+            ["0b0c6a4e-8d2b-4a3c-9b1e-5f6a7b8c9d0e"]
+        );
         assert!(
             !plan
                 .skipped
@@ -2189,6 +2206,7 @@ mod tests {
         assert_eq!(
             plan.filters,
             [ImportedFilter {
+                id: "0b0c6a4e-8d2b-4a3c-9b1e-5f6a7b8c9d0e".to_string(),
                 name: "Subs only".to_string(),
                 expression: "author.subbed".to_string()
             }]

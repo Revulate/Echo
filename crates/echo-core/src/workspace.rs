@@ -533,13 +533,22 @@ impl SplitNode {
         }
     }
 
-    /// Detach the filters `known` does not accept from every leaf.
-    pub fn retain_filters(&mut self, known: &dyn Fn(&str) -> bool) {
+    /// Replace the id of every attached filter, detaching those without a
+    /// replacement.
+    pub fn map_filters(&mut self, replacement: &dyn Fn(&str) -> Option<String>) {
         match self {
-            SplitNode::Leaf { filters, .. } => filters.retain(|id| known(id)),
+            SplitNode::Leaf { filters, .. } => {
+                let mut mapped: Vec<String> = Vec::with_capacity(filters.len());
+                for id in filters.iter().filter_map(|id| replacement(id)) {
+                    if !mapped.contains(&id) {
+                        mapped.push(id);
+                    }
+                }
+                *filters = mapped;
+            }
             SplitNode::Split { children, .. } => {
                 for child in children {
-                    child.retain_filters(known);
+                    child.map_filters(replacement);
                 }
             }
         }
@@ -1606,10 +1615,14 @@ mod tests {
         let known = |id: &str| id == "mods";
         assert!(!layout.filters_all(&known));
 
-        layout.retain_filters(&known);
+        layout.map_filters(&|id| known(id).then(|| id.to_string()));
         assert_eq!(layout.filters_at_path(&[0]), ["mods"]);
         assert!(layout.filters_at_path(&[1]).is_empty());
         assert!(layout.filters_all(&known));
+
+        attach(&mut layout, &[0], &["mods", "moderators"]);
+        layout.map_filters(&|_| Some("same".to_string()));
+        assert_eq!(layout.filters_at_path(&[0]), ["same"]);
     }
 
     #[test]

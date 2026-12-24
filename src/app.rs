@@ -6225,7 +6225,8 @@ impl EchoApp {
             {
                 for tab in state.tabs_mut() {
                     if !tab.layout.filters_all(&is_saved) {
-                        std::sync::Arc::make_mut(&mut tab.layout).retain_filters(&is_saved);
+                        std::sync::Arc::make_mut(&mut tab.layout)
+                            .map_filters(&|id| is_saved(id).then(|| id.to_string()));
                         detached = true;
                     }
                 }

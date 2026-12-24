@@ -13,7 +13,6 @@ use super::settings::{self, FilterRule};
 use echo_core::filter_expression::FilterExpression;
 use echo_core::message::ChatMessage;
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -127,40 +126,7 @@ pub fn validate(expression: &str) -> Result<(), String> {
 }
 
 fn compile(expression: &str) -> Result<FilterExpression, String> {
-    let compiled = FilterExpression::parse(expression.trim())?;
-    let unknown = RefCell::new(None);
-    if compiled.reads_only(&|name| {
-        let kept = row_keeps_variable(name);
-        if !kept {
-            unknown.borrow_mut().get_or_insert_with(|| name.to_string());
-        }
-        kept
-    }) {
-        return Ok(compiled);
-    }
-    let name = unknown.into_inner().unwrap_or_default();
-    Err(format!(
-        "{name} is only known while a message arrives, so a split filter can't use it"
-    ))
-}
-
-/// Whether a chat row still answers a filter variable. Moderation and event
-/// details and a reward's title and cost are only in the event itself.
-fn row_keeps_variable(name: &str) -> bool {
-    !(name.starts_with("moderator.")
-        || name.starts_with("moderation.")
-        || name.starts_with("target.")
-        || name.starts_with("event.")
-        || matches!(
-            name,
-            "reason"
-                | "source"
-                | "status"
-                | "reward.title"
-                | "reward.name"
-                | "reward.cost"
-                | "reward.points"
-        ))
+    FilterExpression::parse_for_rows(expression.trim())
 }
 
 #[cfg(test)]

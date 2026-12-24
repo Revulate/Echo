@@ -1,6 +1,7 @@
 //! GPUI-free filter expression parser and evaluator.
 
 use regex::Regex;
+use std::cell::RefCell;
 
 const MAX_FILTER_NESTING: usize = 64;
 const MAX_FILTER_DEPTH: usize = 256;
@@ -97,6 +98,27 @@ impl FilterExpression {
             .map(|expr| Self { expr })
     }
 
+    /// Parse a filter for stored chat rows, such as one attached to a split.
+    /// Refuses an expression that reads what a row does not keep.
+    pub fn parse_for_rows(source: &str) -> Result<Self, String> {
+        let expression = Self::parse(source)?;
+        let unkept = RefCell::new(None);
+        let readable = expression.reads_only(&|name| {
+            let kept = row_keeps_variable(name);
+            if !kept {
+                unkept.borrow_mut().get_or_insert_with(|| name.to_string());
+            }
+            kept
+        });
+        if readable {
+            return Ok(expression);
+        }
+        let name = unkept.into_inner().unwrap_or_default();
+        Err(format!(
+            "{name} is only known while a message arrives, so a split filter can't use it"
+        ))
+    }
+
     /// The [`CostlyVariables`] read anywhere in the expression.
     pub fn costly_variables(&self) -> CostlyVariables {
         self.expr.costly_variables()
@@ -122,6 +144,25 @@ impl FilterExpression {
             },
         })
     }
+}
+
+/// Whether a chat row still answers a variable. Moderation and event details
+/// and a reward's title and cost are only in the event itself.
+fn row_keeps_variable(name: &str) -> bool {
+    !(name.starts_with("moderator.")
+        || name.starts_with("moderation.")
+        || name.starts_with("target.")
+        || name.starts_with("event.")
+        || matches!(
+            name,
+            "reason"
+                | "source"
+                | "status"
+                | "reward.title"
+                | "reward.name"
+                | "reward.cost"
+                | "reward.points"
+        ))
 }
 
 #[derive(Debug, Clone)]

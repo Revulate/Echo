@@ -532,8 +532,7 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
     if selection.includes(ImportGroup::Filters) {
         for imported in &plan.filters {
             let same = |filter: &FilterRule| {
-                filter.action != FilterAction::Replace
-                    && filter.expression.trim() == imported.expression
+                filter.split_only && filter.expression.trim() == imported.expression
             };
             if !is_new(
                 &mut outcome,
@@ -544,20 +543,34 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
             ) {
                 continue;
             }
-            // Off by default: a Chatterino filter scoped one split, and Echo's
-            // apply to every channel.
-            collections.filters.push(FilterRule {
-                id: new_id(),
-                expression: imported.expression.clone(),
-                action: FilterAction::Allow,
-                enabled: false,
-                replacement: None,
-                pattern_is_regex: false,
-                name: None,
-                split_only: false,
-            });
+            collections.filters.push(FilterRule::for_splits(
+                new_id(),
+                &imported.name,
+                imported.expression.clone(),
+            ));
             outcome.imported[ImportGroup::Filters.index()] += 1;
         }
+    }
+
+    // Imported splits name Chatterino's filters. Give them Echo's: those just
+    // staged, or the ones Echo already had.
+    let echo_filter = |id: &str| {
+        let imported = plan.filters.iter().find(|filter| filter.id == id)?;
+        existing_filters
+            .iter()
+            .chain(&collections.filters)
+            .find(|filter| filter.split_only && filter.expression.trim() == imported.expression)
+            .map(|filter| filter.id.clone())
+    };
+    for tab in &mut tabs {
+        if !tab.layout.filters_all(&|id| echo_filter(id).is_some()) {
+            outcome.skipped.push(SkippedItem {
+                group: Some(ImportGroup::Tabs),
+                item: tab.display_title(),
+                reason: "has a split filter that wasn't imported".to_string(),
+            });
+        }
+        Arc::make_mut(&mut tab.layout).map_filters(&echo_filter);
     }
 
     if selection.includes(ImportGroup::Nicknames) {
@@ -790,5 +803,71 @@ fn restore_settings_file(backups: &ImportBackups) {
             "Couldn't restore settings after a failed import: {}",
             error
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use echo_core::chatterino_import::{ImportedFilter, ImportedTab};
+    use echo_core::workspace::SplitNode;
+
+    #[test]
+    fn imported_splits_keep_their_filters_under_echo_ids() {
+        let tab = |channel: &str, filters: &[&str]| {
+            let mut layout = SplitNode::leaf(channel.to_string());
+            let ids = filters.iter().map(|id| id.to_string()).collect();
+            layout.set_filters_at_path(&[], ids);
+            ImportedTab {
+                title: Some(channel.to_string()),
+                selected: false,
+                highlights_enabled: true,
+                from_popup: false,
+                layout,
+            }
+        };
+        let plan = ImportPlan {
+            filters: vec![ImportedFilter {
+                id: "theirs".to_string(),
+                name: "Imported subs".to_string(),
+                expression: "author.subbed && message.length > 3".to_string(),
+            }],
+            tabs: vec![
+                tab("alpha", &["theirs"]),
+                tab("bravo", &["unreadable", "theirs"]),
+                tab("charlie", &[]),
+            ],
+            ..ImportPlan::default()
+        };
+        let mut request = ImportRequest {
+            plan: Arc::new(plan),
+            selection: ImportSelection::default(),
+            replace_confirmed: false,
+        };
+
+        let staged = stage(&request, &[]);
+        let [filter] = staged.collections.filters.as_slice() else {
+            panic!("one filter is staged");
+        };
+        assert!(filter.split_only && !filter.enabled);
+        assert_eq!(filter.label(), "Imported subs");
+        let attached = |tab: usize| staged.tabs[tab].layout.filters_at_path(&[]).to_vec();
+        assert_eq!(attached(0), [filter.id.clone()]);
+        assert_eq!(attached(1), [filter.id.clone()]);
+        assert!(attached(2).is_empty());
+        let lost: Vec<_> = staged
+            .outcome
+            .skipped
+            .iter()
+            .map(|item| &item.item)
+            .collect();
+        assert_eq!(lost, ["bravo"]);
+
+        request.selection.set(ImportGroup::Filters, false);
+        let staged = stage(&request, &[]);
+        assert!(staged.collections.filters.is_empty());
+        assert!(staged.tabs[0].layout.filters_at_path(&[]).is_empty());
+        assert_eq!(staged.outcome.skipped.len(), 2);
     }
 }
