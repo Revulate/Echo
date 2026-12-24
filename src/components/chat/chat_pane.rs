@@ -8,6 +8,7 @@ use crate::EchoApp;
 use crate::backend::StreamInfo;
 use crate::backend::irc::room_state::RoomState;
 use crate::components::chat::chat_header_renderer::{PinnedHeaderToggle, main_split_header_height};
+use crate::components::chat::composer_host::ComposerWindow;
 use crate::components::chat::{ChatHeaderRenderer, ChatInputRenderer};
 use crate::components::overlays::{
     clear_global_tooltip, clear_global_tooltip_if_source_in_window, show_text_tooltip,
@@ -626,6 +627,7 @@ fn render_split_leaf_contents<T: 'static>(
         })
         .child(div().flex_1().min_h_0().min_w_0())
         .when(params.show_split_input, |s| {
+            let completions = handles.overlay_manager.read(cx).autocomplete.clone();
             let input_elem = handles.chat_input_renderer.update(cx, |renderer, cx| {
                 renderer.render(
                     &params.channel,
@@ -635,8 +637,8 @@ fn render_split_leaf_contents<T: 'static>(
                     params.reply_state.clone(),
                     params.room_state.as_ref(),
                     params.pane_width,
-                    app_entity.clone(),
-                    handles.overlay_manager.clone(),
+                    ComposerWindow::Main(app_entity.clone()),
+                    completions,
                     window,
                     cx,
                 )
@@ -1574,8 +1576,8 @@ pub fn render_chat_pane(
             }
         })
         .when(show_split_input, |s| {
-            let app_entity = cx.entity().clone();
-            let overlay_manager = app.overlay_manager.clone();
+            let host = ComposerWindow::Main(cx.entity());
+            let completions = app.overlay_manager.read(cx).autocomplete.clone();
             let pane_width = app.split_layout.read(cx).pane_width_for_path(&path);
 
             let input_elem = app.chat_input_renderer.update(cx, |renderer, cx| {
@@ -1587,8 +1589,8 @@ pub fn render_chat_pane(
                     reply_state,
                     room_state.as_ref(),
                     pane_width,
-                    app_entity,
-                    overlay_manager,
+                    host,
+                    completions,
                     window,
                     cx,
                 )

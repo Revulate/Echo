@@ -9,9 +9,11 @@
 //! `FocusHandle` requires an `App` context.
 
 use crate::components::ui::input::InputState;
+use crate::config;
 use crate::state::SplitId;
 use echo_core::followed_live::FollowedLiveStream;
-use gpui::{Entity, ScrollHandle, Subscription};
+use gpui::{App, Entity, Global, ScrollHandle, Subscription};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -142,7 +144,59 @@ fn is_selection_in(text: &str, range: &Range<usize>) -> bool {
         && text.is_char_boundary(range.end)
 }
 
-/// Composer input state for every split.
+/// What was sent to each channel, oldest first, for Up/Down recall and history
+/// search.
+#[derive(Clone, Default)]
+pub struct SentMessages(Rc<RefCell<HashMap<String, Vec<String>>>>);
+
+impl Global for SentMessages {}
+
+impl SentMessages {
+    /// The store every window's composers share, so a popup recalls what was
+    /// sent from a tab.
+    pub fn shared(cx: &mut App) -> Self {
+        cx.default_global::<Self>().clone()
+    }
+
+    /// Add a sent message, dropping the channel's oldest past the limit. A
+    /// repeat of its newest one is not added again.
+    pub fn record(&self, channel: &str, message: &str) {
+        let mut channels = self.0.borrow_mut();
+        let sent = channels.entry(channel.to_string()).or_default();
+        if sent.last().is_some_and(|newest| newest == message) {
+            return;
+        }
+        if sent.len() >= config::MAX_MESSAGE_HISTORY {
+            sent.remove(0);
+        }
+        sent.push(message.to_string());
+    }
+
+    /// The match `skip` steps back from the newest message containing `query`,
+    /// wrapping around, with its position and the number of matches.
+    pub fn find(&self, channel: &str, query: &str, skip: usize) -> Option<(String, usize, usize)> {
+        let channels = self.0.borrow();
+        let query = query.to_lowercase();
+        let matches: Vec<&String> = channels
+            .get(channel)?
+            .iter()
+            .rev()
+            .filter(|message| query.is_empty() || message.to_lowercase().contains(&query))
+            .collect();
+        let index = skip.checked_rem(matches.len())?;
+        Some((matches[index].clone(), index + 1, matches.len()))
+    }
+
+    fn count(&self, channel: &str) -> usize {
+        self.0.borrow().get(channel).map_or(0, Vec::len)
+    }
+
+    fn nth(&self, channel: &str, index: usize) -> Option<String> {
+        self.0.borrow().get(channel)?.get(index).cloned()
+    }
+}
+
+/// Composer input state for the splits of one window.
 ///
 /// The focus handle stays in `EchoApp` because `FocusHandle` needs an `App`
 /// context; reply state is per split in `SplitPane`. Empty splits keep their
@@ -152,7 +206,7 @@ pub struct InputManager {
     drafts: HashMap<SplitId, SplitDraft>,
     focused_split: Option<SplitId>,
 
-    pub input_history: HashMap<String, Vec<String>>,
+    pub sent_messages: SentMessages,
 
     pub placeholder_inputs: HashMap<SplitId, PlaceholderInput>,
     pub focused_placeholder: Option<SplitId>,
@@ -161,6 +215,13 @@ pub struct InputManager {
 impl InputManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_sent_messages(sent_messages: SentMessages) -> Self {
+        Self {
+            sent_messages,
+            ..Self::default()
+        }
     }
 
     fn slot(&self, split_id: SplitId) -> Option<&SplitDraft> {
@@ -882,21 +943,16 @@ impl InputManager {
     /// Navigate to previous message in history (up arrow)
     pub fn history_up(&mut self, channel: &str, split_id: SplitId) -> Option<String> {
         self.break_edit_transaction(split_id);
-        if self
-            .input_history
-            .get(channel)
-            .is_none_or(|history| history.is_empty())
-        {
+        let history_len = self.sent_messages.count(channel);
+        if history_len == 0 {
             return None;
         }
 
-        let history_len = self.input_history.get(channel)?.len();
         let current_index = self.history_index_in(channel, split_id, history_len);
         if current_index.is_none_or(|idx| idx > 0) {
             self.record_undo_state(split_id);
         }
         let current_text = self.text_for_split(split_id).to_string();
-        let channel_history = self.input_history.get(channel)?;
         let draft = self.drafts.entry(split_id).or_default();
 
         match current_index {
@@ -906,17 +962,17 @@ impl InputManager {
                 if !unchanged_recall {
                     draft.stashed_input = Some(current_text);
                 }
-                let last_idx = channel_history.len() - 1;
+                let last_idx = history_len - 1;
                 draft.history_index = Some(last_idx);
                 draft.history_channel = Some(channel.to_string());
-                let text = channel_history[last_idx].clone();
+                let text = self.sent_messages.nth(channel, last_idx)?;
                 draft.show_recalled(text.clone());
                 Some(text)
             }
             Some(idx) if idx > 0 => {
                 let new_idx = idx - 1;
                 draft.history_index = Some(new_idx);
-                let text = channel_history[new_idx].clone();
+                let text = self.sent_messages.nth(channel, new_idx)?;
                 draft.show_recalled(text.clone());
                 Some(text)
             }
@@ -941,7 +997,7 @@ impl InputManager {
     /// Navigate to next message in history (down arrow)
     pub fn history_down(&mut self, channel: &str, split_id: SplitId) -> Option<String> {
         self.break_edit_transaction(split_id);
-        let history_len = self.input_history.get(channel).map_or(0, Vec::len);
+        let history_len = self.sent_messages.count(channel);
         let current_index = self.history_index_in(channel, split_id, history_len);
         if current_index.is_none() {
             let current_text = self.text_for_split(split_id);
@@ -957,15 +1013,14 @@ impl InputManager {
             }
         }
         self.record_undo_state(split_id);
-        let channel_history = self.input_history.get(channel)?;
         let draft = self.drafts.entry(split_id).or_default();
 
         match current_index {
             Some(idx) => {
-                if idx + 1 < channel_history.len() {
+                if idx + 1 < history_len {
                     let new_idx = idx + 1;
                     draft.history_index = Some(new_idx);
-                    let text = channel_history[new_idx].clone();
+                    let text = self.sent_messages.nth(channel, new_idx)?;
                     draft.show_recalled(text.clone());
                     Some(text)
                 } else {
@@ -1205,13 +1260,10 @@ mod tests {
     fn history_up_survives_a_channel_with_a_shorter_history() {
         let mut manager = InputManager::new();
         let split_id = SplitId::new();
-        manager.input_history.insert(
-            "long".to_string(),
-            vec!["one".into(), "two".into(), "three".into(), "four".into()],
-        );
-        manager
-            .input_history
-            .insert("short".to_string(), vec!["only".into()]);
+        for message in ["one", "two", "three", "four"] {
+            manager.sent_messages.record("long", message);
+        }
+        manager.sent_messages.record("short", "only");
 
         assert_eq!(
             manager.history_up("long", split_id).as_deref(),
@@ -1236,5 +1288,49 @@ mod tests {
             manager.history_up("long", split_id).as_deref(),
             Some("four")
         );
+    }
+
+    #[test]
+    fn sent_messages_are_shared_without_sharing_drafts() {
+        let sent = SentMessages::default();
+        let mut tab = InputManager::with_sent_messages(sent.clone());
+        let mut popup = InputManager::with_sent_messages(sent);
+        let (tab_split, popup_split) = (SplitId::new(), SplitId::new());
+
+        tab.sent_messages.record("chan", "hello");
+        tab.sent_messages.record("chan", "hello");
+        tab.set_draft_text(tab_split, "half typed".to_string());
+
+        assert_eq!(
+            popup.history_up("chan", popup_split).as_deref(),
+            Some("hello")
+        );
+        assert_eq!(popup.history_up("chan", popup_split), None, "one entry");
+        assert_eq!(tab.text_for_split(tab_split), "half typed");
+        assert!(popup.draft(tab_split).is_none());
+    }
+
+    #[test]
+    fn sent_messages_drop_the_oldest_past_the_limit() {
+        let sent = SentMessages::default();
+        for number in 0..=config::MAX_MESSAGE_HISTORY {
+            sent.record("chan", &number.to_string());
+        }
+        assert_eq!(sent.count("chan"), config::MAX_MESSAGE_HISTORY);
+        assert_eq!(sent.nth("chan", 0).as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn finding_sent_messages_starts_at_the_newest_and_wraps() {
+        let sent = SentMessages::default();
+        for message in ["Hello one", "other", "hello two"] {
+            sent.record("chan", message);
+        }
+        let find = |query, skip| sent.find("chan", query, skip);
+        assert_eq!(find("HELLO", 0), Some(("hello two".to_string(), 1, 2)));
+        assert_eq!(find("hello", 1), Some(("Hello one".to_string(), 2, 2)));
+        assert_eq!(find("hello", 2), Some(("hello two".to_string(), 1, 2)));
+        assert_eq!(find("absent", 0), None);
+        assert_eq!(sent.find("elsewhere", "", 0), None);
     }
 }

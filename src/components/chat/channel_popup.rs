@@ -2,34 +2,28 @@
 
 use crate::backend;
 use crate::backend::lock_utils::MutexExt;
-use crate::components::chat::ChatView;
 use crate::components::chat::chat_header_renderer::{
     ChannelHeaderLayout, render_channel_header_context,
 };
 use crate::components::chat::chat_settings_bar::{
     active_room_state_label_count, clear_chat_settings_tooltips,
 };
+use crate::components::chat::composer_host::ComposerWindow;
+use crate::components::chat::{ChatInputRenderer, ChatView, ComposerHost};
 use crate::components::overlays::{
-    ContextMenu, ContextMenuState, clear_global_tooltip, clear_global_tooltip_if_source,
-    context_menu_layer, ensure_global_tooltip_animation_waker, render_global_tooltip_overlay,
-    update_global_tooltip_position, window_has_global_tooltip,
+    Autocomplete, AutocompleteState, ConfirmationModal, ContextMenu, ContextMenuState,
+    clear_global_tooltip, clear_global_tooltip_if_source, context_menu_layer,
+    ensure_global_tooltip_animation_waker, open_emote_popout_for_split,
+    render_global_tooltip_overlay, update_global_tooltip_position, window_has_global_tooltip,
 };
-use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
-use crate::components::ui::{Button, ButtonExt, ButtonSize, ButtonVariant};
 use crate::state::{AppState, ReplyState, SplitId};
 use crate::theme::colors;
-use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
 use crate::utils::persist_window_bounds;
-use gpui::prelude::FluentBuilder;
 use gpui::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
-const INPUT_HEIGHT: f32 = 48.0;
-const INPUT_CONTEXT_HEIGHT: f32 = 18.0;
-const REPLY_BAR_HEIGHT: f32 = 28.0;
-const REPLY_PREVIEW_MAX_CHARS: usize = 160;
 const FIXTURE_POPUP_WIDTH: f32 = 720.0;
 const FIXTURE_POPUP_HEIGHT: f32 = 640.0;
 static NEXT_POPUP_ID: AtomicU64 = AtomicU64::new(1);
@@ -195,13 +189,51 @@ pub fn show_in_open_popup(channel: &str, message_id: Option<&str>, cx: &mut App)
         .is_ok()
 }
 
+fn open_popup_entities() -> Vec<WeakEntity<ChannelPopup>> {
+    POPUP_HANDLES
+        .lock_or_recover()
+        .values()
+        .map(|entry| entry.popup.clone())
+        .collect()
+}
+
+/// The open popup whose composer is `split_id`. Results of sends and uploads,
+/// menu edits and picked emotes name the composer they are for that way.
+pub(crate) fn popup_with_composer(split_id: SplitId) -> Option<Entity<ChannelPopup>> {
+    POPUP_HANDLES
+        .lock_or_recover()
+        .values()
+        .find(|entry| entry.split_id == split_id)?
+        .popup
+        .upgrade()
+}
+
+/// Repaint every popup, for a change their composers only read, such as
+/// signing in.
+pub(crate) fn notify_open_popups(cx: &mut App) {
+    for popup in open_popup_entities() {
+        let _ = popup.update(cx, |_, cx| cx.notify());
+    }
+}
+
+pub(crate) fn clear_held_notices_in_popups(channel: &str, cx: &mut App) {
+    for popup in open_popup_entities() {
+        let _ = popup.update(cx, |popup, cx| {
+            popup.composer.update(cx, |composer, cx| {
+                composer.clear_held_notices(channel, cx);
+            });
+        });
+    }
+}
+
 /// The text in the message input of the popup a request belongs to.
 pub fn popup_draft(source_split_id: Option<SplitId>, channel: &str, cx: &App) -> Option<String> {
     let popup = entry_for_request(&POPUP_HANDLES.lock_or_recover(), source_split_id, channel)?
         .popup
         .upgrade()?;
-    let input = popup.read(cx).input.as_ref()?;
-    Some(input.read(cx).value().to_string())
+    let popup = popup.read(cx);
+    let input = &popup.composer.read(cx).input_manager;
+    Some(input.text_for_split(popup.split_id).to_string())
 }
 
 fn popup_header_tooltip_source(popup_id: u64) -> String {
@@ -379,9 +411,17 @@ pub struct ChannelPopup {
     popup_id: u64,
     app_state: Entity<AppState>,
     chat_view: Entity<ChatView>,
-    input: Option<Entity<InputState>>,
-    pending_clear_input: bool,
+    /// The id of the popup's one split, for its canvas and its composer.
+    split_id: SplitId,
+    /// This window's own composer, so its draft, caret and completions never
+    /// touch the main window's.
+    composer: Entity<ChatInputRenderer>,
+    completions: Entity<Autocomplete>,
+    input_focus: FocusHandle,
+    /// Set once the composer got the keyboard for the first time.
+    input_was_focused: bool,
     reply_to: Option<ReplyState>,
+    confirmation: Entity<ConfirmationModal>,
     context_menu: Entity<ContextMenu>,
     /// Holds the keyboard while the menu is open, so its keys do not edit the
     /// message being typed.
@@ -391,9 +431,6 @@ pub struct ChannelPopup {
     last_persisted_position: Option<(f32, f32)>,
     last_persisted_size: (f32, f32),
     last_persisted_maximized: bool,
-    eligibility_waker_generation: u64,
-    eligibility_waker_task: Option<Task<()>>,
-    eligibility_visibility_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -447,6 +484,22 @@ impl ChannelPopup {
         });
         let context_menu = cx.new(|_| ContextMenu::new(ContextMenuState::default()));
         let context_menu_subscription = cx.observe(&context_menu, |_this, _menu, cx| cx.notify());
+        let composer = cx.new(ChatInputRenderer::new);
+        let composer_subscription = cx.observe(&composer, |_this, _composer, cx| cx.notify());
+        let completions = cx.new(|_| Autocomplete::new(AutocompleteState::default()));
+        let completions_subscription =
+            cx.observe(&completions, |_this, _completions, cx| cx.notify());
+        let confirmation = cx.new(ConfirmationModal::new);
+        let confirmation_subscription =
+            cx.observe(&confirmation, |_this, _confirmation, cx| cx.notify());
+        // The composer's text-input handler holds the composer itself; only
+        // forgetting the split lets both go with the window.
+        cx.on_release(|this, cx| {
+            this.composer.update(cx, |composer, _| {
+                composer.cleanup_split_ids(&HashSet::new());
+            });
+        })
+        .detach();
         let window_activation_subscription =
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
@@ -464,99 +517,30 @@ impl ChannelPopup {
             popup_id,
             app_state,
             chat_view,
-            input: None,
-            pending_clear_input: false,
+            split_id,
+            composer,
+            completions,
+            input_focus: cx.focus_handle(),
+            input_was_focused: false,
             reply_to: None,
+            confirmation,
             context_menu,
             context_menu_focus: cx.focus_handle(),
             tooltip_drawn: false,
             last_persisted_position,
             last_persisted_size,
             last_persisted_maximized,
-            eligibility_waker_generation: 0,
-            eligibility_waker_task: None,
-            eligibility_visibility_subscription: None,
             _subscriptions: vec![
                 window_closed_subscription,
                 app_state_subscription,
                 chat_state_subscription,
                 window_activation_subscription,
                 context_menu_subscription,
+                composer_subscription,
+                completions_subscription,
+                confirmation_subscription,
             ],
         }
-    }
-
-    fn ensure_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.input.is_some() {
-            return;
-        }
-
-        let input = cx.new(|cx| InputState::new(window, cx).with_placeholder("Send a message…"));
-        let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-            if matches!(event, InputEvent::PressEnter) {
-                let message = input.read(cx).value().trim().to_string();
-                if !message.is_empty() && this.try_send_message(message, cx) {
-                    this.pending_clear_input = true;
-                    cx.notify();
-                }
-            }
-        });
-
-        let focus_handle = input.read(cx).focus_handle().clone();
-        window.focus(&focus_handle, cx);
-        self.input = Some(input);
-        self._subscriptions.push(subscription);
-    }
-
-    fn clear_input_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.pending_clear_input {
-            return;
-        }
-        self.pending_clear_input = false;
-        if let Some(input) = self.input.clone() {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
-    }
-
-    fn send_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.input.clone() else {
-            return;
-        };
-        let message = input.read(cx).value().trim().to_string();
-        if message.is_empty() {
-            return;
-        }
-
-        if self.try_send_message(message, cx) {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
-    }
-
-    fn try_send_message(&mut self, message: String, cx: &mut Context<Self>) -> bool {
-        let sends_chat_payload = Self::sends_chat_payload(&message);
-        if sends_chat_payload
-            && let Some(error) =
-                message_too_long(&message).or_else(|| popup_send_readiness_error(&self.channel))
-        {
-            push_popup_send_blocked_toast(&self.channel, &error);
-            cx.notify();
-            return false;
-        }
-
-        match self.reply_to.take() {
-            Some(reply) if sends_chat_payload => backend::send_reply_async(
-                self.channel.clone(),
-                message,
-                reply.message_id,
-                reply.username,
-            ),
-            _ => backend::send_message_or_command_async(self.channel.clone(), message),
-        }
-        cx.notify();
-        true
     }
 
     fn accept_composer_request(
@@ -565,147 +549,33 @@ impl ChannelPopup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ensure_input(window, cx);
-        let Some(input) = self.input.clone() else {
+        if !ChatInputRenderer::composer_accepts_input(&self.channel) {
             return;
-        };
+        }
+        let split_id = self.split_id;
         match request {
             ComposerRequest::Reply(reply) => self.reply_to = Some(reply),
-            ComposerRequest::Mention(username) => input.update(cx, |input, cx| {
-                input.insert_token(&format!("@{username}"), window, cx);
-            }),
+            ComposerRequest::Mention(username) => {
+                let draft = self.edit_composer(split_id, cx, |composer, _| {
+                    composer.input_manager.insert_mention(split_id, &username);
+                    true
+                });
+                self.refresh_completions(split_id, draft.as_deref(), cx);
+            }
             ComposerRequest::Text(text) => {
-                input.update(cx, |input, cx| input.insert(&text, window, cx));
+                let draft = self.edit_composer(split_id, cx, |composer, _| {
+                    composer
+                        .input_manager
+                        .insert_text_at_cursor(split_id, &text)
+                });
+                self.refresh_completions(split_id, draft.as_deref(), cx);
             }
         }
-        let focus = input.read(cx).focus_handle().clone();
-        window.focus(&focus, cx);
+        window.focus(&self.input_focus, cx);
         if !window.is_window_active() {
             window.activate_window();
         }
         cx.notify();
-    }
-
-    fn cancel_reply(&mut self, cx: &mut Context<Self>) {
-        if self.reply_to.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn render_reply_bar(
-        &self,
-        reply: &ReplyState,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        div()
-            .id("channel-popup-reply")
-            .h(px(REPLY_BAR_HEIGHT))
-            .flex_shrink_0()
-            .px_2()
-            .gap_2()
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(colors::border_subtle())
-            .text_size(px(FontSize::SM))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors::text_primary())
-                    .child(format!("Replying to @{}", reply.username)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(colors::text_muted())
-                    .truncate()
-                    .child(crate::utils::truncate_text(
-                        &reply.preview,
-                        REPLY_PREVIEW_MAX_CHARS,
-                    )),
-            )
-            .child(
-                Button::icon_only("channel-popup-reply-cancel", "icons/x.svg", "Cancel reply")
-                    .size(ButtonSize::Xs)
-                    .variant(ButtonVariant::Ghost)
-                    .on_accessible_activate(
-                        cx.listener(|this, _, _window, cx| this.cancel_reply(cx)),
-                    ),
-            )
-    }
-
-    fn sends_chat_payload(message: &str) -> bool {
-        !message.starts_with('/')
-            || message
-                .get(..4)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/me "))
-            || !backend::settings::get_slash_commands_enabled()
-    }
-
-    fn release_eligibility_waker(&mut self) {
-        self.eligibility_waker_generation = self.eligibility_waker_generation.wrapping_add(1);
-        self.eligibility_waker_task.take();
-    }
-
-    fn ensure_eligibility_visibility_observer(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.eligibility_visibility_subscription.is_some() {
-            return;
-        }
-
-        let popup = cx.weak_entity();
-        self.eligibility_visibility_subscription = Some(window.observe_window_visibility(
-            move |visibility, window, cx| {
-                let _ = popup.update(cx, |popup, cx| {
-                    if visibility.is_visible() {
-                        popup.ensure_eligibility_waker(window, cx);
-                        cx.notify();
-                    } else {
-                        popup.release_eligibility_waker();
-                    }
-                });
-            },
-        ));
-    }
-
-    fn ensure_eligibility_waker(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !window.is_visible() {
-            if self.eligibility_waker_task.is_some() {
-                self.release_eligibility_waker();
-            }
-            return;
-        }
-        let Some(delay) = backend::irc::room_state::current_send_eligibility(&self.channel)
-            .and_then(|status| status.next_change)
-        else {
-            if self.eligibility_waker_task.is_some() {
-                self.release_eligibility_waker();
-            }
-            return;
-        };
-        if self.eligibility_waker_task.is_some() {
-            return;
-        }
-
-        self.eligibility_waker_generation = self.eligibility_waker_generation.wrapping_add(1);
-        let generation = self.eligibility_waker_generation;
-        let popup = cx.weak_entity();
-        let task = cx.spawn_in(window, async move |_, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = cx.update(|window, cx| {
-                let _ = popup.update(cx, |popup, cx| {
-                    if popup.eligibility_waker_generation != generation {
-                        return;
-                    }
-                    popup.eligibility_waker_task.take();
-                    if window.is_visible() {
-                        cx.notify();
-                    }
-                });
-            });
-        });
-        self.eligibility_waker_task = Some(task);
     }
 
     fn persist_window_bounds(&mut self, window: &Window) {
@@ -769,16 +639,57 @@ impl ChannelPopup {
         });
     }
 
-    /// The menu closes itself when an item is picked, so the input gets the
-    /// keyboard back here rather than at each way of closing.
-    fn restore_input_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.read(cx).is_open() || !self.context_menu_focus.is_focused(window) {
+    /// Give the keyboard to an open prompt, and back to the composer once a
+    /// prompt or the menu is gone. Both close themselves when something in them
+    /// is picked, so that is noticed here.
+    fn sync_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (prompt_open, prompt_focus) = {
+            let prompt = self.confirmation.read(cx);
+            (prompt.state.is_open, prompt.focus_handle.clone())
+        };
+        if prompt_open {
+            if !prompt_focus.is_focused(window) {
+                window.focus(&prompt_focus, cx);
+            }
             return;
         }
-        if let Some(input) = &self.input {
-            let focus = input.read(cx).focus_handle().clone();
-            window.focus(&focus, cx);
+        if !ChatInputRenderer::composer_accepts_input(&self.channel) {
+            return;
         }
+        let menu_closed =
+            !self.context_menu.read(cx).is_open() && self.context_menu_focus.is_focused(window);
+        if menu_closed || prompt_focus.is_focused(window) || !self.input_was_focused {
+            self.input_was_focused = true;
+            window.focus(&self.input_focus, cx);
+        }
+    }
+
+    fn render_composer(
+        &mut self,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let host = ComposerWindow::Popup(cx.weak_entity());
+        let completions = self.completions.clone();
+        let reply = self.reply_to.clone();
+        let (channel, input_focus, split_id) = (&self.channel, &self.input_focus, self.split_id);
+        self.composer.update(cx, |composer, cx| {
+            composer.render(
+                channel,
+                input_focus,
+                true,
+                split_id,
+                reply,
+                // The popup's header names the chat modes already.
+                None,
+                width,
+                host,
+                completions,
+                window,
+                cx,
+            )
+        })
     }
 
     fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -844,11 +755,7 @@ impl ChannelPopup {
 impl Render for ChannelPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.always_on_top.sync(window);
-        self.ensure_input(window, cx);
-        self.ensure_eligibility_visibility_observer(window, cx);
-        self.ensure_eligibility_waker(window, cx);
-        self.clear_input_if_needed(window, cx);
-        self.restore_input_focus(window, cx);
+        self.sync_focus(window, cx);
         self.persist_window_bounds(window);
         let _ = self.sync_chat_pause_modifiers(window.modifiers(), window.is_window_active(), cx);
 
@@ -856,31 +763,11 @@ impl Render for ChannelPopup {
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
         let content_width = width.max(240.0);
-        let input = self.input.clone();
-        let send_block_reason = popup_send_readiness_error(&self.channel);
-        let input_context_height = if send_block_reason.is_some() {
-            INPUT_CONTEXT_HEIGHT
-        } else {
-            0.0
-        };
-        let reply_bar_height = if self.reply_to.is_some() {
-            REPLY_BAR_HEIGHT
-        } else {
-            0.0
-        };
-        let input_area_height = INPUT_HEIGHT + input_context_height + reply_bar_height;
-        let send_blocked = send_block_reason.is_some()
-            && input
-                .as_ref()
-                .is_some_and(|input| Self::sends_chat_payload(input.read(cx).value().trim()));
-        let can_clear_restriction = matches!(
-            backend::irc::room_state::current_send_eligibility(&self.channel)
-                .map(|status| status.block),
-            Some(
-                backend::ui_actions::composer_send::EligibilityBlock::Banned
-                    | backend::ui_actions::composer_send::EligibilityBlock::TimedOut(_)
-            )
-        );
+        let input_area_height = self
+            .composer
+            .read(cx)
+            .input_surface_metrics_for_split(self.split_id, self.reply_to.is_some())
+            .total_height;
         let stream_info = self
             .app_state
             .read(cx)
@@ -930,6 +817,13 @@ impl Render for ChannelPopup {
             window.mouse_position(),
         );
         self.tooltip_drawn = tooltip.is_some();
+        let composer = self.render_composer(content_width, window, cx);
+        let confirmation = self
+            .confirmation
+            .read(cx)
+            .state
+            .is_open
+            .then(|| self.confirmation.clone());
 
         div()
             .id("channel-popup")
@@ -998,140 +892,140 @@ impl Render for ChannelPopup {
                                 cx,
                             );
                         });
-                        self.chat_view.clone().into_any_element()
+                        // Cached, so typing below does not draw the chat again.
+                        AnyView::from(self.chat_view.clone())
+                            .cached(StyleRefinement::default().size_full())
                     }),
             )
-            .child(
-                div()
-                    .id("channel-popup-input-area")
-                    .h(px(input_area_height))
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .border_t_1()
-                    .border_color(colors::border())
-                    .bg(colors::bg_surface())
-                    .capture_action(cx.listener(|this, _: &Escape, _window, cx| {
-                        let composing = this
-                            .input
-                            .as_ref()
-                            .is_some_and(|input| input.read(cx).marked_range().is_some());
-                        if !composing && this.reply_to.is_some() {
-                            this.cancel_reply(cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .children(
-                        self.reply_to
-                            .clone()
-                            .map(|reply| self.render_reply_bar(&reply, cx)),
-                    )
-                    .child(
-                        div()
-                            .id("channel-popup-input-row")
-                            .h(px(INPUT_HEIGHT))
-                            .flex_shrink_0()
-                            .p_2()
-                            .gap_2()
-                            .flex()
-                            .items_center()
-                            .when_some(input, |row, input| {
-                                row.child(div().flex_1().min_w_0().child(Input::new(&input)))
-                            })
-                            .child(
-                                div()
-                                    .id("channel-popup-send")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded(Radii::md())
-                                    .bg(if send_blocked {
-                                        colors::bg_elevated()
-                                    } else {
-                                        colors::accent()
-                                    })
-                                    .text_color(if send_blocked {
-                                        colors::text_muted()
-                                    } else {
-                                        colors::text_on_accent_contrast()
-                                    })
-                                    .text_size(px(FontSize::MD))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Send")
-                                    .on_activate(cx.listener(|this, _event, window, cx| {
-                                        this.send_input(window, cx);
-                                    })),
-                            ),
-                    )
-                    .when_some(send_block_reason, |area, reason| {
-                        area.child(
-                            div()
-                                .id("channel-popup-input-context")
-                                .h(px(INPUT_CONTEXT_HEIGHT))
-                                .flex_shrink_0()
-                                .px_2()
-                                .gap_2()
-                                .flex()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(FontSize::SM))
-                                        .text_color(colors::text_muted())
-                                        .truncate()
-                                        .child(reason),
-                                )
-                                .when(can_clear_restriction, |row| {
-                                    let channel = self.channel.clone();
-                                    row.child(
-                                        div()
-                                            .id("channel-popup-try-again")
-                                            .flex_shrink_0()
-                                            .px_1()
-                                            .text_size(px(FontSize::SM))
-                                            .text_color(colors::text_muted())
-                                            .cursor_pointer()
-                                            .hover(|button| {
-                                                button.text_color(colors::text_primary())
-                                            })
-                                            .child("Try again")
-                                            .on_activate_without_tab_stop(cx.listener(
-                                                move |_this, _, _window, cx| {
-                                                    backend::irc::room_state::clear_current_send_restriction(&channel);
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                }),
-                        )
-                    })
-            )
+            .child(composer)
             .children(self.render_context_menu(cx))
+            .children(confirmation)
             .children(tooltip)
     }
 }
 
-fn push_popup_send_blocked_toast(channel: &str, error: &str) {
-    let channel_label = channel.trim_start_matches('#').to_string();
+impl ComposerHost for ChannelPopup {
+    fn composer(&self) -> &Entity<ChatInputRenderer> {
+        &self.composer
+    }
 
-    backend::push_ui_action(backend::UiAction::ShowWarningToast {
-        message: "Message not sent".to_string(),
-        detail: Some(format!("{channel_label}: {}", error.trim())),
-    });
-}
+    fn composer_completions(&self, _cx: &App) -> Entity<Autocomplete> {
+        self.completions.clone()
+    }
 
-fn popup_send_readiness_error(channel: &str) -> Option<String> {
-    backend::irc::ensure_authenticated_send_ready()
-        .err()
-        .map(String::from)
-        .or_else(|| backend::irc::ensure_channel_send_ready(channel).err())
-}
+    fn confirm_upload(
+        &mut self,
+        title: &str,
+        message: String,
+        on_confirm: Arc<dyn Fn() + Send + Sync + 'static>,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirmation.update(cx, |modal, cx| {
+            modal.open_in_own_window(
+                title.to_string(),
+                message,
+                "Upload".to_string(),
+                false,
+                on_confirm,
+                cx,
+            );
+        });
+        cx.notify();
+    }
 
-/// Twitch rejects a longer message, and the input is cleared once it is sent.
-fn message_too_long(message: &str) -> Option<String> {
-    let chars = message.chars().count();
-    let limit = crate::config::TWITCH_MESSAGE_CHAR_LIMIT;
-    (chars > limit).then(|| format!("Message too long: {chars} / {limit} characters"))
+    fn composer_channel(&self, split_id: SplitId, _cx: &App) -> Option<String> {
+        (split_id == self.split_id).then(|| self.channel.clone())
+    }
+
+    fn composer_is_active(&self, split_id: SplitId, _cx: &App) -> bool {
+        split_id == self.split_id
+    }
+
+    fn overlay_takes_composer_keys(&self, cx: &App) -> bool {
+        self.context_menu.read(cx).is_open() || self.confirmation.read(cx).state.is_open
+    }
+
+    fn painted_composer_splits(&self, _cx: &App) -> HashSet<SplitId> {
+        HashSet::from([self.split_id])
+    }
+
+    fn activate_composer(
+        &mut self,
+        split_id: SplitId,
+        channel: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.composer_target_is_current(split_id, channel, cx)
+    }
+
+    /// The picker is a window of its own, which leaves the composer its keys.
+    fn composer_emote_picker_is_open(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn toggle_composer_emote_picker(
+        &mut self,
+        split_id: SplitId,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !ChatInputRenderer::composer_accepts_input(&self.channel) {
+            return;
+        }
+        let channel = self.channel.clone();
+        cx.defer(move |cx| open_emote_popout_for_split(channel, Some(split_id), cx));
+    }
+
+    fn close_composer_emote_picker(&mut self, _cx: &mut Context<Self>) {}
+
+    fn composer_focus(&self, split_id: SplitId, _cx: &App) -> Option<FocusHandle> {
+        (split_id == self.split_id && ChatInputRenderer::composer_accepts_input(&self.channel))
+            .then(|| self.input_focus.clone())
+    }
+
+    fn reply_target(&self, split_id: SplitId, _cx: &App) -> Option<ReplyState> {
+        self.reply_to.clone().filter(|_| split_id == self.split_id)
+    }
+
+    fn set_reply_target(
+        &mut self,
+        split_id: SplitId,
+        reply: Option<ReplyState>,
+        cx: &mut Context<Self>,
+    ) {
+        if split_id == self.split_id {
+            self.reply_to = reply;
+            cx.notify();
+        }
+    }
+
+    /// A popup shows every row of its channel.
+    fn composer_filtered_rows(
+        &self,
+        _split_id: SplitId,
+        _channel: &str,
+        _cx: &App,
+    ) -> Option<Vec<Arc<backend::ChatMessage>>> {
+        None
+    }
+
+    fn repaint_composer(&mut self, _split_id: SplitId, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+
+    /// Toasts are drawn by the main window. The composer says the same in its
+    /// own notice row.
+    fn warn_from_composer(
+        &mut self,
+        message: &'static str,
+        detail: String,
+        _cx: &mut Context<Self>,
+    ) {
+        backend::push_ui_action(backend::UiAction::ShowWarningToast {
+            message: message.to_string(),
+            detail: Some(format!("{}: {detail}", self.channel)),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1162,12 +1056,5 @@ mod tests {
         assert_eq!(route(Some(tab_split), "alpha"), None, "a tab's split");
         assert_eq!(route(None, "#Beta"), Some(2));
         assert_eq!(route(None, "gamma"), None);
-    }
-
-    #[test]
-    fn a_message_over_the_limit_is_refused() {
-        let limit = crate::config::TWITCH_MESSAGE_CHAR_LIMIT;
-        assert!(message_too_long(&"é".repeat(limit)).is_none());
-        assert!(message_too_long(&"é".repeat(limit + 1)).is_some());
     }
 }

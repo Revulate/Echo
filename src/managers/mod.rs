@@ -26,7 +26,7 @@ pub mod tab_manager;
 
 pub use tab_manager::TabManager;
 
-pub use input_manager::InputManager;
+pub use input_manager::{InputManager, SentMessages};
 
 pub use overlay_manager::OverlayManager;
 

@@ -14,17 +14,20 @@ use crate::components::chat::chat_settings_bar::{
     RoomStateRailPlan, active_room_modes, clear_room_state_rail_tooltips, plan_room_state_rail,
     render_room_state_popover, render_room_state_rail,
 };
-use crate::components::chat::composer_host::{ComposerHost, PastedImage};
+use crate::components::chat::composer_host::{
+    ComposerHost, ComposerWindow, PastedImage, update_composer_host,
+};
 use crate::components::overlays::{
-    AutocompleteHelper, CompletionContext, ComposerSelectionSnapshot, ContextMenuState,
-    InlineTabCompletionCandidate, InlineTabCompletionEdit, InlineTabCompletionSession,
+    Autocomplete, AutocompleteHelper, CompletionContext, ComposerSelectionSnapshot,
+    ContextMenuState, InlineTabCompletionCandidate, InlineTabCompletionEdit,
+    InlineTabCompletionSession,
 };
 use crate::components::ui::input::{
     CHAT_INPUT_CONTEXT, TabComplete, platform_caret_blink_interval,
 };
 use crate::components::ui::{Button, ButtonExt, ButtonSize, ButtonVariant};
 use crate::config;
-use crate::managers::{InputManager, OverlayManager};
+use crate::managers::{InputManager, SentMessages};
 use crate::state::{ReplyState, SplitId};
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
@@ -241,11 +244,11 @@ struct RenderedComposer {
     room_modes_popover: Option<AnyElement>,
 }
 
-/// What a composer listener or IME callback acts on: the app, and the
-/// channel and split the composer belongs to.
+/// What a composer listener or IME callback acts on: the window the composer
+/// is in, and the channel and split it belongs to.
 #[derive(Clone)]
 struct ComposerTarget {
-    app: Entity<crate::app::EchoApp>,
+    host: ComposerWindow,
     channel: Arc<str>,
     split_id: SplitId,
 }
@@ -477,9 +480,9 @@ impl ChatInputRenderer {
         self.ime_active_split == Some(split_id) && self.ime_targets.contains_key(&split_id)
     }
 
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            input_manager: InputManager::new(),
+            input_manager: InputManager::with_sent_messages(SentMessages::shared(cx)),
             send_feedback: HashMap::new(),
             multiline_pastes: HashMap::new(),
             multiline_sends: HashMap::new(),
@@ -744,22 +747,9 @@ impl ChatInputRenderer {
     }
 
     fn find_isearch_match(&self, state: &InputHistorySearch) -> Option<(String, usize, usize)> {
-        let history = self
-            .input_manager
-            .input_history
-            .get(&state.channel)
-            .filter(|entries| !entries.is_empty())?;
-        let query_lower = state.query.to_lowercase();
-        let matches: Vec<&String> = history
-            .iter()
-            .rev()
-            .filter(|entry| query_lower.is_empty() || entry.to_lowercase().contains(&query_lower))
-            .collect();
-        if matches.is_empty() {
-            return None;
-        }
-        let index = state.match_skip % matches.len();
-        Some((matches[index].clone(), index + 1, matches.len()))
+        self.input_manager
+            .sent_messages
+            .find(&state.channel, &state.query, state.match_skip)
     }
 
     fn apply_isearch_match(&mut self, split_id: SplitId) {
@@ -843,7 +833,7 @@ impl ChatInputRenderer {
         &self,
         split_id: SplitId,
         channel: &str,
-        app: Entity<crate::app::EchoApp>,
+        host: ComposerWindow,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let choice = self.multiline_pastes.get(&split_id)?;
@@ -894,7 +884,7 @@ impl ChatInputRenderer {
                         .into_iter()
                         .enumerate()
                         .map(|(index, (label, action))| {
-                            let app = app.clone();
+                            let host = host.clone();
                             div()
                                 .id(("paste-choice", index))
                                 .role(Role::ListBoxOption)
@@ -908,10 +898,10 @@ impl ChatInputRenderer {
                                 .when(index == selected_index, |row| row.bg(colors::bg_hover()))
                                 .hover(|row| row.bg(colors::bg_hover()))
                                 .on_activate_without_tab_stop(cx.listener(move |_, _, _, cx| {
-                                    let app = app.clone();
+                                    let host = host.clone();
                                     cx.defer(move |cx| {
-                                        app.update(cx, |app, cx| {
-                                            app.resolve_multiline_paste(
+                                        update_composer_host!(&host, cx, |host, cx| {
+                                            host.resolve_multiline_paste(
                                                 split_id,
                                                 Some(id),
                                                 action,
@@ -1027,17 +1017,19 @@ impl ChatInputRenderer {
         &mut self,
         split_id: SplitId,
         channel: &str,
-        app: &Entity<crate::app::EchoApp>,
+        host: &ComposerWindow,
         reverse: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !app.read(cx).composer_is_active(split_id, cx) {
+        if !host.is_active(split_id, cx) {
             return false;
         }
 
+        let Some(completions) = host.completions(cx) else {
+            return false;
+        };
         let (autocomplete_open, selected_index, suggestion_count, suggestion_revision) = {
-            let app_data = app.read(cx);
-            let autocomplete = app_data.overlay_manager.read(cx).autocomplete.read(cx);
+            let autocomplete = completions.read(cx);
             (
                 autocomplete.state.is_open,
                 autocomplete.state.selected_index,
@@ -1048,8 +1040,7 @@ impl ChatInputRenderer {
 
         if autocomplete_open {
             if reverse && suggestion_count > 0 {
-                let autocomplete = app.read(cx).overlay_manager.read(cx).autocomplete.clone();
-                let moved = autocomplete.update(cx, |ac, cx| {
+                let moved = completions.update(cx, |ac, cx| {
                     if ac.state.is_open
                         && ac.suggestion_revision() == suggestion_revision
                         && ac.state.split_id == split_id
@@ -1067,24 +1058,17 @@ impl ChatInputRenderer {
                     crate::managers::frame_rate_controller::record_activity();
                     crate::managers::frame_rate_controller::wakeup();
                     cx.notify();
-                    Self::defer_unified_input_notify(app, cx);
+                    Self::defer_unified_input_notify(host, cx);
                 }
                 return true;
             }
-            let app = app.clone();
+            let host = host.clone();
             cx.defer(move |cx| {
-                app.update(cx, |app_instance, cx| {
+                update_composer_host!(&host, cx, |host, cx| {
                     if suggestion_count > 0 {
-                        if app_instance.accept_autocomplete(suggestion_revision, selected_index, cx)
-                        {
-                            app_instance.chat_input_renderer.update(cx, |renderer, _| {
-                                renderer.reset_composer_affinity(split_id)
-                            });
-                        }
+                        host.accept_autocomplete(suggestion_revision, selected_index, cx);
                     } else {
-                        app_instance
-                            .autocomplete(cx)
-                            .update(cx, |autocomplete, _| autocomplete.state.close());
+                        host.close_completions(cx);
                     }
                 });
             });
@@ -1109,11 +1093,11 @@ impl ChatInputRenderer {
             return false;
         };
 
-        let app = app.clone();
+        let host = host.clone();
         let channel = channel.to_string();
         cx.defer(move |cx| {
-            app.update(cx, |app_instance, cx| {
-                app_instance.begin_inline_tab_completion(&channel, split_id, context, reverse, cx);
+            update_composer_host!(&host, cx, |host, cx| {
+                host.begin_inline_tab_completion(&channel, split_id, context, reverse, cx);
             });
         });
         true
@@ -1123,7 +1107,7 @@ impl ChatInputRenderer {
         &mut self,
         split_id: SplitId,
         reply_visible: bool,
-        app: &Entity<crate::app::EchoApp>,
+        host: &ComposerWindow,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.ime_marked_ranges.remove(&split_id).is_some() {
@@ -1131,14 +1115,11 @@ impl ChatInputRenderer {
             self.finish_native_text_edit(split_id, cx);
             return true;
         }
-        let (autocomplete_open, picker_open) = {
-            let overlays = app.read(cx).overlay_manager.read(cx);
-            let autocomplete = overlays.autocomplete.read(cx);
-            (
-                autocomplete.state.is_open && autocomplete.state.split_id == split_id,
-                overlays.emote_picker.read(cx).state.is_open,
-            )
-        };
+        let autocomplete_open = host.completions(cx).is_some_and(|completions| {
+            let state = &completions.read(cx).state;
+            state.is_open && state.split_id == split_id
+        });
+        let picker_open = host.emote_picker_is_open(cx);
         if !autocomplete_open && !picker_open && self.room_modes_popover == Some(split_id) {
             self.room_modes_popover = None;
             cx.notify();
@@ -1147,22 +1128,17 @@ impl ChatInputRenderer {
         if !autocomplete_open && !picker_open && !reply_visible {
             return false;
         }
-        let app = app.clone();
+        let host = host.clone();
         cx.defer(move |cx| {
-            app.update(cx, |app, cx| {
-                if autocomplete_open || picker_open {
-                    app.overlay_manager.update(cx, |overlays, cx| {
-                        if autocomplete_open {
-                            overlays.close_autocomplete(cx);
-                        } else {
-                            overlays.close_emote_picker(cx);
-                        }
-                        cx.notify();
-                    });
-                } else if let Some(pane) = app.split_panes.get(&split_id) {
-                    pane.update(cx, |pane, _| pane.clear_reply());
+            update_composer_host!(&host, cx, |host, cx| {
+                if autocomplete_open {
+                    host.dismiss_completions(cx);
+                } else if picker_open {
+                    host.close_composer_emote_picker(cx);
+                } else {
+                    host.set_reply_target(split_id, None, cx);
                 }
-                app.notify_split_leaf(split_id, cx);
+                host.repaint_composer(split_id, cx);
                 cx.notify();
             });
         });
@@ -1300,26 +1276,6 @@ impl ChatInputRenderer {
         .detach();
     }
 
-    fn active_tab_split_ids(app: &Entity<crate::app::EchoApp>, cx: &App) -> HashSet<SplitId> {
-        let app = app.read(cx);
-        let layout = app.split_layout.read(cx);
-        let app_state = app.app_state.read(cx);
-        if layout.is_unified_input_mode() {
-            return app_state
-                .active_tab()
-                .layout
-                .split_id_at_path(layout.get_active_split_path())
-                .into_iter()
-                .collect();
-        }
-        app_state
-            .active_tab()
-            .layout
-            .collect_split_ids()
-            .into_iter()
-            .collect()
-    }
-
     fn clear_eligibility_notice(&mut self, split_id: SplitId, channel: &str) {
         let account = backend::ui_actions::composer_account();
         let Some(state) = self.send_feedback.get_mut(&split_id) else {
@@ -1432,7 +1388,7 @@ impl ChatInputRenderer {
 
     fn ensure_eligibility_visibility_observer(
         &mut self,
-        app: &Entity<crate::app::EchoApp>,
+        host: &ComposerWindow,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -1441,13 +1397,10 @@ impl ChatInputRenderer {
         }
 
         let renderer = cx.weak_entity();
-        let app = app.downgrade();
+        let host = host.clone();
         self.eligibility_visibility_subscription = Some(window.observe_window_visibility(
             move |visibility, window, cx| {
                 let Some(renderer) = renderer.upgrade() else {
-                    return;
-                };
-                let Some(app) = app.upgrade() else {
                     return;
                 };
                 if !visibility.is_visible() {
@@ -1455,24 +1408,19 @@ impl ChatInputRenderer {
                     return;
                 }
 
-                let active_split_ids = Self::active_tab_split_ids(&app, cx);
+                let active_split_ids = host.painted_split_ids(cx);
                 let split_ids = renderer.update(cx, |renderer, cx| {
                     renderer.refresh_send_eligibility(&active_split_ids);
-                    renderer.ensure_eligibility_waker(&app, window, cx);
+                    renderer.ensure_eligibility_waker(&host, window, cx);
                     renderer
                         .eligibility_composers
                         .keys()
                         .copied()
                         .collect::<Vec<_>>()
                 });
-                let unified_input = app.read(cx).split_layout.read(cx).is_unified_input_mode();
-                app.update(cx, |app, cx| {
-                    if unified_input {
-                        cx.notify();
-                    } else {
-                        for split_id in split_ids {
-                            app.notify_split_leaf(split_id, cx);
-                        }
+                update_composer_host!(&host, cx, |host, cx| {
+                    for split_id in split_ids {
+                        host.repaint_composer(split_id, cx);
                     }
                 });
             },
@@ -1484,7 +1432,7 @@ impl ChatInputRenderer {
     /// permanent-ban composers never create a periodic repaint source.
     fn ensure_eligibility_waker(
         &mut self,
-        app: &Entity<crate::app::EchoApp>,
+        host: &ComposerWindow,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -1498,12 +1446,9 @@ impl ChatInputRenderer {
         self.eligibility_waker_generation = self.eligibility_waker_generation.wrapping_add(1);
         let generation = self.eligibility_waker_generation;
         self.eligibility_waker_running = true;
-        let app = app.downgrade();
+        let host = host.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
-            let Some(app) = app.upgrade() else {
-                return;
-            };
             let _ = cx.update(|window, app_cx| {
                 if !window.is_visible() {
                     let _ = this.update(app_cx, |renderer, _| {
@@ -1515,7 +1460,7 @@ impl ChatInputRenderer {
                     return;
                 }
 
-                let active_split_ids = Self::active_tab_split_ids(&app, app_cx);
+                let active_split_ids = host.painted_split_ids(app_cx);
                 let changed = this
                     .update(app_cx, |renderer, cx| {
                         if renderer.eligibility_waker_generation != generation {
@@ -1524,24 +1469,15 @@ impl ChatInputRenderer {
                         renderer.eligibility_waker_running = false;
                         renderer.eligibility_waker_task.take();
                         let changed = renderer.refresh_send_eligibility(&active_split_ids);
-                        renderer.ensure_eligibility_waker(&app, window, cx);
+                        renderer.ensure_eligibility_waker(&host, window, cx);
                         changed
                     })
                     .unwrap_or_default();
 
                 if !changed.is_empty() {
-                    let unified_input = app
-                        .read(app_cx)
-                        .split_layout
-                        .read(app_cx)
-                        .is_unified_input_mode();
-                    app.update(app_cx, |app, cx| {
-                        if unified_input {
-                            cx.notify();
-                        } else {
-                            for split_id in changed {
-                                app.notify_split_leaf(split_id, cx);
-                            }
+                    update_composer_host!(&host, app_cx, |host, cx| {
+                        for split_id in changed {
+                            host.repaint_composer(split_id, cx);
                         }
                     });
                 }
@@ -1802,12 +1738,12 @@ impl ChatInputRenderer {
     ///
     /// Parameters:
     /// - `split_id`: Stable identifier for this split (input, cursor, history, reply routing)
-    /// - `reply_state`: Optional reply state for this split (passed from EchoApp's SplitPane)
+    /// - `reply_state`: The message this split replies to, if any
     /// - `room_state`: ROOMSTATE for the channel this composer sends to. In
     ///   unified mode the caller passes the *active split's* state, taken from
     ///   the same snapshot as `channel`/`split_id`/`reply_state`, so the rail
     ///   can never disagree with the target for a frame during focus changes.
-    pub fn render(
+    pub(crate) fn render(
         &mut self,
         channel: &str,
         input_focus: &FocusHandle,
@@ -1816,8 +1752,8 @@ impl ChatInputRenderer {
         reply_state: Option<ReplyState>,
         room_state: Option<&RoomState>,
         pane_width: f32,
-        app: Entity<crate::app::EchoApp>,
-        overlay_manager: Entity<OverlayManager>,
+        host: ComposerWindow,
+        completions: Entity<Autocomplete>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1833,7 +1769,7 @@ impl ChatInputRenderer {
         let reply_bar = reply_state
             .as_ref()
             .filter(|_| accepts_input)
-            .map(|reply| self.render_reply_context_bar(channel, split_id, reply, &app, cx));
+            .map(|reply| self.render_reply_context_bar(channel, split_id, reply, &host, cx));
         let autocomplete_a11y = Rc::new(RefCell::new(AutocompleteA11yTargets::default()));
         let RenderedComposer {
             element: chat_input,
@@ -1847,7 +1783,7 @@ impl ChatInputRenderer {
             reply_bar.is_some(),
             room_state,
             pane_width,
-            app.clone(),
+            host.clone(),
             Rc::clone(&autocomplete_a11y),
             window,
             cx,
@@ -1857,8 +1793,8 @@ impl ChatInputRenderer {
             self.render_inline_autocomplete(
                 channel,
                 split_id,
-                overlay_manager.clone(),
-                app.clone(),
+                &completions,
+                host.clone(),
                 Rc::clone(&autocomplete_a11y),
                 cx,
             )
@@ -1866,7 +1802,7 @@ impl ChatInputRenderer {
             (div().into_any_element(), false)
         };
         let paste_choice = (is_active_split && accepts_input)
-            .then(|| self.render_multiline_paste_choice(split_id, channel, app, cx))
+            .then(|| self.render_multiline_paste_choice(split_id, channel, host, cx))
             .flatten();
 
         if is_active_split {
@@ -1932,10 +1868,10 @@ impl ChatInputRenderer {
         channel: &str,
         split_id: SplitId,
         reply: &ReplyState,
-        app: &Entity<crate::app::EchoApp>,
+        host: &ComposerWindow,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let label = if backend::settings::get_unified_input_mode() && !channel.is_empty() {
+        let label = if host.shares_one_composer() && !channel.is_empty() {
             format!("{} · Replying to @{}", channel, reply.username)
         } else {
             format!("Replying to @{}", reply.username)
@@ -2050,12 +1986,10 @@ impl ChatInputRenderer {
                     .cursor_pointer()
                     .hover(|s| s.bg(colors::bg_hover()))
                     .on_activate({
-                        let app = app.clone();
+                        let host = host.clone();
                         cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
-                            app.update(cx, |app, cx| {
-                                if let Some(pane) = app.split_panes.get(&split_id) {
-                                    pane.update(cx, |pane, _| pane.clear_reply());
-                                }
+                            update_composer_host!(&host, cx, |host, cx| {
+                                host.set_reply_target(split_id, None, cx);
                                 cx.notify();
                             });
                             cx.stop_propagation();
@@ -2063,12 +1997,10 @@ impl ChatInputRenderer {
                         })
                     })
                     .on_a11y_action(AccessibleAction::Click, {
-                        let app = app.clone();
+                        let host = host.clone();
                         move |_data, _window, cx| {
-                            app.update(cx, |app, cx| {
-                                if let Some(pane) = app.split_panes.get(&split_id) {
-                                    pane.update(cx, |pane, _| pane.clear_reply());
-                                }
+                            update_composer_host!(&host, cx, |host, cx| {
+                                host.set_reply_target(split_id, None, cx);
                                 cx.notify();
                             });
                         }
@@ -2093,14 +2025,14 @@ impl ChatInputRenderer {
         reply_visible: bool,
         room_state: Option<&RoomState>,
         pane_width: f32,
-        app: Entity<crate::app::EchoApp>,
+        host: ComposerWindow,
         autocomplete_a11y: Rc<RefCell<AutocompleteA11yTargets>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> RenderedComposer {
         let channel_for_input: Arc<str> = Arc::from(channel);
         let target = ComposerTarget {
-            app: app.clone(),
+            host: host.clone(),
             channel: Arc::clone(&channel_for_input),
             split_id,
         };
@@ -2154,15 +2086,15 @@ impl ChatInputRenderer {
         let is_placeholder = input_text.is_empty();
         let show_send_button = backend::settings::get_show_send_button();
         let show_char_counter = backend::settings::get_show_char_counter();
-        let is_unified_input = backend::settings::get_unified_input_mode();
-        self.ensure_eligibility_visibility_observer(&app, window, cx);
+        let is_unified_input = host.shares_one_composer();
+        self.ensure_eligibility_visibility_observer(&host, window, cx);
         let eligibility_status = self.sync_send_eligibility(
             split_id,
             channel,
             !is_unified_input || is_active_split,
             is_unified_input,
         );
-        self.ensure_eligibility_waker(&app, window, cx);
+        self.ensure_eligibility_waker(&host, window, cx);
         let eligibility_block = eligibility_status.as_ref().map(|status| status.block);
         let eligibility_text = eligibility_block.map(|block| block.text(channel));
         if !Self::composer_accepts_input(channel) {
@@ -2171,7 +2103,7 @@ impl ChatInputRenderer {
                 split_id,
                 is_active_split,
                 reply_visible,
-                &app,
+                &host,
                 cx,
             );
         }
@@ -2290,7 +2222,7 @@ impl ChatInputRenderer {
         let visible_line_count = composer_line_count.min(COMPOSER_MAX_VISIBLE_LINES);
         let composer_overflows = composer_line_count > COMPOSER_MAX_VISIBLE_LINES;
         let composer_height = Self::composer_surface_height(visible_line_count, show_context_row);
-        self.record_composer_height(split_id, composer_height, reply_visible, &app, cx);
+        self.record_composer_height(split_id, composer_height, reply_visible, &host, cx);
         let input_focus_for_click = input_focus.clone();
         let feedback_geometry_enabled =
             is_active_split && crate::bench::ui_fixture::feedback_ui_enabled();
@@ -2450,7 +2382,7 @@ impl ChatInputRenderer {
                             .track_focus(input_focus)
                             .on_mouse_down(MouseButton::Left, {
                                 let input_focus = input_focus.clone();
-                                let app = app.clone();
+                                let host = host.clone();
                                 cx.listener(
                                     move |this, event: &MouseDownEvent, window, cx| {
                                         this.reset_inline_tab_completion(split_id);
@@ -2490,7 +2422,7 @@ impl ChatInputRenderer {
                                         };
 
                                         if changed {
-                                            this.defer_autocomplete_refresh(&app, split_id, cx);
+                                            this.defer_autocomplete_refresh(&host, split_id, cx);
                                             cx.notify();
                                         }
                                     },
@@ -2527,16 +2459,18 @@ impl ChatInputRenderer {
                                         .input_manager
                                         .draft(split_id)
                                         .is_some_and(|text| !text.is_empty());
+                                    let mut menu = ContextMenuState::open_composer(
+                                        event.position.x.into(),
+                                        event.position.y.into(),
+                                        split_id,
+                                        selection,
+                                        has_text,
+                                        this.input_manager.can_undo(split_id),
+                                        this.input_manager.can_redo(split_id),
+                                    );
+                                    menu.owner_window = Some(window.window_handle());
                                     backend::push_ui_action(backend::UiAction::ShowContextMenu(
-                                        ContextMenuState::open_composer(
-                                            event.position.x.into(),
-                                            event.position.y.into(),
-                                            split_id,
-                                            selection,
-                                            has_text,
-                                            this.input_manager.can_undo(split_id),
-                                            this.input_manager.can_redo(split_id),
-                                        ),
+                                        menu,
                                     ));
                                     cx.stop_propagation();
                                     cx.notify();
@@ -2575,12 +2509,12 @@ impl ChatInputRenderer {
                             })
                             .on_action({
                                 let channel = channel_for_input.clone();
-                                let app = app.clone();
+                                let host = host.clone();
                                 cx.listener(move |this, action: &TabComplete, _window, cx| {
                                     this.handle_tab_complete_action(
                                         split_id,
                                         &channel,
-                                        &app,
+                                        &host,
                                         action.reverse,
                                         cx,
                                     );
@@ -2632,7 +2566,7 @@ impl ChatInputRenderer {
                                             ),
                                             |row| {
                                                 let channel = channel.to_string();
-                                                let app = app.clone();
+                                                let host = host.clone();
                                                 row.child(
                                                     div()
                                                         .id(("chat-input-try-again", split_id.as_u64()))
@@ -2653,9 +2587,8 @@ impl ChatInputRenderer {
                                                                     composer.last_block = None;
                                                                 }
                                                                 cx.notify();
-                                                                app.update(cx, |app, cx| {
-                                                                    if is_unified_input { cx.notify(); }
-                                                                    else { app.notify_split_leaf(split_id, cx); }
+                                                                update_composer_host!(&host, cx, |host, cx| {
+                                                                    host.repaint_composer(split_id, cx)
                                                                 });
                                                             }),
                                                         ),
@@ -2807,8 +2740,8 @@ impl ChatInputRenderer {
                     ),
             )
             .child({
-                let app_for_emote = app.clone();
-                let app_for_send = app.clone();
+                let host_for_emote = host.clone();
+                let host_for_send = host.clone();
 
                 div()
                     .id("chat-input-actions-overlay")
@@ -2883,12 +2816,12 @@ impl ChatInputRenderer {
                             .hover(|s| s.bg(colors::bg_hover()))
                             .on_accessible_activate(
                                 {
-                                    let app = app_for_emote.clone();
+                                    let host = host_for_emote.clone();
                                     let channel = channel_for_input.clone();
                                     move |_event, window, cx| {
-                                        app.update(cx, |app_instance, cx| {
-                                            if let Some(path) = app_instance.activate_composer_split(split_id, &channel, cx) {
-                                                app_instance.toggle_emote_picker(&path, window, cx);
+                                        update_composer_host!(&host, cx, |host, cx| {
+                                            if host.activate_composer(split_id, &channel, cx) {
+                                                host.toggle_composer_emote_picker(split_id, window, cx);
                                             }
                                         });
                                     }
@@ -2922,12 +2855,13 @@ impl ChatInputRenderer {
                                     .size(COMPOSER_ACTION_BUTTON_SIZE)
                                     .aria_label("Send message")
                                     .on_accessible_activate({
-                                        let app = app_for_send.clone();
+                                        let host = host_for_send.clone();
                                         let channel = channel_for_input.clone();
                                         move |_event, _window, cx| {
-                                            app.update(cx, |app_instance, cx| {
-                                                app_instance
-                                                    .send_message_for_split(split_id, &channel, cx);
+                                            update_composer_host!(&host, cx, |host, cx| {
+                                                if host.activate_composer(split_id, &channel, cx) {
+                                                    host.send_composer_draft(split_id, cx);
+                                                }
                                             });
                                         }
                                     }),
@@ -2974,13 +2908,13 @@ impl ChatInputRenderer {
     }
 
     /// Store the composer height for `split_id` and, when it changed, re-render
-    /// the app so the message canvas above gives up exactly that much room.
+    /// the window so the message canvas above gives up exactly that much room.
     fn record_composer_height(
         &mut self,
         split_id: SplitId,
         composer_height: f32,
         reply_visible: bool,
-        app: &Entity<crate::app::EchoApp>,
+        host: &ComposerWindow,
         cx: &mut Context<Self>,
     ) {
         let surface_metrics = InputSurfaceMetrics::new(composer_height, reply_visible);
@@ -2989,9 +2923,9 @@ impl ChatInputRenderer {
             .insert(split_id, surface_metrics)
             .is_none_or(|previous| (previous.composer_height - composer_height).abs() > 0.5);
         if composer_height_changed {
-            let app_for_composer_layout = app.clone();
+            let host = host.clone();
             cx.defer(move |cx| {
-                app_for_composer_layout.update(cx, |_app, cx| cx.notify());
+                update_composer_host!(&host, cx, |_host, cx| cx.notify());
             });
         }
     }
@@ -3005,7 +2939,7 @@ impl ChatInputRenderer {
         split_id: SplitId,
         is_active_split: bool,
         reply_visible: bool,
-        app: &Entity<crate::app::EchoApp>,
+        host: &ComposerWindow,
         cx: &mut Context<Self>,
     ) -> RenderedComposer {
         self.sync_input_caret(split_id, "", 0, is_active_split, false, cx);
@@ -3016,7 +2950,7 @@ impl ChatInputRenderer {
             self.room_modes_popover = None;
         }
         let composer_height = Self::composer_surface_height(1, false);
-        self.record_composer_height(split_id, composer_height, reply_visible, app, cx);
+        self.record_composer_height(split_id, composer_height, reply_visible, host, cx);
         let element = div()
             .id("chat-input-container")
             .font_family(echo_chat_render::text_run_intern::ui_font_family())
@@ -3075,22 +3009,16 @@ impl ChatInputRenderer {
     ) {
         let this = self;
         let ComposerTarget {
-            app,
+            host,
             channel,
             split_id,
         } = target;
         let split_id = *split_id;
-        {
-            let overlays = app.read(cx).overlay_manager.read(cx);
-            if overlays.context_menu.read(cx).is_open()
-                || overlays.quick_switcher.read(cx).is_open
-                || overlays.confirmation_modal.read(cx).state.is_open
-            {
-                return;
-            }
+        if host.overlay_takes_keys(cx) {
+            return;
         }
 
-        if !app.read(cx).composer_is_active(split_id, cx) {
+        if !host.is_active(split_id, cx) {
             return;
         }
 
@@ -3151,7 +3079,7 @@ impl ChatInputRenderer {
                 cx.stop_propagation();
                 return;
             }
-            if this.handle_composer_escape(split_id, reply_visible, app, cx) {
+            if this.handle_composer_escape(split_id, reply_visible, host, cx) {
                 cx.stop_propagation();
                 return;
             }
@@ -3164,6 +3092,9 @@ impl ChatInputRenderer {
 
         let channel = channel.clone();
 
+        let Some(completions) = host.completions(cx) else {
+            return;
+        };
         let (
             autocomplete_open,
             ac_selected_idx,
@@ -3173,8 +3104,7 @@ impl ChatInputRenderer {
             ac_query_chars,
             ac_exact_match,
         ) = {
-            let app_data = app.read(cx);
-            let ac = app_data.overlay_manager.read(cx).autocomplete.read(cx);
+            let ac = completions.read(cx);
             (
                 ac.state.is_open,
                 ac.state.selected_index,
@@ -3208,7 +3138,7 @@ impl ChatInputRenderer {
                     let step = if event.keystroke.key == "up" { 2 } else { 1 };
                     choice.selected_index = (choice.selected_index + step) % 3;
                     cx.notify();
-                    Self::defer_unified_input_notify(app, cx);
+                    Self::defer_unified_input_notify(host, cx);
                     return;
                 }
                 "enter" | "escape" => {
@@ -3226,10 +3156,10 @@ impl ChatInputRenderer {
                             _ => MultilinePasteAction::OneLine,
                         }
                     };
-                    let app = app.clone();
+                    let host = host.clone();
                     cx.defer(move |cx| {
-                        app.update(cx, |app, cx| {
-                            app.resolve_multiline_paste(split_id, Some(id), action, cx)
+                        update_composer_host!(&host, cx, |host, cx| {
+                            host.resolve_multiline_paste(split_id, Some(id), action, cx)
                         })
                     });
                     return;
@@ -3255,8 +3185,8 @@ impl ChatInputRenderer {
                             .is_some_and(|mime| mime.starts_with("image/"))
                     });
                     if all_images && source.upload_enabled(&uploader_config) {
-                        app.update(cx, |app_instance, cx| {
-                            app_instance.confirm_or_upload_image_files(
+                        update_composer_host!(host, cx, |host, cx| {
+                            host.confirm_or_upload_image_files(
                                 channel.to_string(),
                                 split_id,
                                 paths,
@@ -3287,7 +3217,7 @@ impl ChatInputRenderer {
                 #[cfg(not(target_os = "linux"))]
                 let read_image =
                     cx.background_spawn(async { Self::read_clipboard_image_for_upload() });
-                let app = app.clone();
+                let host = host.clone();
                 let channel = channel.clone();
                 cx.spawn(async move |this, cx| {
                     let image_result = read_image.await;
@@ -3297,8 +3227,8 @@ impl ChatInputRenderer {
                     match image_result {
                         Ok(Some((width, height, rgba))) => {
                             let source_bytes = rgba.len() as u64;
-                            app.update(cx, |app_instance, cx| {
-                                app_instance.confirm_or_upload_pasted_image(
+                            update_composer_host!(&host, cx, |host, cx| {
+                                host.confirm_or_upload_pasted_image(
                                     channel.to_string(),
                                     split_id,
                                     PastedImage {
@@ -3317,7 +3247,7 @@ impl ChatInputRenderer {
                             }
                             if !pasted.is_empty() {
                                 let _ = this.update(cx, |this, cx| {
-                                    this.insert_pasted_text(split_id, &pasted, &app, &channel, cx);
+                                    this.insert_pasted_text(split_id, &pasted, &host, &channel, cx);
                                 });
                             }
                         }
@@ -3328,7 +3258,7 @@ impl ChatInputRenderer {
             }
 
             if !pasted.is_empty() {
-                this.insert_pasted_text(split_id, &pasted, app, &channel, cx);
+                this.insert_pasted_text(split_id, &pasted, host, &channel, cx);
             }
             return;
         }
@@ -3381,7 +3311,7 @@ impl ChatInputRenderer {
                 if reset_history_navigation {
                     this.input_manager.end_history_navigation(split_id);
                 }
-                this.defer_autocomplete_refresh(app, split_id, cx);
+                this.defer_autocomplete_refresh(host, split_id, cx);
                 cx.notify();
             }
 
@@ -3396,10 +3326,10 @@ impl ChatInputRenderer {
             if event.is_held {
                 return;
             }
-            let app = app.clone();
+            let host = host.clone();
             cx.defer(move |cx| {
-                app.update(cx, |app, cx| {
-                    app.send_composer_draft_keeping_it(split_id, cx);
+                update_composer_host!(&host, cx, |host, cx| {
+                    host.send_composer_draft_keeping_it(split_id, cx);
                 });
             });
             return;
@@ -3433,27 +3363,20 @@ impl ChatInputRenderer {
                     ac_query_chars,
                 )
             };
-            let app = app.clone();
+            let host = host.clone();
             cx.defer(move |cx| {
-                app.update(cx, |app_instance, cx| {
-                    let selection_accepted =
-                        match disposition {
-                            EnterKeyDisposition::AcceptSelection => app_instance
-                                .accept_autocomplete(ac_suggestion_revision, ac_selected_idx, cx),
-                            EnterKeyDisposition::SendInput => false,
-                        };
-                    if selection_accepted {
-                        app_instance
-                            .chat_input_renderer
-                            .update(cx, |renderer, _| renderer.reset_composer_affinity(split_id));
-                    }
+                update_composer_host!(&host, cx, |host, cx| {
+                    let selection_accepted = match disposition {
+                        EnterKeyDisposition::AcceptSelection => {
+                            host.accept_autocomplete(ac_suggestion_revision, ac_selected_idx, cx)
+                        }
+                        EnterKeyDisposition::SendInput => false,
+                    };
                     if disposition.should_send_after_accept(selection_accepted) {
                         if autocomplete_open {
-                            app_instance
-                                .autocomplete(cx)
-                                .update(cx, |ac, _| ac.state.close());
+                            host.close_completions(cx);
                         }
-                        app_instance.send_message(cx);
+                        host.send_composer_draft(split_id, cx);
                     }
                 });
             });
@@ -3483,7 +3406,7 @@ impl ChatInputRenderer {
             {
                 this.reset_composer_affinity(split_id);
             }
-            this.defer_autocomplete_refresh(app, split_id, cx);
+            this.defer_autocomplete_refresh(host, split_id, cx);
             cx.notify();
             return;
         }
@@ -3496,7 +3419,7 @@ impl ChatInputRenderer {
             {
                 this.reset_composer_affinity(split_id);
             }
-            this.defer_autocomplete_refresh(app, split_id, cx);
+            this.defer_autocomplete_refresh(host, split_id, cx);
             cx.notify();
             return;
         }
@@ -3509,7 +3432,7 @@ impl ChatInputRenderer {
                 event.keystroke.modifiers.shift,
             ) {
                 this.reset_composer_affinity(split_id);
-                this.defer_autocomplete_refresh(app, split_id, cx);
+                this.defer_autocomplete_refresh(host, split_id, cx);
                 cx.notify();
             }
             return;
@@ -3523,7 +3446,7 @@ impl ChatInputRenderer {
                 event.keystroke.modifiers.shift,
             ) {
                 this.reset_composer_affinity(split_id);
-                this.defer_autocomplete_refresh(app, split_id, cx);
+                this.defer_autocomplete_refresh(host, split_id, cx);
                 cx.notify();
             }
             return;
@@ -3539,7 +3462,7 @@ impl ChatInputRenderer {
                 event.keystroke.modifiers.shift,
                 window,
             ) {
-                this.defer_autocomplete_refresh(app, split_id, cx);
+                this.defer_autocomplete_refresh(host, split_id, cx);
                 cx.notify();
             }
             return;
@@ -3548,8 +3471,7 @@ impl ChatInputRenderer {
         if event.keystroke.key == "up" && plain_or_shift {
             cx.stop_propagation();
             if autocomplete_open && ac_suggestion_count > 0 && !event.keystroke.modifiers.shift {
-                let autocomplete = app.read(cx).overlay_manager.read(cx).autocomplete.clone();
-                let moved = autocomplete.update(cx, |ac, cx| {
+                let moved = completions.update(cx, |ac, cx| {
                     if ac.state.is_open && ac.state.split_id == split_id {
                         let changed = ac.move_selection_from_keyboard(-1);
                         if changed {
@@ -3564,7 +3486,7 @@ impl ChatInputRenderer {
                     crate::managers::frame_rate_controller::record_activity();
                     crate::managers::frame_rate_controller::wakeup();
                     cx.notify();
-                    Self::defer_unified_input_notify(app, cx);
+                    Self::defer_unified_input_notify(host, cx);
                 }
                 return;
             }
@@ -3575,20 +3497,13 @@ impl ChatInputRenderer {
                 && this.input_manager.history_up(&channel, split_id).is_some();
             if recalled {
                 this.reset_composer_affinity(split_id);
-                let app = app.clone();
+                let host = host.clone();
                 cx.defer(move |cx| {
-                    app.update(cx, |app_instance, cx| {
-                        app_instance.overlay_manager.update(cx, |om, cx| {
-                            om.autocomplete.update(cx, |ac, cx| {
-                                ac.state.close();
-                                cx.notify();
-                            });
-                        });
-                    });
+                    update_composer_host!(&host, cx, |host, cx| host.close_completions(cx));
                 });
                 cx.notify();
             } else if moved == Some(true) {
-                this.defer_autocomplete_refresh(app, split_id, cx);
+                this.defer_autocomplete_refresh(host, split_id, cx);
                 cx.notify();
             }
             return;
@@ -3597,8 +3512,7 @@ impl ChatInputRenderer {
         if event.keystroke.key == "down" && plain_or_shift {
             cx.stop_propagation();
             if autocomplete_open && ac_suggestion_count > 0 && !event.keystroke.modifiers.shift {
-                let autocomplete = app.read(cx).overlay_manager.read(cx).autocomplete.clone();
-                let moved = autocomplete.update(cx, |ac, cx| {
+                let moved = completions.update(cx, |ac, cx| {
                     if ac.state.is_open && ac.state.split_id == split_id {
                         let changed = ac.move_selection_from_keyboard(1);
                         if changed {
@@ -3613,7 +3527,7 @@ impl ChatInputRenderer {
                     crate::managers::frame_rate_controller::record_activity();
                     crate::managers::frame_rate_controller::wakeup();
                     cx.notify();
-                    Self::defer_unified_input_notify(app, cx);
+                    Self::defer_unified_input_notify(host, cx);
                 }
                 return;
             }
@@ -3627,20 +3541,13 @@ impl ChatInputRenderer {
                     .is_some();
             if recalled {
                 this.reset_composer_affinity(split_id);
-                let app = app.clone();
+                let host = host.clone();
                 cx.defer(move |cx| {
-                    app.update(cx, |app_instance, cx| {
-                        app_instance.overlay_manager.update(cx, |om, cx| {
-                            om.autocomplete.update(cx, |ac, cx| {
-                                ac.state.close();
-                                cx.notify();
-                            });
-                        });
-                    });
+                    update_composer_host!(&host, cx, |host, cx| host.close_completions(cx));
                 });
                 cx.notify();
             } else if moved == Some(true) {
-                this.defer_autocomplete_refresh(app, split_id, cx);
+                this.defer_autocomplete_refresh(host, split_id, cx);
                 cx.notify();
             }
         }
@@ -3726,16 +3633,16 @@ impl ChatInputRenderer {
         &mut self,
         split_id: SplitId,
         pasted: &str,
-        app: &Entity<crate::app::EchoApp>,
+        host: &ComposerWindow,
         channel: &Arc<str>,
         cx: &mut Context<Self>,
     ) {
         if self.offer_multiline_paste(split_id, channel, pasted, cx) {
-            Self::defer_unified_input_notify(app, cx);
+            Self::defer_unified_input_notify(host, cx);
             return;
         }
         self.insert_composer_paste(split_id, channel, pasted, cx);
-        self.defer_autocomplete_refresh(app, split_id, cx);
+        self.defer_autocomplete_refresh(host, split_id, cx);
         cx.notify();
     }
 
@@ -3783,34 +3690,31 @@ impl ChatInputRenderer {
     /// autocomplete for the caret it left behind.
     fn end_composer_pointer_selection(&mut self, target: &ComposerTarget, cx: &mut Context<Self>) {
         if self.finish_composer_pointer_selection(target.split_id) {
-            self.defer_autocomplete_refresh(&target.app, target.split_id, cx);
+            self.defer_autocomplete_refresh(&target.host, target.split_id, cx);
         }
     }
 
     fn defer_autocomplete_refresh(
         &self,
-        app: &Entity<crate::app::EchoApp>,
+        host: &ComposerWindow,
         split_id: SplitId,
         cx: &mut Context<Self>,
     ) {
-        let app = app.clone();
+        let host = host.clone();
         let input_text = self.input_manager.draft(split_id).cloned();
         cx.defer(move |cx| {
-            app.update(cx, |app, cx| {
-                app.refresh_completions(split_id, input_text.as_deref(), cx);
+            update_composer_host!(&host, cx, |host, cx| {
+                host.refresh_completions(split_id, input_text.as_deref(), cx);
             });
         });
     }
 
-    fn defer_unified_input_notify(app: &Entity<crate::app::EchoApp>, cx: &mut Context<Self>) {
-        let app = app.clone();
-        cx.defer(move |cx| {
-            app.update(cx, |app, cx| {
-                if app.split_layout.read(cx).is_unified_input_mode() {
-                    cx.notify();
-                }
-            });
-        });
+    fn defer_unified_input_notify(host: &ComposerWindow, cx: &mut Context<Self>) {
+        if !host.shares_one_composer() {
+            return;
+        }
+        let host = host.clone();
+        cx.defer(move |cx| update_composer_host!(&host, cx, |_host, cx| cx.notify()));
     }
 
     /// Resolve a window-space pointer position to the nearest UTF-8 byte
@@ -4494,19 +4398,18 @@ impl ChatInputRenderer {
         &mut self,
         channel: &str,
         split_id: SplitId,
-        overlay_manager: Entity<OverlayManager>,
-        app: Entity<crate::app::EchoApp>,
+        completions: &Entity<Autocomplete>,
+        host: ComposerWindow,
         autocomplete_a11y: Rc<RefCell<AutocompleteA11yTargets>>,
         cx: &mut Context<Self>,
     ) -> (AnyElement, bool) {
         if self.multiline_pastes.contains_key(&split_id) {
             return (div().into_any_element(), false);
         }
-        let autocomplete_entity = overlay_manager.read(cx).autocomplete.clone();
-        autocomplete_entity.update(cx, |autocomplete, _| {
+        completions.update(cx, |autocomplete, _| {
             autocomplete.refresh_open_emote_suggestions();
         });
-        let autocomplete = autocomplete_entity.read(cx);
+        let autocomplete = completions.read(cx);
 
         if !autocomplete.state.is_open
             || autocomplete.state.channel != channel
@@ -4560,7 +4463,7 @@ impl ChatInputRenderer {
             .map(|metrics| metrics.total_height)
             .unwrap_or(config::CHAT_INPUT_HEIGHT_PX);
 
-        let app_for_scroll = app.clone();
+        let host_for_scroll = host.clone();
         let mut popup = div()
             .id("autocomplete-inline")
             .role(Role::ListBox)
@@ -4596,7 +4499,7 @@ impl ChatInputRenderer {
             .on_scroll(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
                 cx.notify();
-                Self::defer_unified_input_notify(&app_for_scroll, cx);
+                Self::defer_unified_input_notify(&host_for_scroll, cx);
             }));
 
         if suggestions.is_empty() {
@@ -4644,7 +4547,7 @@ impl ChatInputRenderer {
                     ac_type,
                     idx,
                     suggestion_revision,
-                    app.clone(),
+                    host.clone(),
                     cx,
                 )
             }));
@@ -4720,7 +4623,7 @@ impl ChatInputRenderer {
         ac_type: crate::components::overlays::AutocompleteType,
         idx: usize,
         suggestion_revision: u64,
-        app: Entity<crate::app::EchoApp>,
+        host: ComposerWindow,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         use crate::components::overlays::AutocompleteType;
@@ -4916,10 +4819,10 @@ impl ChatInputRenderer {
                 })
             })
             .on_activate_without_tab_stop(cx.listener(move |_this, _, _window, cx| {
-                let app = app.clone();
+                let host = host.clone();
                 cx.defer(move |cx| {
-                    app.update(cx, |app_instance, cx| {
-                        app_instance.accept_autocomplete(suggestion_revision, idx, cx);
+                    update_composer_host!(&host, cx, |host, cx| {
+                        host.accept_autocomplete(suggestion_revision, idx, cx);
                     });
                 });
             }))
@@ -5096,13 +4999,9 @@ impl ChatInputRenderer {
             .cloned()
             .unwrap_or_default();
         cx.defer(move |cx| {
-            target.app.update(cx, |app, cx| {
-                if app.split_layout.read(cx).is_unified_input_mode() {
-                    cx.notify();
-                } else {
-                    app.notify_split_leaf(split_id, cx);
-                }
-                app.refresh_completions(split_id, Some(&current_text), cx);
+            update_composer_host!(&target.host, cx, |host, cx| {
+                host.repaint_composer(split_id, cx);
+                host.refresh_completions(split_id, Some(&current_text), cx);
             });
         });
         cx.notify();

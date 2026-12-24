@@ -7,7 +7,9 @@
 //! live, and takes everything else from the methods provided here.
 
 use super::ChatInputRenderer;
+use super::channel_popup::ChannelPopup;
 use super::chat_input_renderer::{MultilinePasteAction, MultilineSend};
+use crate::app::EchoApp;
 use crate::backend;
 use crate::backend::image_uploader::{self, ImageFileSource};
 use crate::backend::lock_utils::MutexExt;
@@ -17,11 +19,12 @@ use crate::backend::ui_actions::{
 };
 use crate::components::overlays::{
     Autocomplete, AutocompleteHelper, AutocompleteState, AutocompleteType, CompletionContext,
-    ConfirmationModal, InlineTabCompletionSession,
+    InlineTabCompletionSession,
 };
 use crate::config;
 use crate::state::{ReplyState, SplitId};
 use gpui::*;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +37,78 @@ pub(crate) struct PastedImage {
     pub(crate) source_bytes: u64,
 }
 
+/// The window a composer is in, as its listeners and timers hold it. A popup is
+/// held weakly: it owns its composer, and must be free to close.
+#[derive(Clone)]
+pub(crate) enum ComposerWindow {
+    Main(Entity<EchoApp>),
+    Popup(WeakEntity<ChannelPopup>),
+}
+
+/// Update the [`ComposerHost`] behind a [`ComposerWindow`]. Does nothing when
+/// the window has closed.
+macro_rules! update_composer_host {
+    ($window:expr, $cx:expr, |$host:ident, $host_cx:ident| $body:expr) => {
+        match $window {
+            $crate::components::chat::composer_host::ComposerWindow::Main(app) => {
+                app.update($cx, |$host, $host_cx| $body);
+            }
+            $crate::components::chat::composer_host::ComposerWindow::Popup(popup) => {
+                let _ = popup.update($cx, |$host, $host_cx| $body);
+            }
+        }
+    };
+}
+pub(crate) use update_composer_host;
+
+/// Read the [`ComposerHost`] behind a [`ComposerWindow`], `None` when the
+/// window has closed.
+macro_rules! read_composer_host {
+    ($window:expr, $cx:expr, |$host:ident| $body:expr) => {
+        match $window {
+            ComposerWindow::Main(app) => {
+                let $host = app.read($cx);
+                Some($body)
+            }
+            ComposerWindow::Popup(popup) => popup.upgrade().map(|popup| {
+                let $host = popup.read($cx);
+                $body
+            }),
+        }
+    };
+}
+
+impl ComposerWindow {
+    /// Whether one composer serves every split of the window.
+    pub(crate) fn shares_one_composer(&self) -> bool {
+        match self {
+            Self::Main(_) => backend::settings::get_unified_input_mode(),
+            Self::Popup(_) => false,
+        }
+    }
+
+    pub(crate) fn is_active(&self, split_id: SplitId, cx: &App) -> bool {
+        read_composer_host!(self, cx, |host| host.composer_is_active(split_id, cx)).unwrap_or(false)
+    }
+
+    pub(crate) fn overlay_takes_keys(&self, cx: &App) -> bool {
+        read_composer_host!(self, cx, |host| host.overlay_takes_composer_keys(cx)).unwrap_or(true)
+    }
+
+    pub(crate) fn completions(&self, cx: &App) -> Option<Entity<Autocomplete>> {
+        read_composer_host!(self, cx, |host| host.composer_completions(cx))
+    }
+
+    pub(crate) fn emote_picker_is_open(&self, cx: &App) -> bool {
+        read_composer_host!(self, cx, |host| host.composer_emote_picker_is_open(cx))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn painted_split_ids(&self, cx: &App) -> HashSet<SplitId> {
+        read_composer_host!(self, cx, |host| host.painted_composer_splits(cx)).unwrap_or_default()
+    }
+}
+
 fn same_channel(a: &str, b: &str) -> bool {
     a.trim_start_matches('#')
         .eq_ignore_ascii_case(b.trim_start_matches('#'))
@@ -44,14 +119,47 @@ pub(crate) trait ComposerHost: Sized + 'static {
 
     fn composer_completions(&self, cx: &App) -> Entity<Autocomplete>;
 
-    /// Asks before an upload leaves the machine.
-    fn composer_confirmation(&self, cx: &App) -> Entity<ConfirmationModal>;
+    /// Ask before an upload leaves the machine.
+    fn confirm_upload(
+        &mut self,
+        title: &str,
+        message: String,
+        on_confirm: Arc<dyn Fn() + Send + Sync + 'static>,
+        cx: &mut Context<Self>,
+    );
 
     /// The channel `split_id` sends to now, `None` once it is gone.
     fn composer_channel(&self, split_id: SplitId, cx: &App) -> Option<String>;
 
     /// Whether `split_id` is the composer keys go to.
     fn composer_is_active(&self, split_id: SplitId, cx: &App) -> bool;
+
+    /// Whether an open overlay gets the keys the focused composer would.
+    fn overlay_takes_composer_keys(&self, cx: &App) -> bool;
+
+    /// The splits whose composers the window paints.
+    fn painted_composer_splits(&self, cx: &App) -> HashSet<SplitId>;
+
+    /// Make `split_id`, clicked while it sent to `channel`, the active
+    /// composer. Returns false when it is gone or sends elsewhere now.
+    fn activate_composer(
+        &mut self,
+        split_id: SplitId,
+        channel: &str,
+        cx: &mut Context<Self>,
+    ) -> bool;
+
+    /// Whether an emote picker covers the window's composers.
+    fn composer_emote_picker_is_open(&self, cx: &App) -> bool;
+
+    fn toggle_composer_emote_picker(
+        &mut self,
+        split_id: SplitId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    );
+
+    fn close_composer_emote_picker(&mut self, cx: &mut Context<Self>);
 
     fn composer_focus(&self, split_id: SplitId, cx: &App) -> Option<FocusHandle>;
 
@@ -246,17 +354,10 @@ pub(crate) trait ComposerHost: Sized + 'static {
         self.repaint_composer(split_id, cx);
         let submission_id = submission_id?;
         self.composer().update(cx, |renderer, _cx| {
-            let channel_history = renderer
+            renderer
                 .input_manager
-                .input_history
-                .entry(channel.clone())
-                .or_default();
-            if channel_history.is_empty() || channel_history.last() != Some(&input_text) {
-                if channel_history.len() >= config::MAX_MESSAGE_HISTORY {
-                    channel_history.remove(0);
-                }
-                channel_history.push(input_text.clone());
-            }
+                .sent_messages
+                .record(&channel, &input_text);
             if clear_draft {
                 renderer.input_manager.clear_draft_for_split(split_id);
                 renderer.reset_composer_affinity(split_id);
@@ -733,7 +834,7 @@ pub(crate) trait ComposerHost: Sized + 'static {
                 ),
             )
         };
-        self.ask_before_upload(
+        self.confirm_upload(
             title,
             message,
             Arc::new(move || {
@@ -827,7 +928,7 @@ pub(crate) trait ComposerHost: Sized + 'static {
             source,
             account: composer_account(),
         }));
-        self.ask_before_upload(
+        self.confirm_upload(
             title,
             message,
             Arc::new(move || {
@@ -837,26 +938,6 @@ pub(crate) trait ComposerHost: Sized + 'static {
             }),
             cx,
         );
-    }
-
-    fn ask_before_upload(
-        &mut self,
-        title: &str,
-        message: String,
-        on_confirm: Arc<dyn Fn() + Send + Sync + 'static>,
-        cx: &mut Context<Self>,
-    ) {
-        self.composer_confirmation(cx).update(cx, |modal, cx| {
-            modal.open_simple(
-                title.to_string(),
-                message,
-                "Upload".to_string(),
-                false,
-                on_confirm,
-                cx,
-            );
-        });
-        cx.notify();
     }
 
     /// Start an upload the user confirmed, unless its composer changed since.
@@ -886,6 +967,31 @@ pub(crate) trait ComposerHost: Sized + 'static {
             cx,
         );
         cx.notify();
+    }
+
+    fn close_completions(&mut self, cx: &mut Context<Self>) {
+        self.composer_completions(cx).update(cx, |completions, cx| {
+            completions.state.close();
+            cx.notify();
+        });
+    }
+
+    /// Close the suggestions on Escape and drop what they were built from.
+    fn dismiss_completions(&mut self, cx: &mut Context<Self>) {
+        self.composer_completions(cx).update(cx, |completions, cx| {
+            completions.release_closed_caches();
+            cx.notify();
+        });
+    }
+
+    /// Insert an emote picked for `split_id`'s draft.
+    fn insert_picked_emote(&mut self, split_id: SplitId, name: &str, cx: &mut Context<Self>) {
+        self.composer().update(cx, |renderer, cx| {
+            renderer.input_manager.insert_emote(split_id, name);
+            renderer.reset_composer_affinity(split_id);
+            cx.notify();
+        });
+        self.repaint_composer(split_id, cx);
     }
 
     /// Open, update or close the `:`/`@`/command suggestions for the draft of

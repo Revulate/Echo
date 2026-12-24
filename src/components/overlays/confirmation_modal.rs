@@ -61,8 +61,24 @@ impl ConfirmationModal {
         self.uploader_owner = None;
     }
 
-    /// Open a two-button confirmation with a "Cancel" button and only a confirm callback.
+    /// Open a two-button confirmation with a "Cancel" button and only a confirm
+    /// callback, in the main window.
     pub fn open_simple(
+        &mut self,
+        title: String,
+        message: String,
+        confirm_text: String,
+        is_destructive: bool,
+        on_confirm: Arc<dyn Fn() + Send + Sync + 'static>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_own_window(title, message, confirm_text, is_destructive, on_confirm, cx);
+        // Asked for from another window, the modal would be hidden behind it.
+        bring_main_window_forward(cx);
+    }
+
+    /// [`Self::open_simple`] for a modal another window draws itself.
+    pub fn open_in_own_window(
         &mut self,
         title: String,
         message: String,
@@ -88,8 +104,6 @@ impl ConfirmationModal {
         self.on_alternate = None;
         self.on_tertiary = None;
         cx.notify();
-        // Asked for from another window, the modal would be hidden behind it.
-        bring_main_window_forward(cx);
     }
 
     /// Execute confirm action

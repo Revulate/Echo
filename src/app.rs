@@ -10,11 +10,13 @@ mod pending_ui_work;
 mod split_menu;
 
 use crate::backend;
+use crate::components::chat::channel_popup::{notify_open_popups, popup_with_composer};
 use crate::components::chat::chat_header_renderer::main_split_header_height;
 use crate::components::chat::chat_pane::{
     SplitLeafParamsGate, SplitLeafRenderParams, SplitLeafView, SplitLeafViewHandles,
     reply_state_gate_hash, split_filters_label,
 };
+use crate::components::chat::composer_host::ComposerWindow;
 use crate::components::chat::{
     ChatHeaderRenderer, ChatInputRenderer, ChatViewDirtyReason, ComposerHost,
 };
@@ -1036,32 +1038,6 @@ impl EchoApp {
             .map(|(channel, split_id)| (channel, path, split_id))
     }
 
-    /// Activate the composer captured by a pointer or accessibility action.
-    ///
-    /// The split id is stable while paths are not, so resolve it again against
-    /// the active tab before changing focus or submitting its draft.
-    pub(crate) fn activate_composer_split(
-        &mut self,
-        split_id: SplitId,
-        channel: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<Vec<usize>> {
-        let path = {
-            let app_state = self.app_state.read(cx);
-            let tab = app_state.active_tab();
-            let path = tab.split_path_for_id(split_id)?;
-            let stored_channel = tab.layout.channel_at_path(&path)?;
-            let current_channel =
-                backend::browser_watching::resolve_layout_channel(&stored_channel)?;
-            current_channel
-                .trim_start_matches('#')
-                .eq_ignore_ascii_case(channel.trim_start_matches('#'))
-                .then_some(path)
-        }?;
-        self.set_active_split(path.clone(), cx);
-        Some(path)
-    }
-
     fn split_target_for_path(
         &self,
         path: &[usize],
@@ -1131,25 +1107,9 @@ impl EchoApp {
         false
     }
 
-    /// Send the current message.
+    /// Send the active split's draft.
     pub fn send_message(&mut self, cx: &mut Context<Self>) {
-        let Some((channel, _, split_id)) = self.active_split_target(cx) else {
-            return;
-        };
-        self.send_message_for_split(split_id, &channel, cx);
-    }
-
-    /// Send the draft belonging to the composer that initiated the action.
-    pub(crate) fn send_message_for_split(
-        &mut self,
-        split_id: SplitId,
-        channel: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .activate_composer_split(split_id, channel, cx)
-            .is_some()
-        {
+        if let Some((_, _, split_id)) = self.active_split_target(cx) {
             self.send_composer_draft(split_id, cx);
         }
     }
@@ -1320,14 +1280,7 @@ impl EchoApp {
                 if !self.composer_target_is_current(selection.split_id, &selection.channel, cx) {
                     continue;
                 }
-                self.chat_input_renderer.update(cx, |renderer, cx| {
-                    renderer
-                        .input_manager
-                        .insert_emote(selection.split_id, &selection.name);
-                    renderer.reset_composer_affinity(selection.split_id);
-                    cx.notify();
-                });
-                self.notify_split_leaf(selection.split_id, cx);
+                self.insert_picked_emote(selection.split_id, &selection.name, cx);
             }
             if let Some(split_id) = focus_split_id {
                 self.focus_split_input(split_id, cx);
@@ -1341,6 +1294,14 @@ impl EchoApp {
                     channel,
                     split_id,
                 } => {
+                    if let Some((popup, split_id)) = split_id
+                        .and_then(|split_id| popup_with_composer(split_id).zip(Some(split_id)))
+                    {
+                        popup.update(cx, |popup, cx| {
+                            popup.insert_picked_emote(split_id, &name, cx)
+                        });
+                        continue;
+                    }
                     let origin = split_id.and_then(|split_id| {
                         find_open_split_target(self.app_state.read(cx), split_id)
                     });
@@ -1366,12 +1327,7 @@ impl EchoApp {
                     let Some((_, split_id)) = self.split_target_for_path(&target_path, cx) else {
                         continue;
                     };
-                    self.chat_input_renderer.update(cx, |renderer, cx| {
-                        renderer.input_manager.insert_emote(split_id, &name);
-                        renderer.reset_composer_affinity(split_id);
-                        cx.notify();
-                    });
-                    self.notify_split_leaf(split_id, cx);
+                    self.insert_picked_emote(split_id, &name, cx);
                 }
                 crate::components::overlays::PopoutMessage::Closed => {
                     crate::components::overlays::mark_popout_closed();
@@ -1958,6 +1914,7 @@ impl EchoApp {
             for leaf in self.split_leaf_views.values() {
                 leaf.update(cx, |_, cx| cx.notify());
             }
+            notify_open_popups(cx);
             self.pending_active_input_focus = true;
             needs_notify = true;
         }
@@ -2010,6 +1967,7 @@ impl EchoApp {
             });
 
             crate::components::overlays::refresh_open_emote_picker_popout(cx);
+            notify_open_popups(cx);
         }
         if flags.contains(crate::state::ui_invalidation::UiInvalidation::WindowState) {
             crate::backend::metrics::record_ui_notify_source("app.dirty.window_state");
@@ -3642,8 +3600,8 @@ impl EchoApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let target = self.unified_input_target(cx)?;
-        let app_entity = cx.entity().clone();
-        let overlay_manager = self.overlay_manager.clone();
+        let host = ComposerWindow::Main(cx.entity());
+        let completions = self.autocomplete(cx);
         let input_focus = self.input_focus.clone();
 
         let input_elem = self.chat_input_renderer.update(cx, |renderer, cx| {
@@ -3655,8 +3613,8 @@ impl EchoApp {
                 target.reply_state,
                 target.room_state.as_ref(),
                 target.pane_width,
-                app_entity,
-                overlay_manager,
+                host,
+                completions,
                 window,
                 cx,
             )

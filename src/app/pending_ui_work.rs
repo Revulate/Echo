@@ -8,7 +8,10 @@ use super::{
 };
 use crate::backend;
 use crate::backend::lock_utils::MutexExt;
-use crate::components::chat::channel_popup::{ComposerRequest, popup_draft, send_to_popup_input};
+use crate::components::chat::channel_popup::{
+    ComposerRequest, clear_held_notices_in_popups, popup_draft, popup_with_composer,
+    send_to_popup_input,
+};
 use crate::components::chat::{ChatInputRenderer, ComposerHost};
 use crate::state::SplitId;
 use gpui::*;
@@ -74,7 +77,10 @@ impl EchoApp {
                     _ => continue,
                 }
             }
-            processed |= self.apply_composer_edit(edit, cx);
+            processed |= match popup_with_composer(edit.split_id) {
+                Some(popup) => popup.update(cx, |popup, cx| popup.apply_composer_edit(edit, cx)),
+                None => self.apply_composer_edit(edit, cx),
+            };
         }
 
         processed
@@ -166,7 +172,12 @@ impl EchoApp {
         let uploads = backend::ui_actions::drain_confirmed_file_uploads();
         let processed = !uploads.is_empty();
         for upload in uploads {
-            self.start_confirmed_upload(upload, cx);
+            match popup_with_composer(upload.split_id) {
+                Some(popup) => {
+                    popup.update(cx, |popup, cx| popup.start_confirmed_upload(upload, cx))
+                }
+                None => self.start_confirmed_upload(upload, cx),
+            }
         }
 
         processed
@@ -177,7 +188,12 @@ impl EchoApp {
         let completed = backend::ui_actions::drain_pending_completed_sends();
         let processed = !completed.is_empty();
         for completed in completed {
-            self.finish_completed_send(completed, cx);
+            match popup_with_composer(completed.origin.split_id) {
+                Some(popup) => {
+                    popup.update(cx, |popup, cx| popup.finish_completed_send(completed, cx))
+                }
+                None => self.finish_completed_send(completed, cx),
+            }
         }
 
         processed
@@ -194,6 +210,7 @@ impl EchoApp {
             for split_id in cleared {
                 self.notify_split_leaf(split_id, cx);
             }
+            clear_held_notices_in_popups(&channel, cx);
         }
 
         processed
@@ -204,7 +221,10 @@ impl EchoApp {
         let failed = backend::ui_actions::drain_pending_failed_sends();
         let processed = !failed.is_empty();
         for failed in failed {
-            self.finish_failed_send(failed, cx);
+            match popup_with_composer(failed.origin.split_id) {
+                Some(popup) => popup.update(cx, |popup, cx| popup.finish_failed_send(failed, cx)),
+                None => self.finish_failed_send(failed, cx),
+            }
         }
 
         processed
@@ -215,7 +235,10 @@ impl EchoApp {
         let uploads = backend::drain_pending_uploaded_links();
         let processed = !uploads.is_empty();
         for upload in uploads {
-            self.insert_uploaded_link(upload, cx);
+            match popup_with_composer(upload.split_id) {
+                Some(popup) => popup.update(cx, |popup, cx| popup.insert_uploaded_link(upload, cx)),
+                None => self.insert_uploaded_link(upload, cx),
+            }
         }
 
         processed

@@ -131,7 +131,8 @@ flowchart TD
   - `chat/`: chat panes, headers, the composer and the channel popout.
     `chat_input_renderer.rs` draws composers and holds their drafts;
     `composer_host.rs` is what a composer does through its window (sending,
-    pasted batches, uploads, completions, reply targets).
+    pasted batches, uploads, completions, reply targets), which is the main
+    window or a channel popup.
   - `overlays/`: in-window overlays and the popouts that host them. The emote
     picker is `overlays/emote_picker/`: one grid core (`core.rs`, `grid.rs`,
     `rows.rs`, `signals.rs`, prefetch and stability tracking) shared by the
@@ -171,7 +172,7 @@ flowchart TD
   frame-rate controller, dynamic tick scheduler, the polling coordinator
   (its `PollLoop` and `Cadence`, with queued `UiAction` routing in
   `polling_coordinator/ui_action_dispatch.rs`), the composer input manager
-  (one draft per split), render hooks, and the tab, split-layout and overlay
+  (one draft per split, and the sent messages every window shares), render hooks, and the tab, split-layout and overlay
   managers. Rendering is event driven with mode-aware frame caps (focused,
   idle, unfocused); don't add constant repaint loops.
 - `src/app.rs` and `src/app/`: the top-level `EchoApp` view, with the split
@@ -391,9 +392,16 @@ and opens a new window.
 A channel popup (`src/components/chat/channel_popup.rs`) hosts a chat canvas
 under a `SplitId` that no tab holds, and keeps the few overlays that canvas
 needs in its own window: the global tooltip, and a `ContextMenu` opened when
-`ContextMenuState::owner_window` names the popup. Replies, mentions and text
-inserts carry that `SplitId`; `pending_ui_work.rs` tries the tabs first and
-then hands them to the popup's own input. Threads, link prompts and other
+`ContextMenuState::owner_window` names the popup. Its composer is the split
+composer: the popup owns a `ChatInputRenderer` and an `Autocomplete` and
+implements `ComposerHost`, so its draft, caret, reply and completions are apart
+from the main window's, while the sent messages Up recalls are shared
+(`SentMessages`). Its emote button opens the picker popout, and it asks before
+an upload in its own window. Send results, upload links, composer menu edits
+and picked emotes name the composer's `SplitId`, and `pending_ui_work.rs` hands
+them to the popup with that id (`popup_with_composer`). Replies, mentions and
+text inserts from chat carry the `SplitId` too; `pending_ui_work.rs` tries the
+tabs first and then the popup. Threads, link prompts and other
 dialogs draw in the main window, so whatever opens one from a popout also calls
 `components::ui::bring_main_window_forward`, which also shows a main window
 that is in the tray. A clicked desktop notification goes to a tab that shows
