@@ -11,6 +11,9 @@ pub struct CustomCommand {
     pub response: String,
     #[serde(default = "crate::default_true")]
     pub enabled: bool,
+    /// Offered on a right-clicked message under "Execute command".
+    #[serde(default)]
+    pub show_in_message_menu: bool,
 }
 
 /// Match a command trigger against raw input, returning the argument tail.
@@ -145,12 +148,21 @@ mod tests {
     }
 
     #[test]
+    fn commands_saved_before_the_message_menu_stay_out_of_it() {
+        let command: CustomCommand =
+            serde_json::from_str(r#"{"id":"1","name":"/hi","response":"hello"}"#).unwrap();
+        assert!(command.enabled);
+        assert!(!command.show_in_message_menu);
+    }
+
+    #[test]
     fn trigger_requires_word_boundary() {
         let command = CustomCommand {
             id: "1".to_string(),
             name: "/hi".to_string(),
             response: "hello".to_string(),
             enabled: true,
+            show_in_message_menu: false,
         };
 
         assert_eq!(match_trigger(&command, "/hi there"), Some("there"));

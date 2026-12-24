@@ -609,8 +609,10 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
     if selection.includes(ImportGroup::Commands) {
         let existing = settings::get_custom_commands();
         for imported in &plan.commands {
-            if let Some(builtin) =
-                crate::backend::commands::builtin_command_for_trigger(&imported.name)
+            // From the message menu a command runs whatever its trigger is.
+            if !imported.show_in_message_menu
+                && let Some(builtin) =
+                    crate::backend::commands::builtin_command_for_trigger(&imported.name)
             {
                 outcome.skipped.push(SkippedItem {
                     group: Some(ImportGroup::Commands),
@@ -634,6 +636,7 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
                 name: imported.name.clone(),
                 response: imported.text.clone(),
                 enabled: true,
+                show_in_message_menu: imported.show_in_message_menu,
             });
         }
     }

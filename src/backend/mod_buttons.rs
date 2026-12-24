@@ -26,7 +26,7 @@ pub struct ModButtonContext<'a> {
 
 impl<'a> ModButtonContext<'a> {
     /// The value of placeholder `key`, or `None` when no variable has that name.
-    fn value(&self, key: &str) -> Option<&'a str> {
+    pub fn value(&self, key: &str) -> Option<&'a str> {
         Some(match key {
             "user.name" | "user.login" | "user" => self.username,
             "user.display_name" => self.user_display_name,

@@ -5011,7 +5011,7 @@ mod exact_target_tests {
             38,
         );
         assert_eq!(PAGE_ORDER.len(), 8);
-        let expected_setting_count = 436 + usize::from(cfg!(target_os = "windows")) * 2;
+        let expected_setting_count = 437 + usize::from(cfg!(target_os = "windows")) * 2;
         assert_eq!(setting_targets().count(), expected_setting_count);
     }
 

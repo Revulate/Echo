@@ -112,6 +112,14 @@ const CUSTOM_COMMAND_RESPONSE: SettingDescriptor = SettingDescriptor {
     disclosures: &[COMMANDS_EDITOR_DISCLOSURE],
 };
 
+const CUSTOM_COMMAND_MESSAGE_MENU: SettingDescriptor = SettingDescriptor {
+    id: "commands.custom-message-menu",
+    label: "Show in message menu",
+    aliases: &["execute command on message", "right-click custom command"],
+    control_id: "commands-message-menu",
+    disclosures: &[COMMANDS_EDITOR_DISCLOSURE],
+};
+
 const CUSTOM_COMMAND_IMPORT_EXPORT: SettingDescriptor = SettingDescriptor {
     id: "commands.import-export",
     label: "Import and export custom commands",
@@ -128,6 +136,7 @@ const CUSTOM_COMMAND_IMPORT_EXPORT: SettingDescriptor = SettingDescriptor {
 pub const COMMANDS_CUSTOM_SETTINGS: &[SettingDescriptor] = &[
     CUSTOM_COMMAND_TRIGGER,
     CUSTOM_COMMAND_RESPONSE,
+    CUSTOM_COMMAND_MESSAGE_MENU,
     CUSTOM_COMMAND_IMPORT_EXPORT,
 ];
 
@@ -170,6 +179,7 @@ impl CommandEditorField {
 struct CommandEditorState {
     trigger: String,
     response: String,
+    show_in_message_menu: bool,
     import_export_json: String,
     import_export_json_dirty: bool,
     editing_id: Option<String>,
@@ -497,6 +507,35 @@ fn render_custom_commands_body<T: 'static>(
                 .child(setting_target(
                     CUSTOM_COMMAND_RESPONSE,
                     render_command_input(CommandEditorField::Response, cx),
+                ))
+                .child(setting_target(
+                    CUSTOM_COMMAND_MESSAGE_MENU,
+                    setting_row_with_enabled(
+                        CUSTOM_COMMAND_MESSAGE_MENU.id,
+                        CUSTOM_COMMAND_MESSAGE_MENU.label,
+                        Some(
+                            "Right-click a message to run it. {1+} is the selected text or the whole message; {user.name}, {msg.text}, {msg.id} and {input.text} also work.",
+                        ),
+                        labelled_toggle(
+                            CUSTOM_COMMAND_MESSAGE_MENU.control_id,
+                            CUSTOM_COMMAND_MESSAGE_MENU.label,
+                            editor.show_in_message_menu,
+                            cx,
+                            |show, cx| {
+                                update_editor(|editor| {
+                                    editor.show_in_message_menu = show;
+                                    editor.status = None;
+                                });
+                                cx.notify();
+                            },
+                        ),
+                        false,
+                        None,
+                        stacked,
+                        SettingsMetrics::ROW_CONTROL_WIDTH,
+                        true,
+                        true,
+                    ),
                 ))
                 .child(render_editor_footer(
                     div().flex().flex_wrap().gap_2().items_center(),
@@ -1015,6 +1054,7 @@ fn save_editor_command(expected_generation: u64) {
         name: trigger,
         response,
         enabled,
+        show_in_message_menu: editor.show_in_message_menu,
     };
 
     let status = if editor.editing_id.is_some() {
@@ -1045,6 +1085,7 @@ fn set_editor_for_command(command: CustomCommand) {
     set_command_editor_state(CommandEditorState {
         trigger: normalize_single_line_text(&command.name),
         response: normalize_single_line_text(&command.response),
+        show_in_message_menu: command.show_in_message_menu,
         import_export_json: previous.import_export_json,
         import_export_json_dirty: previous.import_export_json_dirty,
         editing_id: Some(command.id),
@@ -1076,6 +1117,7 @@ fn recovered_command_editor_from(
         .map(|command| CommandEditorState {
             trigger: normalize_single_line_text(&command.name),
             response: normalize_single_line_text(&command.response),
+            show_in_message_menu: command.show_in_message_menu,
             editing_id: Some(command.id.clone()),
             ..CommandEditorState::default()
         })
@@ -1119,6 +1161,7 @@ mod tests {
             name: name.to_string(),
             response: response.to_string(),
             enabled: true,
+            show_in_message_menu: true,
         }
     }
 
@@ -1127,6 +1170,7 @@ mod tests {
         let previous = CommandEditorState {
             trigger: "partial".to_string(),
             response: "partial".to_string(),
+            show_in_message_menu: false,
             import_export_json: "unsaved".to_string(),
             import_export_json_dirty: true,
             editing_id: Some("two".to_string()),
@@ -1143,6 +1187,7 @@ mod tests {
         assert_eq!(recovered.editing_id.as_deref(), Some("two"));
         assert_eq!(recovered.trigger, "/two");
         assert_eq!(recovered.response, "second");
+        assert!(recovered.show_in_message_menu);
         assert!(recovered.import_export_json.is_empty());
         assert!(!recovered.import_export_json_dirty);
         assert!(recovered.focused.is_none());

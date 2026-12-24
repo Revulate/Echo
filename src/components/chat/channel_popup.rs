@@ -195,6 +195,15 @@ pub fn show_in_open_popup(channel: &str, message_id: Option<&str>, cx: &mut App)
         .is_ok()
 }
 
+/// The text in the message input of the popup a request belongs to.
+pub fn popup_draft(source_split_id: Option<SplitId>, channel: &str, cx: &App) -> Option<String> {
+    let popup = entry_for_request(&POPUP_HANDLES.lock_or_recover(), source_split_id, channel)?
+        .popup
+        .upgrade()?;
+    let input = popup.read(cx).input.as_ref()?;
+    Some(input.read(cx).value().to_string())
+}
+
 fn popup_header_tooltip_source(popup_id: u64) -> String {
     format!("popup-header-stream-info-{popup_id}")
 }

@@ -976,6 +976,17 @@ impl ContextMenu {
         }
     }
 
+    /// The chat text whose "Copy selection" entry is part of this menu.
+    fn selected_chat_text(&self) -> Option<&str> {
+        let ContextMenuType::Composite(sections) = &self.state.menu_type else {
+            return None;
+        };
+        sections.iter().find_map(|section| match section {
+            ContextMenuType::Selection { text } => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
     fn build_selection_menu(&self, text: &str) -> Vec<ContextMenuItem> {
         let text = text.to_string();
 
@@ -1187,6 +1198,14 @@ impl ContextMenu {
             })
             .with_icon("icons/corner-down-right.svg"),
         ]);
+
+        if !is_whisper && allow_remote_actions {
+            let command_items = message_command_items(message, self.selected_chat_text());
+            if !command_items.is_empty() {
+                items.push(ContextMenuItem::divider());
+                items.push(ContextMenuItem::submenu("Execute command", command_items));
+            }
+        }
 
         let mut moderation_items = Vec::new();
         if !is_whisper
@@ -1943,6 +1962,36 @@ fn configured_message_mod_action_items(message: &MessageMenuTarget) -> Vec<Conte
     }
 
     items
+}
+
+/// The custom commands the user put in the message menu.
+fn message_command_items(
+    message: &MessageMenuTarget,
+    selection: Option<&str>,
+) -> Vec<ContextMenuItem> {
+    backend::settings::get_custom_commands()
+        .into_iter()
+        .filter(|command| command.enabled && command.show_in_message_menu)
+        .map(|command| {
+            let pending = backend::ui_actions::PendingMessageCommand {
+                channel: message.channel.clone(),
+                source_split_id: message.source_split_id,
+                response: command.response,
+                message: backend::commands::CommandMessage {
+                    sender: message.sender.clone(),
+                    display_name: message.display_name.clone(),
+                    user_id: message.user_id.clone(),
+                    message_id: message.message_id.clone(),
+                    text: message.content.clone(),
+                    selection: selection.map(str::to_string),
+                    draft: String::new(),
+                },
+            };
+            ContextMenuItem::action(command.name, move || {
+                backend::ui_actions::push_pending_message_command(pending.clone());
+            })
+        })
+        .collect()
 }
 
 /// Pin durations offered in the message menu; `None` is the rest of the stream.

@@ -63,7 +63,7 @@ impl CommandResult {
     }
 }
 
-pub use custom::expand_custom_command;
+pub use custom::{CommandMessage, expand_command_on_message, expand_custom_command};
 pub use local::{
     StreamPlayer, launch_stream_player, strip_logfile_relaunch_env, validate_streamlink_extra_args,
 };

@@ -471,6 +471,36 @@ pub fn send_message_or_command_from_draft_async(
     message: String,
     origin: Option<SendDraftOrigin>,
 ) {
+    let command_channel = channel.clone();
+    submit_message_or_command(channel, origin, async move {
+        Ok(
+            crate::backend::commands::expand_custom_command(&command_channel, &message)
+                .await
+                .unwrap_or(message),
+        )
+    });
+}
+
+/// Run a custom command's `response` on a chat message picked in its menu.
+pub fn run_command_on_message(
+    channel: String,
+    response: String,
+    message: crate::backend::commands::CommandMessage,
+) {
+    let command_channel = channel.clone();
+    submit_message_or_command(channel, None, async move {
+        crate::backend::commands::expand_command_on_message(&response, &command_channel, &message)
+            .await
+    });
+}
+
+/// Run `text` as a built-in command, or send it as a message. An `Err` is
+/// reported instead of being sent.
+fn submit_message_or_command(
+    channel: String,
+    origin: Option<SendDraftOrigin>,
+    text: impl Future<Output = Result<String, &'static str>> + Send + 'static,
+) {
     let mut completion = ComposerSendCompletion::new(&channel, "Command", origin);
     if let Err(error) = crate::bench::reject_live_outbound_user_action("chat submission") {
         crate::log_irc!(warn, "{error}");
@@ -480,9 +510,13 @@ pub fn send_message_or_command_from_draft_async(
     let moderation_auth = crate::backend::auth::capture_authenticated_user_resource();
     let send_auth = moderation_auth.clone();
     RUNTIME.spawn(async move {
-        let message = crate::backend::commands::expand_custom_command(&channel, &message)
-            .await
-            .unwrap_or(message);
+        let message = match text.await {
+            Ok(message) => message,
+            Err(error) => {
+                completion.failed(&error.into());
+                return;
+            }
+        };
         let message = with_emoji_shortcodes(&channel, message);
         let (result, moderation) = match crate::backend::commands::helix::execute_typed_moderation_command(
             &channel,

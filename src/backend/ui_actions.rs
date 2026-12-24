@@ -617,6 +617,28 @@ pub struct PendingFollowedChannelOpen {
 }
 static PENDING_COMPOSER_EDITS: LazyLock<RwLock<Vec<PendingComposerEdit>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
+static PENDING_MESSAGE_COMMANDS: LazyLock<RwLock<Vec<PendingMessageCommand>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+/// A custom command picked in a message's menu. EchoApp adds the draft of the
+/// composer it came from.
+#[derive(Clone)]
+pub struct PendingMessageCommand {
+    pub channel: String,
+    pub source_split_id: Option<SplitId>,
+    pub response: String,
+    pub message: crate::backend::commands::CommandMessage,
+}
+
+pub fn push_pending_message_command(command: PendingMessageCommand) {
+    enqueue(&PENDING_MESSAGE_COMMANDS, command);
+    crate::managers::frame_rate_controller::record_activity();
+}
+
+pub fn drain_pending_message_commands() -> Vec<PendingMessageCommand> {
+    drain(&PENDING_MESSAGE_COMMANDS)
+}
+
 static PENDING_REOPEN_CLOSED_TAB: AtomicUsize = AtomicUsize::new(0);
 static PENDING_BULK_TAB_CLOSES: LazyLock<RwLock<Vec<PendingBulkTabClose>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));

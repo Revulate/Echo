@@ -305,6 +305,7 @@ pub struct ImportedCommand {
     /// Trigger, usually with its leading slash (`/hello`).
     pub name: String,
     pub text: String,
+    pub show_in_message_menu: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1259,7 +1260,6 @@ fn parse_mod_buttons(plan: &mut ImportPlan, moderation: Option<&Value>) {
 fn parse_commands(plan: &mut ImportPlan, commands: Option<&Value>) {
     let group = ImportGroup::Commands;
     let what = "Command";
-    let mut context_menu = 0usize;
     let items: &[Value] = match commands {
         None | Some(Value::Null) => &[],
         Some(Value::Array(items)) => items,
@@ -1283,22 +1283,11 @@ fn parse_commands(plan: &mut ImportPlan, commands: Option<&Value>) {
             plan.skip(group, name, "has no text to send");
             continue;
         }
-        if flag(entry, "showInMsgContextMenu", false) {
-            context_menu += 1;
-        }
         plan.commands.push(ImportedCommand {
             name: name.to_string(),
             text: text.to_string(),
+            show_in_message_menu: flag(entry, "showInMsgContextMenu", false),
         });
-    }
-    if context_menu > 0 {
-        plan.note(
-            group,
-            format!(
-                "Echo has no message context-menu commands, so {context_menu} command(s) shown \
-                 there in Chatterino run from the input box only."
-            ),
-        );
     }
 }
 
@@ -2393,9 +2382,15 @@ mod tests {
         let names: Vec<_> = plan.commands.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["/hello", "!dance"]);
         assert_eq!(plan.commands[0].text, "Hello {1}!");
+        let in_menu: Vec<_> = plan
+            .commands
+            .iter()
+            .map(|c| c.show_in_message_menu)
+            .collect();
+        assert_eq!(in_menu, [true, false]);
         assert_eq!(skipped_reason(&plan, "/empty"), "has no text to send");
         assert_eq!(skipped_reason(&plan, "Command #3"), "has no trigger");
-        assert_eq!(plan.notes_for(ImportGroup::Commands).count(), 1);
+        assert_eq!(plan.notes_for(ImportGroup::Commands).count(), 0);
     }
 
     #[test]

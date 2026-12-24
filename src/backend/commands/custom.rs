@@ -1,4 +1,20 @@
+use crate::backend::mod_buttons::ModButtonContext;
 use echo_core::commands::{TemplatePart, argument_index, match_trigger, template_parts};
+
+/// The chat message a command from the message menu runs on. A typed command
+/// has none, which leaves every value empty.
+#[derive(Clone, Default)]
+pub struct CommandMessage {
+    pub sender: String,
+    pub display_name: String,
+    pub user_id: String,
+    pub message_id: String,
+    pub text: String,
+    /// The selected chat text, which `{1}` and `{1+}` use in place of `text`.
+    pub selection: Option<String>,
+    /// The composer's draft at the time of the click.
+    pub draft: String,
+}
 
 pub async fn expand_custom_command(channel: &str, input: &str) -> Option<String> {
     let input = input.trim();
@@ -20,17 +36,51 @@ pub async fn expand_custom_command(channel: &str, input: &str) -> Option<String>
         .filter(|command| command.enabled)
         .find_map(|command| match_trigger(command, input).map(|args| (command, args)))?;
 
-    Some(resolve_placeholders(command.0.response.as_str(), channel, command.1).await)
+    Some(
+        resolve_placeholders(
+            command.0.response.as_str(),
+            channel,
+            command.1,
+            &CommandMessage::default(),
+        )
+        .await,
+    )
 }
 
-async fn resolve_placeholders(template: &str, channel: &str, args: &str) -> String {
+/// The text a command's `response` stands for on `message`, or why it cannot
+/// be sent. The caller sends it without looking for custom commands again.
+pub async fn expand_command_on_message(
+    response: &str,
+    channel: &str,
+    message: &CommandMessage,
+) -> Result<String, &'static str> {
+    let args = message.selection.as_deref().unwrap_or(&message.text);
+    let text = resolve_placeholders(response, channel, args, message).await;
+    if text.trim().is_empty() {
+        return Err("The command has no text for this message.");
+    }
+    // Someone else wrote the message, so it may fill in a command but never
+    // choose one.
+    let first_word = |text: &str| text.split_whitespace().next().map(str::to_string);
+    if text.trim_start().starts_with('/') && first_word(&text) != first_word(response) {
+        return Err("The message's text would have run as a command.");
+    }
+    Ok(text)
+}
+
+async fn resolve_placeholders(
+    template: &str,
+    channel: &str,
+    args: &str,
+    message: &CommandMessage,
+) -> String {
     let args: Vec<&str> = args.split_whitespace().collect();
     let mut output = String::with_capacity(template.len());
     for part in template_parts(template) {
         match part {
             TemplatePart::Text(text) => output.push_str(text),
             TemplatePart::Placeholder { raw, key, alt } => {
-                match resolve_placeholder(key, alt, channel, &args).await {
+                match resolve_placeholder(key, alt, channel, &args, message).await {
                     Some(value) => output.push_str(&value),
                     None => output.push_str(raw),
                 }
@@ -45,7 +95,15 @@ async fn resolve_placeholder(
     alt_text: &str,
     channel: &str,
     args: &[&str],
+    message: &CommandMessage,
 ) -> Option<String> {
+    let or_alt = |value: &str| {
+        if value.is_empty() {
+            alt_text.to_string()
+        } else {
+            value.replace(['\r', '\n'], " ")
+        }
+    };
     if let Some((index, to_end)) = argument_index(key) {
         let value = if to_end {
             args.get(index..).unwrap_or_default().join(" ")
@@ -89,7 +147,18 @@ async fn resolve_placeholder(
                 .filter(|game| !game.is_empty())
                 .unwrap_or_else(|| alt_text.to_string()),
         ),
-        _ => None,
+        "input.text" => Some(or_alt(&message.draft)),
+        _ => ModButtonContext {
+            username: &message.sender,
+            user_display_name: &message.display_name,
+            user_id: &message.user_id,
+            message_id: &message.message_id,
+            message_text: &message.text,
+            channel: channel.trim_start_matches('#'),
+            ..ModButtonContext::default()
+        }
+        .value(key)
+        .map(or_alt),
     }
 }
 

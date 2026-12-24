@@ -2,7 +2,13 @@
 //! and channel/stream placeholders, fallbacks, disabled commands, built-in command
 //! protection and word-boundary matching.
 
+#[allow(dead_code)] // commands only read placeholder values from it
+#[path = "../../../src/backend/mod_buttons.rs"]
+mod mod_buttons;
+
 mod backend {
+    pub(crate) use crate::mod_buttons;
+
     #[derive(Clone)]
     pub struct StreamInfo {
         pub title: String,
@@ -100,30 +106,35 @@ fn main() {
             name: "/hello".to_string(),
             response: "Hello {1+} from {channel.name}".to_string(),
             enabled: true,
+            show_in_message_menu: false,
         },
         backend::settings::CustomCommand {
             id: "disabled".to_string(),
             name: "/disabled".to_string(),
             response: "hidden".to_string(),
             enabled: false,
+            show_in_message_menu: false,
         },
         backend::settings::CustomCommand {
             id: "builtin".to_string(),
             name: "/ban".to_string(),
             response: "must not expand".to_string(),
             enabled: true,
+            show_in_message_menu: false,
         },
         backend::settings::CustomCommand {
             id: "dynamic".to_string(),
             name: "!info".to_string(),
             response: "{my.name}:{channel.id}:{stream.title}:{stream.game}:{{:{9}".to_string(),
             enabled: true,
+            show_in_message_menu: false,
         },
         backend::settings::CustomCommand {
             id: "fallback".to_string(),
             name: "!fallback".to_string(),
-            response: "{channel}:{channel.id;no-id}:{stream.title;offline}:{stream.game;no-game}:{unknown;literal}".to_string(),
+            response: "{channel}:{channel.id;no-id}:{stream.title;offline}:{stream.game;no-game}:{user.name;no-user}{input.text}:{unknown;literal}".to_string(),
             enabled: true,
+            show_in_message_menu: false,
         },
     ]);
 
@@ -161,8 +172,52 @@ fn main() {
     ));
     assert_eq!(
         fallback.as_deref(),
-        Some("missing:no-id:offline:no-game:{unknown;literal}")
+        Some("missing:no-id:offline:no-game:no-user:{unknown;literal}")
     );
+
+    let on_message = |response: &str, text: &str, selection: Option<&str>| {
+        block_on(backend::commands::custom::expand_command_on_message(
+            response,
+            "#SomeChannel",
+            &backend::commands::custom::CommandMessage {
+                sender: "viewer".to_string(),
+                display_name: "Viewer".to_string(),
+                user_id: "42".to_string(),
+                message_id: "m1".to_string(),
+                text: text.to_string(),
+                selection: selection.map(str::to_string),
+                draft: "my draft".to_string(),
+            },
+        ))
+    };
+    for (response, text, selection, expected) in [
+        (
+            "/w {user.name} {msg.id} {input.text}",
+            "hi",
+            None,
+            Ok("/w viewer m1 my draft"),
+        ),
+        ("!quote {1+}", "one two", None, Ok("!quote one two")),
+        ("!quote {1+}", "one two", Some("two"), Ok("!quote two")),
+        // Placeholders and line breaks in chat text stay text.
+        (
+            "!quote {msg.text}",
+            "{channel.name}\n{1}",
+            None,
+            Ok("!quote {channel.name} {1}"),
+        ),
+        ("{1+}", "/ban viewer", None, Err(())),
+        ("/{1+}", "ban viewer", None, Err(())),
+        ("{msg.text}", "", None, Err(())),
+    ] {
+        assert_eq!(
+            on_message(response, text, selection)
+                .as_deref()
+                .map_err(|_| ()),
+            expected,
+            "{response} on {text}"
+        );
+    }
 
     println!("{FIXTURE_HEADER}");
     print_smoke_rows(
@@ -211,7 +266,7 @@ fn print_smoke_rows(
     assert_fixture(
         "custom_command_fallback_placeholders",
         fallback.unwrap_or("none"),
-        "missing:no-id:offline:no-game:{unknown;literal}",
+        "missing:no-id:offline:no-game:no-user:{unknown;literal}",
     );
 }
 

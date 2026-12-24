@@ -9,7 +9,7 @@ use super::{
 use crate::backend;
 use crate::backend::lock_utils::MutexExt;
 use crate::components::chat::ChatInputRenderer;
-use crate::components::chat::channel_popup::{ComposerRequest, send_to_popup_input};
+use crate::components::chat::channel_popup::{ComposerRequest, popup_draft, send_to_popup_input};
 use crate::state::SplitId;
 use gpui::*;
 
@@ -40,6 +40,7 @@ impl EchoApp {
         processed |= self.drain_open_login_request(cx);
         processed |= self.drain_composer_edits(cx);
         processed |= self.drain_message_composer_inserts(cx);
+        processed |= self.drain_message_commands(cx);
         processed |= self.process_picker_actions(cx);
         processed |= self.drain_confirmed_file_uploads(cx);
         processed |= self.drain_completed_sends(cx);
@@ -211,6 +212,34 @@ impl EchoApp {
                     "Inserted message text into matching composer draft"
                 );
             }
+        }
+
+        processed
+    }
+
+    /// Run custom commands picked in a message menu, with the draft of the
+    /// composer next to that message.
+    fn drain_message_commands(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut processed = false;
+        for mut command in backend::ui_actions::drain_pending_message_commands() {
+            processed = true;
+            let split_id = command.source_split_id.or_else(|| {
+                let app_state = self.app_state.read(cx);
+                let (tab_index, path, _) =
+                    find_open_tab_channel_target(app_state, &command.channel)?;
+                app_state.tabs[tab_index].layout.split_id_at_path(&path)
+            });
+            let draft = split_id.and_then(|split_id| {
+                self.chat_input_renderer
+                    .read(cx)
+                    .input_manager
+                    .draft(split_id)
+                    .cloned()
+            });
+            command.message.draft = draft
+                .or_else(|| popup_draft(command.source_split_id, &command.channel, cx))
+                .unwrap_or_default();
+            backend::run_command_on_message(command.channel, command.response, command.message);
         }
 
         processed
