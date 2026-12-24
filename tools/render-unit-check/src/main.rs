@@ -183,6 +183,26 @@ fn print_ascii_art_fixtures() {
         art_kind_name(ascii_art::classify(&"/\\".repeat(24))),
         "twitch-wrapped",
     );
+    for (name, text) in [
+        ("ascii_repeated_letters", "A".repeat(60)),
+        (
+            "ascii_repeated_letters_with_words",
+            format!("{} no way", "A".repeat(60)),
+        ),
+        ("ascii_repeated_non_latin_letters", "\u{314b}".repeat(60)),
+    ] {
+        assert_fixture(name, art_kind_name(ascii_art::classify(&text)), "none");
+    }
+    for (name, text) in [
+        ("ascii_repeated_punctuation", "=".repeat(60)),
+        ("ascii_repeated_symbols", "★".repeat(60)),
+    ] {
+        assert_fixture(
+            name,
+            art_kind_name(ascii_art::classify(&text)),
+            "twitch-wrapped",
+        );
+    }
     assert_fixture(
         "ascii_wide_split_reference_width",
         twitch_wrapped.layout_width(720.0).to_string(),

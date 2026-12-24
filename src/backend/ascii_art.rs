@@ -80,7 +80,7 @@ pub(crate) fn classify(text: &str) -> AsciiArtKind {
     }
 
     if total_chars >= MIN_TWITCH_WRAPPED_CHARS
-        && (has_special_density || has_ascii_structure_density || is_repetitive_line(text))
+        && (has_special_density || has_ascii_structure_density || is_repeated_symbol_line(text))
     {
         return AsciiArtKind::TwitchWrapped;
     }
@@ -93,6 +93,12 @@ fn is_art_character(character: char) -> bool {
     BOX_DRAWING.contains(&character)
         || BLOCK_CHARS.contains(&character)
         || matches!(character, '\u{2800}'..='\u{28ff}')
+}
+
+/// A single line of mostly one symbol. A long run of one letter or digit is a
+/// shout, not art, and keeps the chat font and the full width.
+fn is_repeated_symbol_line(text: &str) -> bool {
+    !text.trim_start().starts_with(char::is_alphanumeric) && is_repetitive_line(text)
 }
 
 fn is_repetitive_line(line: &str) -> bool {
