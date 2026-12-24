@@ -1,11 +1,11 @@
 //! Input element - Visual rendering for InputState
 //!
-//! Renders the text input with cursor, selection, and spell check underlines.
+//! Renders the text input with cursor, selection, and composition underline.
 
 use gpui::{
     Action, App, Bounds, CaretAffinity, ContentMask, Context, ElementInputHandler, Entity,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, Role, ShapedLine,
+    FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, Role, ShapedLine,
     StatefulInteractiveElement, Styled, TextAlign, TextRun, Window, accesskit, canvas, div, fill,
     point, px, size,
 };
@@ -28,7 +28,6 @@ struct PrepaintState {
     line: ShapedLine,
     selection_bounds: Vec<Bounds<Pixels>>,
     marked_underline_bounds: Vec<Bounds<Pixels>>,
-    spell_underline_bounds: Vec<Bounds<Pixels>>,
     cursor_bounds: Option<Bounds<Pixels>>,
     focus_handle: FocusHandle,
     state_entity: Entity<InputState>,
@@ -134,7 +133,6 @@ impl RenderOnce for Input {
         let is_disabled = self.disabled || state.is_disabled();
         let focus_handle = state.focus_handle().clone();
         let is_focused = focus_handle.is_focused(window);
-        let spell_check_ranges = state.spell_check_ranges().to_vec();
         let accessibility_label = self.accessibility_label;
 
         let state_entity = self.state.clone();
@@ -355,11 +353,6 @@ impl RenderOnce for Input {
             } else {
                 text_color
             };
-            let spell_ranges = if is_placeholder {
-                vec![]
-            } else {
-                spell_check_ranges
-            };
             let focus_handle_for_ime = focus_handle.clone();
 
             canvas(
@@ -436,22 +429,6 @@ impl RenderOnce for Input {
                         })
                         .unwrap_or_default();
 
-                    let spell_underline_bounds: Vec<Bounds<gpui::Pixels>> = spell_ranges
-                        .iter()
-                        .filter(|_| exact_interaction_geometry)
-                        .flat_map(|range| {
-                            line.visual_spans_for_range(range.clone())
-                                .into_iter()
-                                .map(|span| {
-                                    let underline_y = text_top + line_height_px - px(2.0);
-                                    Bounds {
-                                        origin: point(text_left + span.start, underline_y),
-                                        size: size(span.end - span.start, px(1.5)),
-                                    }
-                                })
-                        })
-                        .collect();
-
                     let marked_underline_bounds: Vec<Bounds<gpui::Pixels>> = marked_range
                         .as_ref()
                         .filter(|range| {
@@ -503,7 +480,6 @@ impl RenderOnce for Input {
                         line,
                         selection_bounds,
                         marked_underline_bounds,
-                        spell_underline_bounds,
                         cursor_bounds,
                         focus_handle: focus_handle_for_ime.clone(),
                         state_entity: state_entity.clone(),
@@ -524,17 +500,8 @@ impl RenderOnce for Input {
                             cx,
                         );
 
-                        let spell_underline_color = Hsla {
-                            h: 0.0,
-                            s: 0.8,
-                            l: 0.5,
-                            a: 1.0,
-                        };
                         for underline_bounds in &prepaint.marked_underline_bounds {
                             window.paint_quad(fill(*underline_bounds, colors::accent()));
-                        }
-                        for underline_bounds in &prepaint.spell_underline_bounds {
-                            window.paint_quad(fill(*underline_bounds, spell_underline_color));
                         }
 
                         if let Some(cursor_bounds) = prepaint.cursor_bounds {

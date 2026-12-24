@@ -103,9 +103,6 @@ pub struct InputState {
     pointer_selection_anchor: Option<usize>,
     /// How far the text is scrolled left so the caret stays inside the box.
     scroll_x: Pixels,
-
-    /// Ranges of misspelled words (byte offsets)
-    pub(crate) spell_check_ranges: Vec<Range<usize>>,
 }
 
 impl EventEmitter<InputEvent> for InputState {}
@@ -174,7 +171,6 @@ impl InputState {
             pointer_layout: None,
             pointer_selection_anchor: None,
             scroll_x: px(0.0),
-            spell_check_ranges: Vec::new(),
         }
     }
 
@@ -1026,10 +1022,6 @@ impl InputState {
 
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
-    }
-
-    pub fn spell_check_ranges(&self) -> &[Range<usize>] {
-        &self.spell_check_ranges
     }
 }
 
