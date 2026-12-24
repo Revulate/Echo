@@ -558,6 +558,7 @@ pub fn shutdown() {
     crate::backend::settings::save_settings();
     crate::backend::settings::flush_settings_saves(std::time::Duration::from_secs(3));
     crate::state::emote_preferences::flush_preferences_saves(std::time::Duration::from_secs(3));
+    crate::backend::sounds::flush_sound_saves(std::time::Duration::from_secs(3));
     crate::log_ui!(
         info,
         elapsed_ms = settings_start.elapsed().as_millis(),

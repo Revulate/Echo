@@ -628,6 +628,84 @@ pub struct SoundStore {
     /// The file on disk failed to load and could not be copied aside, so it
     /// must not be overwritten yet.
     overwrite_blocked: AtomicBool,
+    /// Settings changed since the last successful write.
+    unsaved: AtomicBool,
+}
+
+/// How long the save worker waits after a change for further ones, so
+/// dragging a volume slider ends in one write.
+const SOUND_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
+
+enum SoundSaveRequest {
+    Save,
+    Flush(mpsc::Sender<()>),
+}
+
+/// The save worker's queue, started by the first save. `None` when its thread
+/// could not start; saves then write where they are made.
+static SOUND_SAVE_TX: OnceLock<Option<crossbeam_channel::Sender<SoundSaveRequest>>> =
+    OnceLock::new();
+
+/// One queued request is enough: the worker writes the settings as they are
+/// when it runs, so a save that finds the queue full is covered by it.
+fn request_sound_save() {
+    let tx = SOUND_SAVE_TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        std::thread::Builder::new()
+            .name("sound-settings-save".into())
+            .spawn(move || {
+                sound_save_worker(&rx, SOUND_SAVE_DEBOUNCE, || SOUND_STORE.write_unsaved());
+            })
+            .inspect_err(|error| {
+                crate::log_persist!(warn, "Could not start the sound settings writer: {error}");
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    match tx {
+        Some(tx) => {
+            let _ = tx.try_send(SoundSaveRequest::Save);
+        }
+        None => SOUND_STORE.write_unsaved(),
+    }
+}
+
+fn sound_save_worker(
+    rx: &crossbeam_channel::Receiver<SoundSaveRequest>,
+    debounce: Duration,
+    write: impl Fn(),
+) {
+    while let Ok(mut request) = rx.recv() {
+        while matches!(request, SoundSaveRequest::Save) {
+            match rx.recv_timeout(debounce) {
+                Ok(next) => request = next,
+                Err(_) => break,
+            }
+        }
+        write();
+        if let SoundSaveRequest::Flush(ack) = request {
+            let _ = ack.send(());
+        }
+    }
+}
+
+/// Write sound settings that are still waiting for the save worker. Returns at
+/// once when nothing was changed in this run.
+pub fn flush_sound_saves(timeout: Duration) {
+    let Some(Some(tx)) = SOUND_SAVE_TX.get() else {
+        return;
+    };
+    let started = Instant::now();
+    let (ack_tx, ack_rx) = mpsc::channel();
+    if tx
+        .send_timeout(SoundSaveRequest::Flush(ack_tx), timeout)
+        .is_err()
+        || ack_rx
+            .recv_timeout(timeout.saturating_sub(started.elapsed()))
+            .is_err()
+    {
+        crate::log_persist!(warn, "Timed out writing the sound settings");
+    }
 }
 
 impl SoundStore {
@@ -664,6 +742,7 @@ impl SoundStore {
             settings: RwLock::new(settings),
             file_path,
             overwrite_blocked: AtomicBool::new(overwrite_blocked),
+            unsaved: AtomicBool::new(false),
         }
     }
 
@@ -672,26 +751,45 @@ impl SoundStore {
         self.settings.read_or_recover().clone()
     }
 
-    /// Save settings to disk
+    /// Hand changed settings to the save worker, so no caller waits for the disk.
     fn save(&self) {
         if crate::bench::ui_fixture::should_suppress_persistence() {
             return;
         }
+        self.unsaved.store(true, Ordering::Release);
+        request_sound_save();
+    }
+
+    /// Write the current settings if they changed since the last write. A
+    /// failed write is tried again by the next save or flush.
+    fn write_unsaved(&self) {
+        if !self.unsaved.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        if !self.write_now() {
+            self.unsaved.store(true, Ordering::Release);
+        }
+    }
+
+    fn write_now(&self) -> bool {
         if self.overwrite_blocked.load(Ordering::Acquire) {
             if !crate::utils::preserve_unloadable_file(&self.file_path, "sound settings") {
-                return;
+                return false;
             }
             self.overwrite_blocked.store(false, Ordering::Release);
         }
         let settings = self.settings.read_or_recover().clone();
         match serde_json::to_string_pretty(&settings) {
-            Ok(content) => {
-                if let Err(e) = crate::config::atomic_write_json(&self.file_path, &content) {
+            Ok(content) => match crate::config::atomic_write_json(&self.file_path, &content) {
+                Ok(()) => true,
+                Err(e) => {
                     tracing::error!("Failed to save sound settings: {e}");
+                    false
                 }
-            }
+            },
             Err(e) => {
                 tracing::error!("Failed to serialize sound settings: {e}");
+                false
             }
         }
     }
@@ -916,8 +1014,11 @@ impl SoundStore {
 
     /// Set global volume
     pub fn set_global_volume(&self, volume: f32) {
-        self.settings.write_or_recover().global_volume = volume.clamp(0.0, 1.0);
-        self.save();
+        let volume = volume.clamp(0.0, 1.0);
+        if std::mem::replace(&mut self.settings.write_or_recover().global_volume, volume) != volume
+        {
+            self.save();
+        }
     }
 
     /// Set desktop notifications enabled
@@ -953,13 +1054,20 @@ impl SoundStore {
 
     /// Set event volume
     pub fn set_event_volume(&self, event_type: SoundEventType, volume: f32) {
-        self.settings
-            .write_or_recover()
-            .events
-            .entry(event_type)
-            .or_insert_with(|| event_type.default_settings())
-            .volume = volume.clamp(0.0, 1.0);
-        self.save();
+        let volume = volume.clamp(0.0, 1.0);
+        let previous = std::mem::replace(
+            &mut self
+                .settings
+                .write_or_recover()
+                .events
+                .entry(event_type)
+                .or_insert_with(|| event_type.default_settings())
+                .volume,
+            volume,
+        );
+        if previous != volume {
+            self.save();
+        }
     }
 }
 
@@ -979,11 +1087,65 @@ pub static SOUND_STORE: LazyLock<SoundStore> = LazyLock::new(SoundStore::new);
 #[cfg(test)]
 mod tests {
     use super::{
-        IdleClose, SOUND_OUTPUT_IDLE_CLOSE, SoundSettings, earliest, idle_close_decision,
-        normalize_sound_settings,
+        IdleClose, SOUND_OUTPUT_IDLE_CLOSE, SoundEventType, SoundSaveRequest, SoundSettings,
+        SoundStore, earliest, idle_close_decision, normalize_sound_settings, sound_save_worker,
     };
     use core::prelude::v1::test;
+    use std::path::PathBuf;
+    use std::sync::RwLock;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    fn store_at(file_path: PathBuf) -> SoundStore {
+        SoundStore {
+            settings: RwLock::new(SoundSettings::default()),
+            file_path,
+            overwrite_blocked: AtomicBool::new(false),
+            unsaved: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn rapid_sound_saves_end_in_one_write_of_the_last_value() {
+        let directory =
+            std::env::temp_dir().join(format!("echo-sound-save-{}", std::process::id()));
+        let store = store_at(directory.join("sounds.json"));
+        let writes = AtomicUsize::new(0);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                sound_save_worker(&rx, Duration::from_secs(30), || {
+                    writes.fetch_add(1, Ordering::Relaxed);
+                    store.write_unsaved();
+                });
+            });
+            for step in 0..=20 {
+                store.set_global_volume(step as f32 / 20.0);
+                let _ = tx.try_send(SoundSaveRequest::Save);
+            }
+            let (ack_tx, ack_rx) = mpsc::channel();
+            tx.send(SoundSaveRequest::Flush(ack_tx)).unwrap();
+            ack_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            drop(tx);
+        });
+        let saved: SoundSettings =
+            serde_json::from_str(&std::fs::read_to_string(&store.file_path).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(saved.global_volume, 1.0);
+        assert_eq!(writes.load(Ordering::Relaxed), 1);
+        assert!(!store.unsaved.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn an_unchanged_volume_is_not_saved() {
+        let store = store_at(PathBuf::from("unused-sounds.json"));
+        store.set_global_volume(SoundSettings::default().global_volume);
+        store.set_event_volume(SoundEventType::Raid, 0.8);
+        assert!(!store.unsaved.load(Ordering::Relaxed));
+        store.set_event_volume(SoundEventType::Raid, 0.4);
+        assert!(store.unsaved.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn idle_output_closes_only_after_the_deadline_and_once_silent() {

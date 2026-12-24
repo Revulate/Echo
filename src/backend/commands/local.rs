@@ -298,6 +298,7 @@ pub async fn cmd_debug_relaunch_with_logfile(args: &str) -> CommandResult {
     );
 
     crate::config::flush_tab_saves(std::time::Duration::from_secs(2));
+    crate::backend::sounds::flush_sound_saves(std::time::Duration::from_secs(2));
     match command.spawn() {
         Ok(_) => {
             std::process::exit(0);
