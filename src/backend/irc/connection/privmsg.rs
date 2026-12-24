@@ -22,18 +22,21 @@ pub(super) fn reply_thread_has_current_user_participation(
         .iter_recent(PARTICIPATED_REPLY_SCAN_LIMIT)
         .any(|message| {
             let row_reply = message.reply.as_ref();
-            let in_thread = message.id.as_ref() == root_id
-                || row_reply.is_some_and(|row_reply| row_reply.root_id() == root_id);
+            let in_thread = || {
+                message.id.as_ref() == root_id
+                    || row_reply.is_some_and(|row_reply| row_reply.root_id() == root_id)
+            };
+            // Logins first: they differ in length on most rows, while the ids
+            // are equally long and would each be compared in full.
             if message.sender.eq_ignore_ascii_case(username) {
-                in_thread
+                in_thread()
                     || message.id == reply.parent_msg_id
                     || row_reply
                         .is_some_and(|row_reply| row_reply.parent_msg_id == reply.parent_msg_id)
             } else {
-                in_thread
-                    && row_reply.is_some_and(|row_reply| {
-                        row_reply.parent_user_login.eq_ignore_ascii_case(username)
-                    })
+                row_reply.is_some_and(|row_reply| {
+                    row_reply.parent_user_login.eq_ignore_ascii_case(username)
+                }) && in_thread()
             }
         })
 }
