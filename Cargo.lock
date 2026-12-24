@@ -4151,6 +4151,7 @@ name = "mod-button-check"
 version = "1.2.1"
 dependencies = [
  "check-support",
+ "echo-core",
  "serde",
 ]
 

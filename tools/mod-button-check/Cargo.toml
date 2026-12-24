@@ -8,4 +8,5 @@ publish = false
 
 [dependencies]
 check-support.workspace = true
+echo-core.workspace = true
 serde.workspace = true

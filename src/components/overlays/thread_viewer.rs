@@ -1703,6 +1703,7 @@ fn render_thread_message(idx: usize, msg: &ChatMessage, is_root: bool) -> impl I
         content: msg.content.to_string(),
         sender: msg.sender.to_string(),
         display_name: msg.display_name.to_string(),
+        user_id: msg.user_id.as_deref().unwrap_or_default().to_string(),
         timestamp: msg.timestamp,
         channel: msg.channel.to_string(),
         source_split_id: None,

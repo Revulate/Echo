@@ -170,6 +170,11 @@ const MOD_VARIABLES: SettingDescriptor = SettingDescriptor {
         "{channel.name}",
         "{msg.id}",
         "{msg.text}",
+        "{user.id}",
+        "{channel.id}",
+        "{stream.title}",
+        "{stream.game}",
+        "{my.name}",
         "placeholder",
     ],
     control_id: "moderation-variables",
@@ -774,7 +779,13 @@ fn render_command_with_variables<T: 'static>(
                 .child(render_variable_row("{user.name}", "Target login"))
                 .child(render_variable_row("{channel.name}", "Channel"))
                 .child(render_variable_row("{msg.id}", "Message ID"))
-                .child(render_variable_row("{msg.text}", "Message text")),
+                .child(render_variable_row("{msg.text}", "Message text"))
+                .child(render_variable_row("{user.id}", "Target user ID"))
+                .child(render_variable_row("{channel.id}", "Channel ID"))
+                .child(render_variable_row("{stream.title}", "Stream title"))
+                .child(render_variable_row("{stream.game}", "Category"))
+                .child(render_variable_row("{my.name}", "Your login"))
+                .child(render_variable_row("{name;text}", "Text if empty")),
         ))
 }
 

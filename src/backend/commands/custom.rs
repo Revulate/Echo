@@ -1,4 +1,4 @@
-use echo_core::commands::match_trigger;
+use echo_core::commands::{TemplatePart, argument_index, match_trigger, template_parts};
 
 pub async fn expand_custom_command(channel: &str, input: &str) -> Option<String> {
     let input = input.trim();
@@ -26,68 +26,37 @@ pub async fn expand_custom_command(channel: &str, input: &str) -> Option<String>
 async fn resolve_placeholders(template: &str, channel: &str, args: &str) -> String {
     let args: Vec<&str> = args.split_whitespace().collect();
     let mut output = String::with_capacity(template.len());
-    let mut chars = template.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch != '{' {
-            output.push(ch);
-            continue;
-        }
-
-        if chars.peek() == Some(&'{') {
-            chars.next();
-            output.push('{');
-            continue;
-        }
-
-        let mut key = String::new();
-        let mut closed = false;
-        for next in chars.by_ref() {
-            if next == '}' {
-                closed = true;
-                break;
+    for part in template_parts(template) {
+        match part {
+            TemplatePart::Text(text) => output.push_str(text),
+            TemplatePart::Placeholder { raw, key, alt } => {
+                match resolve_placeholder(key, alt, channel, &args).await {
+                    Some(value) => output.push_str(&value),
+                    None => output.push_str(raw),
+                }
             }
-            key.push(next);
-        }
-
-        if !closed {
-            output.push('{');
-            output.push_str(&key);
-            break;
-        }
-
-        if let Some(value) = resolve_placeholder(&key, channel, &args).await {
-            output.push_str(&value);
-        } else {
-            output.push('{');
-            output.push_str(&key);
-            output.push('}');
         }
     }
-
     output
 }
 
-async fn resolve_placeholder(key: &str, channel: &str, args: &[&str]) -> Option<String> {
-    let (key, alt_text) = split_placeholder_key(key);
-
-    if let Some(index) = key.strip_suffix('+').and_then(parse_one_based_index) {
-        let joined = args.get(index..).unwrap_or_default().join(" ");
-        return Some(if joined.is_empty() {
+async fn resolve_placeholder(
+    key: &str,
+    alt_text: &str,
+    channel: &str,
+    args: &[&str],
+) -> Option<String> {
+    if let Some((index, to_end)) = argument_index(key) {
+        let value = if to_end {
+            args.get(index..).unwrap_or_default().join(" ")
+        } else {
+            args.get(index).copied().unwrap_or_default().to_string()
+        };
+        return Some(if value.is_empty() {
             alt_text.to_string()
         } else {
-            joined
+            value
         });
-    }
-
-    if let Some(index) = parse_one_based_index(key) {
-        return Some(
-            args.get(index)
-                .copied()
-                .filter(|value| !value.is_empty())
-                .unwrap_or(alt_text)
-                .to_string(),
-        );
     }
 
     match key {
@@ -122,15 +91,6 @@ async fn resolve_placeholder(key: &str, channel: &str, args: &[&str]) -> Option<
         ),
         _ => None,
     }
-}
-
-fn split_placeholder_key(key: &str) -> (&str, &str) {
-    key.split_once(';').unwrap_or((key, ""))
-}
-
-fn parse_one_based_index(value: &str) -> Option<usize> {
-    let parsed = value.parse::<usize>().ok()?;
-    parsed.checked_sub(1)
 }
 
 async fn channel_id(channel: &str) -> Option<String> {

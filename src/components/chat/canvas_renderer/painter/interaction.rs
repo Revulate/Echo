@@ -628,6 +628,7 @@ impl CanvasMessageList {
                     content,
                     sender: msg.sender.to_string(),
                     display_name: msg.display_name.to_string(),
+                    user_id: msg.user_id.as_deref().unwrap_or_default().to_string(),
                     timestamp: msg.timestamp,
                     channel: self.channel_name.clone(),
                     source_split_id: Some(self.source_split_id),
@@ -1054,14 +1055,18 @@ impl CanvasMessageList {
             icon: None,
             is_destructive: false,
         };
-        let resolved = button.resolve_with_context(crate::backend::mod_buttons::ModButtonContext {
-            username: &username,
-            user_display_name: &msg.display_name,
-            user_id: msg.user_id.as_deref().unwrap_or_default(),
-            message_id: &msg.id,
-            message_text: &msg.content,
-            channel: &channel,
-        });
+        let resolved = crate::backend::bridge::resolve_mod_button(
+            &button,
+            crate::backend::mod_buttons::ModButtonContext {
+                username: &username,
+                user_display_name: &msg.display_name,
+                user_id: msg.user_id.as_deref().unwrap_or_default(),
+                message_id: &msg.id,
+                message_text: &msg.content,
+                channel: &channel,
+                ..Default::default()
+            },
+        );
         crate::backend::send_message_or_command_async(channel, resolved);
     }
 

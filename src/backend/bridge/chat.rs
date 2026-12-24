@@ -1742,6 +1742,35 @@ pub async fn get_stream_info_async(channel: &str) -> Option<StreamInfo> {
     fetch_stream_info(channel).await
 }
 
+/// The command a moderation button runs on a message. The caller fills in the
+/// message's own values; the channel, stream and account ones come from what
+/// Echo already knows, so this never waits and may run on the UI thread.
+pub fn resolve_mod_button(
+    button: &crate::backend::mod_buttons::ModButtonConfig,
+    message: crate::backend::mod_buttons::ModButtonContext<'_>,
+) -> String {
+    let channel_id = get_channel_id_cached(message.channel).unwrap_or_default();
+    let my_name = crate::backend::settings::get_username().unwrap_or_default();
+    let my_id = crate::backend::auth::active_authenticated_user_id().unwrap_or_default();
+    let stream = LAST_STREAM_INFO
+        .get(&normalize_stream_status_channel(message.channel))
+        .map(|info| info.clone());
+    let (stream_title, stream_game) = stream.as_ref().map_or(("", ""), |info| {
+        (
+            info.title.as_str(),
+            info.game_name.as_deref().unwrap_or_default(),
+        )
+    });
+    button.resolve_with_context(crate::backend::mod_buttons::ModButtonContext {
+        channel_id: &channel_id,
+        my_name: &my_name,
+        my_id: &my_id,
+        stream_title,
+        stream_game,
+        ..message
+    })
+}
+
 /// Get channel ID from login name (checks cache first for O(1) lookup)
 /// Non-blocking version for use on UI thread
 pub fn get_channel_id_cached(channel: &str) -> Option<String> {

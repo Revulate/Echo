@@ -1,8 +1,14 @@
 //! Moderation button configuration
 //! Configurable buttons that appear on message hover when user is a moderator
 
+use echo_core::commands::{TemplatePart, argument_index, template_parts};
 use serde::{Deserialize, Serialize};
 
+const MESSAGE_ID_KEYS: &[&str] = &["msg.id", "msg-id", "msg_id", "message.id"];
+const MESSAGE_TEXT_KEYS: &[&str] = &["msg.text", "message", "message.text"];
+
+/// The values a button can use. Unknown ones are empty, which gives the
+/// placeholder's alternative text.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ModButtonContext<'a> {
     pub username: &'a str,
@@ -11,6 +17,33 @@ pub struct ModButtonContext<'a> {
     pub message_id: &'a str,
     pub message_text: &'a str,
     pub channel: &'a str,
+    pub channel_id: &'a str,
+    pub my_name: &'a str,
+    pub my_id: &'a str,
+    pub stream_title: &'a str,
+    pub stream_game: &'a str,
+}
+
+impl<'a> ModButtonContext<'a> {
+    /// The value of placeholder `key`, or `None` when no variable has that name.
+    fn value(&self, key: &str) -> Option<&'a str> {
+        Some(match key {
+            "user.name" | "user.login" | "user" => self.username,
+            "user.display_name" => self.user_display_name,
+            "user.id" => self.user_id,
+            key if MESSAGE_ID_KEYS.contains(&key) => self.message_id,
+            key if MESSAGE_TEXT_KEYS.contains(&key) => self.message_text,
+            "channel.name" | "channel.login" | "channel" => self.channel,
+            "channel.id" => self.channel_id,
+            "my.name" => self.my_name,
+            "my.id" => self.my_id,
+            "stream.title" => self.stream_title,
+            "stream.game" => self.stream_game,
+            // A button is clicked, not typed, so it has no arguments.
+            key if argument_index(key).is_some() => "",
+            _ => return None,
+        })
+    }
 }
 
 /// A configurable moderation button
@@ -19,9 +52,9 @@ pub struct ModButtonConfig {
     /// Display label (shown on hover tooltip)
     pub label: String,
     /// The command to execute (e.g., "/timeout {user} 60", "/ban {user}")
-    /// Supports the placeholders
-    /// {user.name}, {msg.id}, {msg.text}, and {channel.name}.
-    /// Echo also supports legacy {user} and {msg_id} placeholders.
+    /// Supports the placeholders of [`ModButtonContext`], such as {user.name},
+    /// {msg.id}, {msg.text} and {channel.name}, each with an optional
+    /// alternative text as in {stream.game;no category}.
     pub command: String,
     /// Optional custom icon path (if None, uses default icon)
     pub icon: Option<String>,
@@ -39,47 +72,33 @@ impl ModButtonConfig {
         })
     }
 
-    /// Resolve the command using the moderation button variables.
-    pub fn resolve_for_context(
-        &self,
-        username: &str,
-        message_id: &str,
-        message_text: &str,
-        channel: &str,
-    ) -> String {
-        self.resolve_with_context(ModButtonContext {
-            username,
-            message_id,
-            message_text,
-            channel,
-            ..ModButtonContext::default()
-        })
-    }
-
+    /// Resolve the command in one pass, so chat text that contains `{…}` is
+    /// passed on as it was written.
     pub fn resolve_with_context(&self, context: ModButtonContext<'_>) -> String {
-        self.command
-            .replace("{user.name}", context.username)
-            .replace("{user.login}", context.username)
-            .replace("{user.display_name}", context.user_display_name)
-            .replace("{user.id}", context.user_id)
-            .replace("{msg.id}", context.message_id)
-            .replace("{msg.text}", context.message_text)
-            .replace("{message.id}", context.message_id)
-            .replace("{message.text}", context.message_text)
-            .replace("{channel.name}", context.channel)
-            .replace("{channel.login}", context.channel)
-            .replace("{user}", context.username)
-            .replace("{msg_id}", context.message_id)
+        let mut output = String::with_capacity(self.command.len());
+        for part in template_parts(&self.command) {
+            output.push_str(match part {
+                TemplatePart::Text(text) => text,
+                TemplatePart::Placeholder { raw, key, alt } => match context.value(key) {
+                    Some("") => alt,
+                    Some(value) => value,
+                    None => raw,
+                },
+            });
+        }
+        output
     }
 
     /// Return true when this button requires message-specific context that is
     /// unavailable from a plain user card.
     pub fn requires_message_context(&self) -> bool {
-        self.command.contains("{msg.id}")
-            || self.command.contains("{msg_id}")
-            || self.command.contains("{msg.text}")
-            || self.command.contains("{message.id}")
-            || self.command.contains("{message.text}")
+        template_parts(&self.command).any(|part| {
+            matches!(
+                part,
+                TemplatePart::Placeholder { key, .. }
+                    if MESSAGE_ID_KEYS.contains(&key) || MESSAGE_TEXT_KEYS.contains(&key)
+            )
+        })
     }
 }
 

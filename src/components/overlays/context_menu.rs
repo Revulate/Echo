@@ -176,6 +176,8 @@ pub struct MessageMenuTarget {
     pub content: String,
     pub sender: String,
     pub display_name: String,
+    /// The sender's Twitch user ID, empty when unknown.
+    pub user_id: String,
     pub timestamp: i64,
     pub channel: String,
     pub source_split_id: Option<SplitId>,
@@ -1064,6 +1066,7 @@ impl ContextMenu {
             content,
             sender,
             display_name,
+            user_id: _,
             timestamp,
             channel,
             source_split_id,
@@ -1190,8 +1193,7 @@ impl ContextMenu {
                 &[],
             )
         {
-            let moderation_items =
-                configured_message_mod_action_items(&sender, &channel, &message_id, &content);
+            let moderation_items = configured_message_mod_action_items(message);
             if !moderation_items.is_empty() {
                 items.push(ContextMenuItem::divider());
                 items.push(ContextMenuItem::submenu("Moderate", moderation_items));
@@ -1872,12 +1874,7 @@ fn queue_confirm_open_link(url: String) {
     });
 }
 
-fn configured_message_mod_action_items(
-    username: &str,
-    channel: &str,
-    message_id: &str,
-    content: &str,
-) -> Vec<ContextMenuItem> {
+fn configured_message_mod_action_items(message: &MessageMenuTarget) -> Vec<ContextMenuItem> {
     let buttons = backend::settings::get_mod_buttons();
     let mut items = Vec::with_capacity(buttons.len());
 
@@ -1899,9 +1896,20 @@ fn configured_message_mod_action_items(
         } else {
             button.label.clone()
         };
-        let command = button.resolve_for_context(username, message_id, content, channel);
-        let channel = channel.to_string();
-        let username = username.to_string();
+        let command = backend::bridge::resolve_mod_button(
+            &button,
+            backend::mod_buttons::ModButtonContext {
+                username: &message.sender,
+                user_display_name: &message.display_name,
+                user_id: &message.user_id,
+                message_id: &message.message_id,
+                message_text: &message.content,
+                channel: &message.channel,
+                ..Default::default()
+            },
+        );
+        let channel = message.channel.clone();
+        let username = message.sender.clone();
         let action = move || {
             if crate::components::common::moderation_policy::recheck_moderation_target(
                 &channel, &username,

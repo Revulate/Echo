@@ -6,7 +6,7 @@
 mod mod_buttons;
 
 use check_support::{FIXTURE_HEADER, assert_fixture, bool_text};
-use mod_buttons::{ModButtonConfig, default_mod_buttons};
+use mod_buttons::{ModButtonConfig, ModButtonContext, default_mod_buttons};
 
 fn main() {
     let configured = ModButtonConfig {
@@ -17,8 +17,20 @@ fn main() {
         is_destructive: false,
     };
 
-    let resolved_context =
-        configured.resolve_for_context("SomeUser", "msg-123", "bad text", "somechannel");
+    let context = ModButtonContext {
+        username: "SomeUser",
+        user_display_name: "Some User",
+        user_id: "42",
+        message_id: "msg-123",
+        message_text: "bad text",
+        channel: "somechannel",
+        channel_id: "77",
+        my_name: "me",
+        my_id: "1",
+        stream_title: "Title",
+        stream_game: "",
+    };
+    let resolved_context = configured.resolve_with_context(context);
     assert_eq!(
         resolved_context,
         "/timeout SomeUser 60 msg-123 somechannel bad text SomeUser msg-123"
@@ -28,6 +40,60 @@ fn main() {
         resolved_legacy,
         "/timeout SomeUser 60 msg-123   SomeUser msg-123"
     );
+
+    let button = |command: &str| ModButtonConfig {
+        command: command.to_string(),
+        ..configured.clone()
+    };
+    for (command, expected) in [
+        ("{user}{user.name}{user.login}", "SomeUserSomeUserSomeUser"),
+        ("{user.display_name}|{user.id}", "Some User|42"),
+        (
+            "{msg.id}{msg-id}{msg_id}{message.id}",
+            "msg-123msg-123msg-123msg-123",
+        ),
+        (
+            "{msg.text}|{message}|{message.text}",
+            "bad text|bad text|bad text",
+        ),
+        (
+            "{channel}|{channel.name}|{channel.login}|{channel.id}",
+            "somechannel|somechannel|somechannel|77",
+        ),
+        ("{my.name}|{my.id}|{stream.title}", "me|1|Title"),
+        ("{stream.game}|{stream.game;no game}", "|no game"),
+        ("{user.id;nobody}", "42"),
+        ("a{1}b{2+}c{1;d}", "abcd"),
+        ("{unknown} {unknown;alt} {0}", "{unknown} {unknown;alt} {0}"),
+        ("{{user} {user", "{user} {user"),
+    ] {
+        assert_eq!(
+            button(command).resolve_with_context(context),
+            expected,
+            "{command}"
+        );
+    }
+    assert_eq!(
+        button("/ban {user.name} {msg.text} in {channel.name}").resolve_with_context(
+            ModButtonContext {
+                message_text: "{channel.name} {user.id}",
+                ..context
+            }
+        ),
+        "/ban SomeUser {channel.name} {user.id} in somechannel",
+        "text from chat is not expanded"
+    );
+    for command in [
+        "{msg-id}",
+        "{message}",
+        "{msg.text;none}",
+        "/delete {msg_id}",
+    ] {
+        assert!(button(command).requires_message_context(), "{command}");
+    }
+    for command in ["/ban {user}", "{{msg.id}", "msg.id"] {
+        assert!(!button(command).requires_message_context(), "{command}");
+    }
 
     let defaults = default_mod_buttons();
     assert_eq!(
