@@ -147,6 +147,16 @@ pub(super) fn render_start_with_windows<T: 'static>(
     )
 }
 
+fn restart_help(paused: bool) -> &'static str {
+    if paused {
+        "Paused, because Echo was restarted three times within an hour. Works again once \
+         fewer than three of those were in the last hour."
+    } else {
+        "Open Echo again when it stops unexpectedly. Works once Echo has run for a \
+         minute, up to three times an hour."
+    }
+}
+
 pub(super) fn render_restart_after_crash<T: 'static>(
     stacked: bool,
     cx: &mut Context<T>,
@@ -158,10 +168,9 @@ pub(super) fn render_restart_after_crash<T: 'static>(
         crate::components::settings::widgets::setting_compact_row(
             "restart-after-crash-row",
             RESTART_AFTER_CRASH.label,
-            Some(
-                "Open Echo again when it stops unexpectedly. Works once Echo has run for a \
-                 minute, up to three times an hour.",
-            ),
+            Some(restart_help(
+                is_on && crate::backend::crash_restart::is_paused(),
+            )),
             labelled_toggle(
                 RESTART_AFTER_CRASH.control_id,
                 RESTART_AFTER_CRASH.label,
