@@ -54,17 +54,6 @@ impl HotkeyCategory {
         }
     }
 
-    pub fn icon(&self) -> &'static str {
-        match self {
-            HotkeyCategory::Navigation => "🧭",
-            HotkeyCategory::Chat => "💬",
-            HotkeyCategory::Search => "🔎",
-            HotkeyCategory::Moderation => "🛡",
-            HotkeyCategory::Other => "⚙",
-            HotkeyCategory::Custom => "⌘",
-        }
-    }
-
     /// Get actions belonging to this category
     pub fn actions(&self) -> &'static [HotkeyAction] {
         match self {
@@ -185,7 +174,13 @@ fn render_header(cx: &mut Context<HotkeyCheatSheet>) -> impl IntoElement + use<>
                 .flex()
                 .items_center()
                 .gap(px(Spacing::SM))
-                .child(div().text_size(px(FontSize::LG)).child("⌨"))
+                .child(
+                    svg()
+                        .path("icons/keyboard.svg")
+                        .size(px(FontSize::LG))
+                        .flex_shrink_0()
+                        .text_color(colors::text_secondary()),
+                )
                 .child(
                     div()
                         .text_size(px(FontSize::LG))
@@ -249,18 +244,11 @@ fn render_category(category: HotkeyCategory) -> impl IntoElement {
         .gap(px(Spacing::XS))
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(Spacing::SM))
                 .pt(px(Spacing::SM))
-                .child(div().text_size(px(FontSize::MD)).child(category.icon()))
-                .child(
-                    div()
-                        .text_size(px(FontSize::MD))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors::text_secondary())
-                        .child(category.label()),
-                ),
+                .text_size(px(FontSize::MD))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(colors::text_secondary())
+                .child(category.label()),
         )
         .child(
             div().flex().flex_wrap().gap(px(Spacing::XS)).children(

@@ -338,10 +338,11 @@ fn render_anonymous_mode_inline(
             .items_center()
             .justify_center()
             .child(
-                div()
-                    .text_size(px(FontSize::MD))
-                    .text_color(colors::text_muted())
-                    .child(SharedString::from("👻")),
+                svg()
+                    .path("icons/user.svg")
+                    .size(px(FontSize::MD))
+                    .flex_shrink_0()
+                    .text_color(colors::text_muted()),
             ),
     )
     .child(
