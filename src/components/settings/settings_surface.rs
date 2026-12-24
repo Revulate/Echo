@@ -1490,6 +1490,11 @@ fn render_top_bar<T: SettingsSurfaceHost>(
     let is_popout = matches!(chrome, SettingsChrome::Popout);
     let show_os_controls = is_popout && draws_window_controls(window);
     let status = host.surface().status.clone();
+    // The narrowest title bars have room for the query or for the filter that
+    // searching ignores, not for both.
+    let compact =
+        settings_surface_width(chrome, window) <= config::SETTINGS_COMPACT_LAYOUT_MAX_WIDTH_PX;
+    let show_modified_filter = !compact || host.surface().query().is_empty();
     let title_width =
         settings_sidebar_width(chrome, window) - SettingsMetrics::CONTENT_PADDING * 2.0;
 
@@ -1584,7 +1589,7 @@ fn render_top_bar<T: SettingsSurfaceHost>(
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(160.0))
                 .flex()
                 .items_center()
                 .gap_2()
@@ -1597,7 +1602,9 @@ fn render_top_bar<T: SettingsSurfaceHost>(
                         .min_w_0()
                         .child(render_search(host, window, cx)),
                 )
-                .child(render_modified_filter_chip(host, cx)),
+                .when(show_modified_filter, |row| {
+                    row.child(render_modified_filter_chip(host, cx))
+                }),
         )
         .when_some(status, |bar, status| {
             bar.child(
@@ -1605,8 +1612,9 @@ fn render_top_bar<T: SettingsSurfaceHost>(
                     .id("settings-search-status")
                     .role(Role::Status)
                     .aria_label(status.clone())
-                    .flex_shrink_0()
+                    .min_w_0()
                     .max_w(px(220.0))
+                    .overflow_hidden()
                     .text_size(px(SettingsMetrics::HELPER_TEXT))
                     .text_ellipsis()
                     .whitespace_nowrap()
