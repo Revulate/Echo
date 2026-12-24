@@ -6,6 +6,7 @@ use super::{TabHighlightState, TabState, TabVisibility};
 use crate::backend::lock_utils::MutexExt;
 use crate::backend::{self, ChatMessage, ConnectionStatus, StreamInfo, WhisperThread};
 use crate::config;
+use echo_core::tab_history::TabHistory;
 use gpui::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -212,6 +213,8 @@ pub struct AppState {
     /// action, newest last. SplitIds are kept so drafts come back on reopen.
     closed_tabs: std::collections::VecDeque<(u64, Vec<(usize, TabState)>)>,
     closed_tab_generation: u64,
+    /// Order the tabs were visited in this session.
+    tab_history: TabHistory,
 }
 
 const MAX_CLOSED_TAB_BATCHES: usize = 10;
@@ -451,6 +454,7 @@ impl AppState {
             main_window: None,
             closed_tabs: std::collections::VecDeque::new(),
             closed_tab_generation: 0,
+            tab_history: TabHistory::default(),
         }
     }
 
@@ -701,8 +705,35 @@ impl AppState {
         true
     }
 
-    /// Switch to a different tab by index.
+    /// Go back (or `forward` again) through the visited tabs, skipping closed
+    /// ones. Returns whether another tab was shown.
+    pub fn step_tab_history(&mut self, forward: bool, cx: &mut gpui::Context<Self>) -> bool {
+        let tabs = self.tabs.clone();
+        let current = self.active_tab().id.clone();
+        let is_open = |id: &str| tabs.iter().any(|tab| tab.id == id);
+        let target = if forward {
+            self.tab_history.go_forward(&current, is_open)
+        } else {
+            self.tab_history.go_back(&current, is_open)
+        };
+        let Some(idx) = target.and_then(|id| tabs.iter().position(|tab| tab.id == id)) else {
+            return false;
+        };
+        drop(tabs);
+        self.show_tab(idx, cx);
+        true
+    }
+
+    /// Switch to a different tab by index and record the visit.
     pub fn switch_tab(&mut self, idx: usize, cx: &mut gpui::Context<Self>) {
+        if idx != self.active_tab_idx && idx < self.tabs.len() {
+            let left = self.active_tab().id.clone();
+            self.tab_history.visit(left);
+        }
+        self.show_tab(idx, cx);
+    }
+
+    fn show_tab(&mut self, idx: usize, cx: &mut gpui::Context<Self>) {
         let old_idx = self.active_tab_idx;
         let activating = idx != self.active_tab_idx;
         let Some(active_channels) = self.activate_tab(idx, activating) else {

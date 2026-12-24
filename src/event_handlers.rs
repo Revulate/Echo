@@ -721,6 +721,8 @@ pub fn dispatch_hotkey_action(
             | HotkeyAction::NewSplit
             | HotkeyAction::NextTab
             | HotkeyAction::PrevTab
+            | HotkeyAction::SelectTabHistoryBack
+            | HotkeyAction::SelectTabHistoryForward
             | HotkeyAction::CloseSplit
             | HotkeyAction::CloseTab
             | HotkeyAction::SelectTab1
@@ -785,6 +787,8 @@ pub fn dispatch_hotkey_action(
         }
         HotkeyAction::NextTab => app.next_tab(cx),
         HotkeyAction::PrevTab => app.prev_tab(cx),
+        HotkeyAction::SelectTabHistoryBack => app.step_tab_history(false, cx),
+        HotkeyAction::SelectTabHistoryForward => app.step_tab_history(true, cx),
         HotkeyAction::CloseSplit => app.close_active_split(cx),
         HotkeyAction::CloseTab => app.close_current_tab(cx),
         HotkeyAction::MoveTabLeft => {

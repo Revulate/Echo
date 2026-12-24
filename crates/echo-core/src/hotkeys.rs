@@ -32,6 +32,8 @@ pub enum HotkeyAction {
     NewSplit,
     NextTab,
     PrevTab,
+    SelectTabHistoryBack,
+    SelectTabHistoryForward,
     CloseSplit,
     CloseTab,
     MoveTabLeft,
@@ -246,6 +248,8 @@ pub const ALL_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::NewSplit,
     HotkeyAction::NextTab,
     HotkeyAction::PrevTab,
+    HotkeyAction::SelectTabHistoryBack,
+    HotkeyAction::SelectTabHistoryForward,
     HotkeyAction::CloseSplit,
     HotkeyAction::CloseTab,
     HotkeyAction::MoveTabLeft,
@@ -348,6 +352,8 @@ pub const NAVIGATION_ACTIONS: &[HotkeyAction] = &[
     HotkeyAction::NewSplit,
     HotkeyAction::NextTab,
     HotkeyAction::PrevTab,
+    HotkeyAction::SelectTabHistoryBack,
+    HotkeyAction::SelectTabHistoryForward,
     HotkeyAction::CloseSplit,
     HotkeyAction::CloseTab,
     HotkeyAction::MoveTabLeft,
@@ -466,6 +472,8 @@ impl HotkeyAction {
             NewSplit => "New split",
             NextTab => "Next tab",
             PrevTab => "Previous tab",
+            SelectTabHistoryBack => "Back to last visited tab",
+            SelectTabHistoryForward => "Forward to next visited tab",
             CloseSplit => "Close split",
             CloseTab => "Close tab",
             MoveTabLeft => "Move tab left",
@@ -635,6 +643,8 @@ impl HotkeyAction {
             NewSplit => "Create a new empty split next to the active split.",
             NextTab => "Move focus to the next tab.",
             PrevTab => "Move focus to the previous tab.",
+            SelectTabHistoryBack => "Go back through the tabs you visited.",
+            SelectTabHistoryForward => "Go forward again after going back.",
             CloseSplit => "Close the active split.",
             CloseTab => "Close the active tab.",
             MoveTabLeft => "Move the active tab one position to the left.",
@@ -758,6 +768,8 @@ impl HotkeyAction {
             NewSplit => "newSplit",
             NextTab => "nextTab",
             PrevTab => "prevTab",
+            SelectTabHistoryBack => "selectTabHistoryBack",
+            SelectTabHistoryForward => "selectTabHistoryForward",
             CloseSplit => "closeSplit",
             CloseTab => "closeTab",
             MoveTabLeft => "moveTabLeft",
@@ -987,6 +999,8 @@ pub fn default_hotkeys() -> HashMap<String, HotkeyBinding> {
         (NewSplit, "t", CTRL),
         (NextTab, "tab", CTRL),
         (PrevTab, "tab", CTRL_SHIFT),
+        (SelectTabHistoryBack, UNBOUND, NONE),
+        (SelectTabHistoryForward, UNBOUND, NONE),
         // Ctrl+W closes the split and Ctrl+Shift+W closes the tab.
         (CloseSplit, "w", CTRL),
         (CloseTab, "w", CTRL_SHIFT),
@@ -1138,7 +1152,7 @@ mod tests {
     #[test]
     fn test_default_hotkeys_count() {
         let defaults = default_hotkeys();
-        assert_eq!(defaults.len(), 95);
+        assert_eq!(defaults.len(), 97);
     }
 
     #[test]

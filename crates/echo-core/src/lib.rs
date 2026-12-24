@@ -57,6 +57,7 @@ pub mod slot_resolver;
 mod split_id;
 pub mod split_overlay;
 pub mod sync;
+pub mod tab_history;
 pub mod tab_state;
 pub mod twitch_gif;
 pub mod version_registry;

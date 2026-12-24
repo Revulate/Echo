@@ -2814,6 +2814,18 @@ impl EchoApp {
         }
     }
 
+    /// Go back (or `forward` again) through the tabs in the order they were visited.
+    pub fn step_tab_history(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let changed = self
+            .app_state
+            .update(cx, |state, cx| state.step_tab_history(forward, cx));
+        if changed {
+            self.save_tabs(cx);
+            self.refocus_active_input(cx);
+            cx.notify();
+        }
+    }
+
     /// Align the render/runtime active split with the selected tab's persisted focus.
     fn sync_active_split_from_active_tab(&mut self, cx: &mut Context<Self>) -> bool {
         let desired_path = self

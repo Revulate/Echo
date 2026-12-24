@@ -147,6 +147,8 @@ pub const HOTKEYS_NAVIGATION_SETTINGS: &[SettingDescriptor] = hotkey_settings!(
     (NewSplit, "newSplit", "New split"),
     (NextTab, "nextTab", "Next tab"),
     (PrevTab, "prevTab", "Previous tab"),
+    (SelectTabHistoryBack, "selectTabHistoryBack", "Back to last visited tab"),
+    (SelectTabHistoryForward, "selectTabHistoryForward", "Forward to next visited tab"),
     (CloseSplit, "closeSplit", "Close split"),
     (CloseTab, "closeTab", "Close tab"),
     (MoveTabLeft, "moveTabLeft", "Move tab left"),
