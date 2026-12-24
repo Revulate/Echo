@@ -306,7 +306,7 @@ fn main() {
 
             let (main_window_width, main_window_height) = backend::settings::get_main_window_size();
             let restore_size = size(px(main_window_width), px(main_window_height));
-            let restore_bounds = main_window_restore_bounds(
+            let (restore_bounds, display_id) = main_window_restore_bounds(
                 backend::settings::get_main_window_position(),
                 restore_size,
                 cx,
@@ -337,7 +337,7 @@ fn main() {
                         WindowKind::Normal
                     },
                     is_movable: true,
-                    display_id: None,
+                    display_id,
                     window_background: if window_transparent {
                         WindowBackgroundAppearance::Transparent
                     } else {

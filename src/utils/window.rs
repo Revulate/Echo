@@ -162,11 +162,15 @@ fn display_holding(bounds: &Bounds<Pixels>, cx: &App) -> Option<Rc<dyn PlatformD
         .find(|display| display.bounds().contains(&bounds.center()))
 }
 
-/// Resolve the initial main-window restore bounds against the displays that
-/// exist now. A saved rectangle remains on the display containing its center;
-/// a stale or disconnected-monitor origin falls back to the current primary
-/// display. In either case, fit the requested rectangle into the display's
-/// usable area so a taskbar or changed monitor topology cannot hide it.
+/// Resolve the initial main-window restore bounds, and the display to open the
+/// window on, against the displays that exist now. A saved rectangle remains on
+/// the display containing its center; a stale or disconnected-monitor origin
+/// falls back to the current primary display. In either case, fit the requested
+/// rectangle into the display's usable area so a taskbar or changed monitor
+/// topology cannot hide it.
+///
+/// Pass the display on with the bounds: GPUI checks them against the primary
+/// display when it is given none, and drops those that are elsewhere.
 ///
 /// This is intentionally startup-only. During normal use GPUI owns placement,
 /// and the windowed rectangle is persisted from the live `window_bounds()`.
@@ -174,22 +178,38 @@ pub fn main_window_restore_bounds(
     saved_position: Option<(f32, f32)>,
     window_size: Size<Pixels>,
     cx: &App,
-) -> Bounds<Pixels> {
+) -> (Bounds<Pixels>, Option<DisplayId>) {
     let saved_bounds = saved_position.map(|(x, y)| Bounds::new(point(px(x), px(y)), window_size));
-    let saved_display = saved_bounds
-        .as_ref()
-        .and_then(|saved| display_holding(saved, cx));
-    let display = saved_display.or_else(|| cx.primary_display());
+    restore_on_displays(
+        saved_bounds,
+        window_size,
+        cx.displays(),
+        cx.primary_display(),
+    )
+    .unwrap_or_else(|| {
+        let bounds = saved_bounds.unwrap_or_else(|| Bounds::centered(None, window_size, cx));
+        (bounds, None)
+    })
+}
 
-    let Some(display) = display else {
-        return saved_bounds.unwrap_or_else(|| Bounds::centered(None, window_size, cx));
-    };
-
-    let visible = display.visible_bounds();
-    let origin = saved_bounds
-        .filter(|saved| display.bounds().contains(&saved.center()))
-        .map(|saved| saved.origin);
-    fit_into_visible(origin, window_size, visible)
+/// [`main_window_restore_bounds`] for the given displays; `None` without any.
+fn restore_on_displays(
+    saved: Option<Bounds<Pixels>>,
+    window_size: Size<Pixels>,
+    displays: Vec<Rc<dyn PlatformDisplay>>,
+    primary: Option<Rc<dyn PlatformDisplay>>,
+) -> Option<(Bounds<Pixels>, Option<DisplayId>)> {
+    let on_saved_display = saved.and_then(|saved| {
+        let display = displays
+            .into_iter()
+            .find(|display| display.bounds().contains(&saved.center()))?;
+        Some((Some(saved.origin), display))
+    });
+    let (origin, display) = on_saved_display.or_else(|| Some((None, primary?)))?;
+    Some((
+        fit_into_visible(origin, window_size, display.visible_bounds()),
+        Some(display.id()),
+    ))
 }
 
 /// Shrink `window_size` to fit `visible`, place it at `origin` (or centered),
@@ -599,8 +619,61 @@ pub fn persist_window_bounds(
 
 #[cfg(test)]
 mod tests {
-    use super::frame_to_reopen;
+    use super::{frame_to_reopen, restore_on_displays};
     use core::prelude::v1::test;
+    use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, bounds, point, px, size};
+    use std::rc::Rc;
+
+    #[derive(Debug)]
+    struct Monitor(u64, Bounds<Pixels>);
+
+    impl PlatformDisplay for Monitor {
+        fn id(&self) -> DisplayId {
+            DisplayId::new(self.0)
+        }
+
+        fn uuid(&self) -> gpui::Result<uuid::Uuid> {
+            Ok(uuid::Uuid::nil())
+        }
+
+        fn bounds(&self) -> Bounds<Pixels> {
+            self.1
+        }
+
+        fn refresh_interval(&self) -> Option<std::time::Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn the_main_window_reopens_on_the_monitor_it_was_closed_on() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| bounds(point(px(x), px(y)), size(px(w), px(h)));
+        let monitor = |id, area| Rc::new(Monitor(id, area)) as Rc<dyn PlatformDisplay>;
+        let primary = monitor(1, rect(0.0, 0.0, 3440.0, 1440.0));
+        let displays = vec![
+            primary.clone(),
+            monitor(2, rect(3440.0, 0.0, 1920.0, 1080.0)),
+            monitor(3, rect(760.0, -1080.0, 1920.0, 1080.0)),
+        ];
+        let restore = |saved: Bounds<Pixels>| {
+            restore_on_displays(
+                Some(saved),
+                saved.size,
+                displays.clone(),
+                Some(primary.clone()),
+            )
+        };
+
+        let right = rect(3607.0, 100.0, 886.0, 593.0);
+        assert_eq!(restore(right), Some((right, Some(DisplayId::new(2)))));
+        let above = rect(1207.0, -900.0, 886.0, 593.0);
+        assert_eq!(restore(above), Some((above, Some(DisplayId::new(3)))));
+        // Its monitor is gone: the middle of the primary one.
+        assert_eq!(
+            restore(rect(9000.0, 100.0, 840.0, 640.0)),
+            Some((rect(1300.0, 400.0, 840.0, 640.0), Some(DisplayId::new(1))))
+        );
+    }
 
     #[test]
     fn a_window_reopens_at_the_frame_inside_its_resize_border() {
