@@ -172,7 +172,13 @@ pub(crate) fn release_host_editor_state(host: EntityId) {
     hotkeys::forget_hotkey_editor_host(host);
     uploader::clear_uploader_status(host.as_u64());
     chat_font::clear_search();
-    general::forget_autostart_state();
+    recheck_system_settings();
+}
+
+/// An Echo window came forward: what the user can change outside Echo is read
+/// again when its row is next shown.
+pub(crate) fn recheck_system_settings() {
+    general::recheck_autostart_state();
 }
 
 /// Release the inputs of pages that are not on screen, so a hidden page does

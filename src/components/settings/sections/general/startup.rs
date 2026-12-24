@@ -24,6 +24,9 @@ pub(super) const RESTART_AFTER_CRASH: SettingDescriptor = SettingDescriptor {
 struct Entry {
     /// `None` until the first read finishes.
     state: Option<Result<AutostartState, String>>,
+    /// Windows may have changed the entry since `state` was read. The row
+    /// keeps showing `state` until the next read finishes.
+    stale: bool,
     reading: bool,
     /// The value being written, shown until Windows has answered.
     pending: Option<bool>,
@@ -31,31 +34,50 @@ struct Entry {
 
 static ENTRY: Mutex<Entry> = Mutex::new(Entry {
     state: None,
+    stale: false,
     reading: false,
     pending: None,
 });
 
 /// Read the entry again the next time the row is shown: the user may have
 /// changed it in Windows meanwhile.
-pub(super) fn forget_autostart_state() {
-    ENTRY.lock_or_recover().state = None;
+pub(super) fn recheck_autostart_state() {
+    ENTRY.lock_or_recover().stale = true;
+}
+
+impl Entry {
+    /// Claim a read when the row needs one.
+    fn begin_read(&mut self) -> bool {
+        if self.reading || self.pending.is_some() || (self.state.is_some() && !self.stale) {
+            return false;
+        }
+        self.reading = true;
+        self.stale = false;
+        true
+    }
+
+    fn finish_read(&mut self, state: Result<AutostartState, String>) {
+        self.state = Some(state);
+        self.reading = false;
+    }
+
+    fn finish_write(&mut self, state: Result<AutostartState, String>) {
+        self.state = Some(state);
+        self.pending = None;
+        // A read that is still running may bring the value from before.
+        self.stale = self.reading;
+    }
 }
 
 fn read_entry<T: 'static>(cx: &mut Context<T>) {
-    {
-        let mut entry = ENTRY.lock_or_recover();
-        if entry.state.is_some() || entry.reading {
-            return;
-        }
-        entry.reading = true;
+    if !ENTRY.lock_or_recover().begin_read() {
+        return;
     }
     cx.spawn(async move |host, cx| {
         cx.background_executor()
             .spawn_blocking(|| {
                 let state = autostart::state();
-                let mut entry = ENTRY.lock_or_recover();
-                entry.state = Some(state);
-                entry.reading = false;
+                ENTRY.lock_or_recover().finish_read(state);
             })
             .await;
         let _ = host.update(cx, |_, cx| cx.notify());
@@ -79,9 +101,7 @@ fn write_entry<T: 'static>(enabled: bool, cx: &mut Context<T>) {
                 if let Err(error) = &state {
                     crate::log_ui!(warn, "Could not change the sign-in entry: {error}");
                 }
-                let mut entry = ENTRY.lock_or_recover();
-                entry.state = Some(state);
-                entry.pending = None;
+                ENTRY.lock_or_recover().finish_write(state);
             })
             .await;
         let _ = host.update(cx, |_, cx| cx.notify());
@@ -215,6 +235,38 @@ mod tests {
         }
         assert!(!describe(Some(&Ok(AutostartState::DisabledByWindows))).1);
         assert!(describe(Some(&Err("denied".to_string()))).1);
+    }
+
+    #[test]
+    fn the_entry_is_read_again_only_after_it_may_have_changed() {
+        let mut entry = Entry {
+            state: None,
+            stale: false,
+            reading: false,
+            pending: None,
+        };
+        assert!(entry.begin_read());
+        assert!(!entry.begin_read());
+        entry.finish_read(Ok(AutostartState::DisabledByWindows));
+        assert!(!entry.begin_read());
+
+        entry.stale = true;
+        assert!(entry.begin_read());
+        // The window came forward again during the read, then the user changed
+        // the switch and Windows answered first.
+        entry.stale = true;
+        entry.pending = Some(true);
+        entry.finish_write(Ok(AutostartState::On));
+        entry.finish_read(Ok(AutostartState::Off));
+        assert!(entry.begin_read());
+        entry.finish_read(Ok(AutostartState::On));
+
+        // A write brings the state itself.
+        entry.stale = true;
+        entry.pending = Some(false);
+        assert!(!entry.begin_read());
+        entry.finish_write(Ok(AutostartState::Off));
+        assert!(!entry.begin_read());
     }
 
     #[test]

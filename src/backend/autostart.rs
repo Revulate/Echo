@@ -24,7 +24,8 @@ pub enum AutostartState {
     On,
     /// The entry starts another copy of Echo; this is its command.
     OtherCopy(String),
-    /// The entry is there, but the user switched it off in Windows.
+    /// The entry is there, for this copy or another, but the user switched it
+    /// off in Windows. Writing the entry again does not switch it on.
     DisabledByWindows,
 }
 
@@ -49,10 +50,10 @@ fn is_switched_off(approved: Option<&[u8]>) -> bool {
 fn classify(command: Option<String>, approved: Option<&[u8]>, exe: &Path) -> AutostartState {
     match command {
         None => AutostartState::Off,
+        Some(_) if is_switched_off(approved) => AutostartState::DisabledByWindows,
         Some(command) if command.to_lowercase() != run_command(exe).to_lowercase() => {
             AutostartState::OtherCopy(command)
         }
-        Some(_) if is_switched_off(approved) => AutostartState::DisabledByWindows,
         Some(_) => AutostartState::On,
     }
 }
@@ -148,9 +149,16 @@ mod tests {
         );
 
         let other = r#""D:\old\echo.exe""#.to_string();
+        for approved in [None, Some(&[2, 0, 0][..])] {
+            assert_eq!(
+                classify(Some(other.clone()), approved, exe),
+                AutostartState::OtherCopy(other.clone())
+            );
+        }
+        // Windows starts neither copy while the entry is switched off.
         assert_eq!(
-            classify(Some(other.clone()), None, exe),
-            AutostartState::OtherCopy(other)
+            classify(Some(other), Some(&[3, 0, 0]), exe),
+            AutostartState::DisabledByWindows
         );
     }
 }

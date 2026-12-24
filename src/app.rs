@@ -928,6 +928,7 @@ impl EchoApp {
                     crate::state::ui_invalidation::UiInvalidation::WindowState,
                 );
                 if is_active {
+                    crate::components::settings::recheck_system_settings();
                     crate::log_perf!(debug, "Window activated");
                 } else {
                     crate::log_perf!(debug, "Window deactivated - liveness unchanged");

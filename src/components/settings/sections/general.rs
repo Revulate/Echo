@@ -2585,10 +2585,10 @@ pub fn render_settings_window_section<T: 'static>(
     )
 }
 
-/// Forget what Windows last said about starting Echo at sign-in.
-pub(super) fn forget_autostart_state() {
+/// Ask Windows again about starting Echo at sign-in when the row is next shown.
+pub(super) fn recheck_autostart_state() {
     #[cfg(windows)]
-    startup::forget_autostart_state();
+    startup::recheck_autostart_state();
 }
 
 fn render_window_settings<T: 'static>(

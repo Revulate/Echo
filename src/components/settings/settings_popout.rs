@@ -122,7 +122,15 @@ pub fn open_settings_popout(request: SettingsOpenRequest, cx: &mut App) {
         },
         move |window, cx| {
             *SETTINGS_POPOUT_HANDLE.lock_or_recover() = Some(window.window_handle());
-            cx.new(|cx| SettingsHost::new_popout(&request, cx))
+            cx.new(|cx| {
+                cx.observe_window_activation(window, |_, window, _| {
+                    if window.is_window_active() {
+                        super::recheck_system_settings();
+                    }
+                })
+                .detach();
+                SettingsHost::new_popout(&request, cx)
+            })
         },
     ) {
         reset_settings_popout_state();
