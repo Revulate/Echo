@@ -23,7 +23,7 @@ use crate::components::chat::{
 use crate::components::settings::SettingsSectionId;
 use crate::components::tabs::{TabBarRenderer, TabColumn, TabColumnSide};
 use crate::components::ui::menu::{MenuAction, MenuHost, MenuKeyboard, menu_item, menu_panel};
-use crate::components::ui::{ButtonExt, PressToClick};
+use crate::components::ui::{ButtonExt, FocusNext, FocusPrev, PressToClick, cycle_focus_within};
 use crate::config;
 use crate::icons::{MenuMetrics, modal_backdrop_style};
 use crate::managers::{
@@ -484,6 +484,9 @@ pub struct EchoApp {
     /// at the last overlay render.
     last_chrome_menu_open: bool,
     last_confirmation_open: bool,
+    last_bare_dialog_open: bool,
+    /// What had the keyboard before a dialog took it.
+    dialog_focus_return: Option<WeakFocusHandle>,
     /// Last inactive tab index prewarmed from hover state.
     last_hover_prewarm_tab_idx: Option<usize>,
     /// Stable ID of the tab whose retained chat views were last marked visible.
@@ -747,6 +750,8 @@ impl EchoApp {
             last_composers_need_login: false,
             last_chrome_menu_open: false,
             last_confirmation_open: false,
+            last_bare_dialog_open: false,
+            dialog_focus_return: None,
             last_hover_prewarm_tab_idx: None,
             last_rendered_tab_id: None,
             last_split_reconcile_key: None,
@@ -3518,6 +3523,70 @@ impl EchoApp {
         }
     }
 
+    /// Give the keyboard to a dialog without a focus of its own, so nothing
+    /// typed or sent reaches the composer behind it, and hand it back after.
+    fn sync_bare_dialog_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (open, focus, menu_focus) = {
+            let overlays = self.overlay_manager.read(cx);
+            (
+                overlays.bare_dialog_open(cx),
+                overlays.dialog_focus.clone(),
+                overlays.menu_focus.clone(),
+            )
+        };
+        let was_open = std::mem::replace(&mut self.last_bare_dialog_open, open);
+        if open && !was_open {
+            // The menu the dialog was opened from is gone by the time it closes.
+            self.dialog_focus_return = window
+                .focused(cx)
+                .filter(|focused| *focused != focus && *focused != menu_focus)
+                .map(|focused| focused.downgrade());
+            window.focus(&focus, cx);
+        } else if was_open && !open {
+            let previous = self
+                .dialog_focus_return
+                .take()
+                .and_then(|focus| focus.upgrade());
+            let left_focused = window.focused(cx);
+            if left_focused.is_some() && !focus.contains_focused(window, cx) {
+                return;
+            }
+            // After this draw, for two reasons: what was picked in the dialog
+            // may open something that takes the focus as it is drawn, and a text
+            // field focused while drawing has no input handler to type into.
+            cx.defer_in(window, move |this, window, cx| {
+                let focused = window.focused(cx);
+                let moved_on = focused.is_some()
+                    && focused != left_focused
+                    && focused.as_ref() != Some(&this.focus_handle);
+                match previous {
+                    _ if moved_on => {}
+                    Some(previous) => window.focus(&previous, cx),
+                    None => this.refocus_active_input(cx),
+                }
+            });
+        }
+    }
+
+    /// `dialog` as the element [`Self::sync_bare_dialog_focus`] focuses. Tab
+    /// stays inside it.
+    fn bare_dialog(&self, dialog: impl IntoElement, cx: &App) -> AnyElement {
+        let focus = self.overlay_manager.read(cx).dialog_focus.clone();
+        let (next, previous) = (focus.clone(), focus.clone());
+        div()
+            .absolute()
+            .inset_0()
+            .track_focus(&focus)
+            .on_action(move |_: &FocusNext, window, cx| {
+                cycle_focus_within(&next, true, window, cx);
+            })
+            .on_action(move |_: &FocusPrev, window, cx| {
+                cycle_focus_within(&previous, false, window, cx);
+            })
+            .child(dialog)
+            .into_any_element()
+    }
+
     /// The confirmation modal owns keyboard focus while open, so Enter confirms
     /// instead of sending the draft behind it.
     fn sync_confirmation_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3570,6 +3639,7 @@ impl EchoApp {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         self.sync_chrome_menu_focus(window, cx);
+        self.sync_bare_dialog_focus(window, cx);
         self.sync_confirmation_focus(window, cx);
         let overlay_mgr = self.overlay_manager.read(cx);
         let settings_open = overlay_mgr.settings_modal.read(cx).is_open;
@@ -3607,7 +3677,8 @@ impl EchoApp {
             overlays.push(self.render_search_modal(cx).into_any_element());
         }
         if mod_log_open {
-            overlays.push(self.render_mod_log_modal(cx).into_any_element());
+            let mod_log = self.render_mod_log_modal(cx);
+            overlays.push(self.bare_dialog(mod_log, cx));
         }
         if emote_picker_open {
             overlays.push(self.render_emote_picker(window, cx).into_any_element());
@@ -3626,7 +3697,8 @@ impl EchoApp {
             overlays.push(self.render_settings_modal(cx).into_any_element());
         }
         if login_open {
-            overlays.push(self.render_login_modal(window, cx).into_any_element());
+            let login = self.render_login_modal(window, cx);
+            overlays.push(self.bare_dialog(login, cx));
         }
         if channel_tools_open {
             let modal = self.overlay_manager.read(cx).channel_tools_modal.clone();
@@ -3634,7 +3706,8 @@ impl EchoApp {
             overlays.push(AnyView::from(modal).into_any_element());
         }
         if context_menu_open {
-            overlays.push(self.render_context_menu(cx).into_any_element());
+            let menu = self.render_context_menu(cx);
+            overlays.push(self.bare_dialog(menu, cx));
         }
         if account_dropdown_open {
             overlays.push(

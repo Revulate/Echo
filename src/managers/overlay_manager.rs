@@ -104,6 +104,9 @@ pub struct OverlayManager {
     /// account menu). Only one of them can be open at a time.
     pub menu_focus: FocusHandle,
     pub menu_nav: MenuNav,
+    /// Keyboard focus of an open dialog that has none of its own, see
+    /// [`Self::bare_dialog_open`].
+    pub dialog_focus: FocusHandle,
     tab_bar: Option<WeakEntity<TabBarRenderer>>,
 
     /// Escape stack for ordered overlay dismissal
@@ -169,6 +172,7 @@ impl OverlayManager {
             shown_reauth_toast: false,
             menu_focus: cx.focus_handle(),
             menu_nav: MenuNav::default(),
+            dialog_focus: cx.focus_handle(),
             tab_bar: None,
             escape_stack: Vec::with_capacity(4),
             _emote_picker_subscription: emote_picker_subscription,
@@ -466,6 +470,14 @@ impl OverlayManager {
         self.open_settings_dropdown
             .as_ref()
             .is_some_and(|(open, _)| *open == path_key)
+    }
+
+    /// Whether an overlay is open that covers the window and has neither a text
+    /// field nor a focus of its own. The app gives it [`Self::dialog_focus`].
+    pub fn bare_dialog_open(&self, cx: &App) -> bool {
+        self.mod_log_viewer.read(cx).state.is_open
+            || self.login_modal.read(cx).is_open
+            || self.context_menu.read(cx).state.is_open
     }
 
     /// Whether an in-window overlay that owns keyboard text input is open.

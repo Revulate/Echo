@@ -565,7 +565,11 @@ pub fn register_event_handlers(element: Stateful<Div>, cx: &mut Context<EchoApp>
                 match action {
                     MatchedHotkey::Builtin(
                         HotkeyAction::SendMessage | HotkeyAction::SendMessageKeepInput,
-                    ) if event.is_held => {}
+                    ) if event.is_held
+                        // The draft is not what Enter is meant for behind a
+                        // dialog that has the keyboard.
+                        || (this.overlay_manager.read(cx).text_overlay_open(cx)
+                            && !this.composer_owns_focus(window, cx)) => {}
                     MatchedHotkey::Builtin(action) => {
                         this.execute_hotkey_action(action, window, cx)
                     }
