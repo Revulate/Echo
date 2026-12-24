@@ -1511,7 +1511,7 @@ impl EventSubClient {
 
         let event = if payload.subscription.sub_type == moderate::CHANNEL_MODERATE {
             match moderate::parse(&payload.event, sent_at)? {
-                Some(moderate::ModerateNotification::Event(event)) => event,
+                Some(moderate::ModerateNotification::Event(event)) => *event,
                 Some(moderate::ModerateNotification::Report(report)) => {
                     if subscription_is_desired(&report.channel, None) {
                         crate::log_net!(info, "Event: {:?} in #{}", report.kind, report.channel);

@@ -60,10 +60,10 @@ pub(super) fn covers(sub_type: &str) -> bool {
 #[derive(Debug)]
 pub(super) enum ModerateNotification {
     /// Handled like the narrower topic that reports the same action.
-    Event(TwitchEvent),
+    Event(Box<TwitchEvent>),
     /// An action no narrower topic covers. IRC may announce it too, so the two
     /// share a row.
-    Report(ModerationReport),
+    Report(Box<ModerationReport>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,7 +164,7 @@ pub(super) fn parse(
                 _ => return Ok(None),
             };
             let status = (action == "untimeout").then(|| action.to_string());
-            return Ok(Some(ModerateNotification::Event(TwitchEvent {
+            return Ok(Some(ModerateNotification::Event(Box::new(TwitchEvent {
                 event_type,
                 channel: header.broadcaster_user_login,
                 reason: warning_reason(&detail),
@@ -175,32 +175,34 @@ pub(super) fn parse(
                 status,
                 source_channel,
                 ..Default::default()
-            })));
+            }))));
         }
     };
-    Ok(Some(ModerateNotification::Report(ModerationReport {
-        deed: deed(kind, action, &detail),
-        duration_secs: match kind {
-            ModerationKind::Timeout => remaining_secs(sent_at, &detail.expires_at),
-            _ => Some(detail.wait_time_seconds + detail.follow_duration_minutes * 60)
-                .filter(|secs| *secs > 0),
+    Ok(Some(ModerateNotification::Report(Box::new(
+        ModerationReport {
+            deed: deed(kind, action, &detail),
+            duration_secs: match kind {
+                ModerationKind::Timeout => remaining_secs(sent_at, &detail.expires_at),
+                _ => Some(detail.wait_time_seconds + detail.follow_duration_minutes * 60)
+                    .filter(|secs| *secs > 0),
+            },
+            target_login: match kind {
+                // The raided channel is not a chatter.
+                ModerationKind::RaidStart | ModerationKind::RaidCancel => String::new(),
+                _ => detail.user_login,
+            },
+            message_id: detail.message_id,
+            deleted_text: detail.message_body,
+            reason: detail
+                .reason
+                .or(detail.moderator_message)
+                .unwrap_or_default(),
+            moderator_name: header.moderator_user_name,
+            moderator_login: header.moderator_user_login,
+            source_channel,
+            ..ModerationReport::new(kind, header.broadcaster_user_login)
         },
-        target_login: match kind {
-            // The raided channel is not a chatter.
-            ModerationKind::RaidStart | ModerationKind::RaidCancel => String::new(),
-            _ => detail.user_login,
-        },
-        message_id: detail.message_id,
-        deleted_text: detail.message_body,
-        reason: detail
-            .reason
-            .or(detail.moderator_message)
-            .unwrap_or_default(),
-        moderator_name: header.moderator_user_name,
-        moderator_login: header.moderator_user_login,
-        source_channel,
-        ..ModerationReport::new(kind, header.broadcaster_user_login)
-    })))
+    ))))
 }
 
 fn chat_mode(mode: ChatMode, on: bool) -> ModerationKind {
@@ -302,14 +304,14 @@ mod tests {
 
     fn report(event: &serde_json::Value) -> ModerationReport {
         match parse(event, SENT_AT).unwrap() {
-            Some(ModerateNotification::Report(report)) => report,
+            Some(ModerateNotification::Report(report)) => *report,
             other => panic!("not a report: {other:?}"),
         }
     }
 
     fn twitch_event(event: &serde_json::Value) -> TwitchEvent {
         match parse(event, SENT_AT).unwrap() {
-            Some(ModerateNotification::Event(event)) => event,
+            Some(ModerateNotification::Event(event)) => *event,
             other => panic!("not an event: {other:?}"),
         }
     }
