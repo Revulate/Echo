@@ -722,6 +722,18 @@ impl ThreadViewer {
         .detach();
     }
 
+    /// Channel and message of the thread on screen. Work that finishes later
+    /// compares it, so an image never lands in a thread opened since.
+    fn open_target(&self) -> Option<(String, String)> {
+        if !self.state.is_open {
+            return None;
+        }
+        self.state
+            .channel
+            .clone()
+            .zip(self.state.root_message_id.clone())
+    }
+
     fn handle_thread_dropped_files(
         &mut self,
         paths: Vec<std::path::PathBuf>,
@@ -732,26 +744,55 @@ impl ThreadViewer {
         if !backend::image_uploader::ImageFileSource::Dropped.upload_enabled(&config) {
             return;
         }
-        for path in paths {
-            let Some(mime_type) = backend::image_uploader::mime_type_for_image_path(&path) else {
-                continue;
-            };
-            if !mime_type.starts_with("image/") {
-                continue;
-            }
-            let filename = path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "image.png".to_string());
-            let Ok(bytes) = std::fs::read(&path) else {
-                push_thread_send_blocked_toast(&format!(
-                    "Could not read dropped image {}",
-                    path.display()
-                ));
-                continue;
-            };
-            self.upload_thread_image_bytes(filename, mime_type.to_string(), bytes, window, cx);
+        let images: Vec<_> = paths
+            .into_iter()
+            .filter_map(|path| {
+                let mime_type = backend::image_uploader::mime_type_for_image_path(&path)
+                    .filter(|mime_type| mime_type.starts_with("image/"))?;
+                Some((path, mime_type))
+            })
+            .collect();
+        let target = self.open_target();
+        if images.is_empty() || target.is_none() {
+            return;
         }
+        // One file at a time, so a large drop is never held in memory whole.
+        cx.spawn_in(window, async move |this, cx| {
+            for (path, mime_type) in images {
+                let filename = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "image.png".to_string());
+                let display_path = path.display().to_string();
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { std::fs::read(&path) })
+                    .await;
+                let Ok(bytes) = read else {
+                    push_thread_send_blocked_toast(&format!(
+                        "Could not read dropped image {display_path}"
+                    ));
+                    continue;
+                };
+                let still_open = this.update_in(cx, |this, window, cx| {
+                    if this.open_target() != target {
+                        return false;
+                    }
+                    this.upload_thread_image_bytes(
+                        filename,
+                        mime_type.to_string(),
+                        bytes,
+                        window,
+                        cx,
+                    );
+                    true
+                });
+                if !still_open.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn try_paste_clipboard_image(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -770,6 +811,7 @@ impl ThreadViewer {
             return true;
         }
         self.image_paste_in_flight = true;
+        let target = self.open_target();
         #[cfg(target_os = "linux")]
         let read_image = {
             let image = crate::components::chat::ChatInputRenderer::clipboard_image(cx);
@@ -781,28 +823,34 @@ impl ThreadViewer {
         let read_image = cx.background_spawn(async {
             crate::components::chat::ChatInputRenderer::read_clipboard_image_for_upload()
         });
+        let read_png = cx.background_spawn(async move {
+            read_image.await.map(|image| {
+                image.map(|(width, height, rgba)| {
+                    backend::image_uploader::encode_rgba_png(width, height, rgba)
+                })
+            })
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let image_result = read_image.await;
+            let png_result = read_png.await;
             let _ = this.update(cx, |this, _| {
                 this.image_paste_in_flight = false;
             });
-            match image_result {
-                Ok(Some((width, height, rgba))) => {
-                    match backend::image_uploader::encode_rgba_png(width, height, rgba) {
-                        Ok(png_bytes) => {
-                            let _ = this.update_in(cx, |this, window, cx| {
-                                this.upload_thread_image_bytes(
-                                    "clipboard.png".to_string(),
-                                    "image/png".to_string(),
-                                    png_bytes,
-                                    window,
-                                    cx,
-                                );
-                            });
+            match png_result {
+                Ok(Some(Ok(png_bytes))) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if target.is_none() || this.open_target() != target {
+                            return;
                         }
-                        Err(err) => push_thread_send_blocked_toast(&err),
-                    }
+                        this.upload_thread_image_bytes(
+                            "clipboard.png".to_string(),
+                            "image/png".to_string(),
+                            png_bytes,
+                            window,
+                            cx,
+                        );
+                    });
                 }
+                Ok(Some(Err(err))) => push_thread_send_blocked_toast(&err),
                 Err(err) => {
                     tracing::debug!("Thread viewer clipboard image paste skipped: {err}");
                 }
