@@ -3475,7 +3475,20 @@ impl ChatInputRenderer {
             return;
         }
 
-        if event.keystroke.key == "enter" && !event.keystroke.modifiers.shift && !alt {
+        // Shift+Enter sends like Enter, unless the user bound it to something.
+        let shift_enter_bound = event.keystroke.key == "enter"
+            && event.keystroke.modifiers.shift
+            && backend::hotkeys::match_key_event(
+                event,
+                backend::hotkeys::HotkeyMatchContext {
+                    allow_global: true,
+                    has_active_split: true,
+                    ..Default::default()
+                },
+                true,
+            )
+            .is_some();
+        if event.keystroke.key == "enter" && !alt && !shift_enter_bound {
             cx.stop_propagation();
             if event.is_held {
                 return;
