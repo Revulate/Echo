@@ -36,7 +36,8 @@ static LAST_INTERACTION_MS: AtomicU64 = AtomicU64::new(0);
 /// and causing chat to never load until a tab switch.
 static LAST_ACTIVITY_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 
-/// Atomic timestamp of the last IRC message observed by the backend.
+/// Atomic timestamp of the last IRC message observed by the backend, keepalive
+/// PINGs and PONGs excepted.
 static LAST_IRC_MESSAGE_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Atomic timestamp of the last observer drain applied on the UI thread.
@@ -216,8 +217,9 @@ pub fn record_activity() {
     record_activity_at(crate::utils::unix_now_ms());
 }
 
-/// Record an IRC message. This is separate from generic activity so liveness
-/// diagnostics can distinguish network traffic from UI/image wakeups.
+/// Record an IRC message other than a keepalive. This is separate from generic
+/// activity so liveness diagnostics can distinguish network traffic from
+/// UI/image wakeups.
 pub fn record_irc_message() {
     let now = crate::utils::unix_now_ms();
     LAST_IRC_MESSAGE_MS.store(now, Ordering::Relaxed);

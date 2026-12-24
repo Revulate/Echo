@@ -450,6 +450,13 @@ fn idle_lane_wait(until_due: impl IntoIterator<Item = Duration>) -> Option<Durat
         .map(|wait| wait.max(IDLE_LANE_SLACK))
 }
 
+/// How long event-driven idle may sleep while toasts are showing: toasts last
+/// up to 10 s, longer than the activity that showed them keeps the loop in its
+/// timed modes, so idle has to expire the rest.
+fn toast_check_wait(has_toasts: bool) -> Option<Duration> {
+    has_toasts.then_some(Duration::from_secs(1))
+}
+
 /// Everything the polling loop carries from one pass to the next.
 struct PollLoop {
     app_state: Entity<AppState>,
@@ -526,9 +533,7 @@ impl PollLoop {
 
         dispatch_ui_actions(&self.app_state, &self.overlay_manager, cx);
 
-        if self.status.take_due() {
-            let _ = backend::poll_connection_status();
-        }
+        self.poll_connection_and_auth(this, cx);
         maybe_reload_custom_theme_file(&mut self.theme_file_reload);
         maybe_refresh_system_theme(&mut self.system_theme);
 
@@ -543,7 +548,26 @@ impl PollLoop {
 
         self.refresh_stream_info(cx);
         self.refresh_pinned_chat(cx);
+        self.idle_state_checks(this, cx);
         self.idle_housekeeping(cx);
+    }
+
+    /// The timed modes' lanes that read state whose writer may not wake the
+    /// loop. Nothing in a silent chat leaves event-driven idle for them, so
+    /// each idle pass runs them itself; none waits longer than one health
+    /// check, and an expiring toast shortens that (see
+    /// [`toast_check_wait`]).
+    fn idle_state_checks(&mut self, this: &WeakEntity<PollingCoordinator>, cx: &mut AsyncApp) {
+        let toast_expired = expire_toasts(this, cx);
+        let twitch_events = self.poll_twitch_events();
+        self.refresh_sidebar_caches(cx);
+        self.poll_emote_versions(this, cx);
+        if toast_expired || twitch_events {
+            self.app_state.update(cx, |_state, cx| {
+                crate::backend::metrics::record_ui_notify_source("polling.idle.state_checks");
+                cx.notify();
+            });
+        }
     }
 
     /// The timed modes' housekeeping lanes, run here when due so a quiet
@@ -582,6 +606,12 @@ impl PollLoop {
             crate::backend::memory_report::next_breakdown_due_in(),
         ];
         if let Some(wait) = idle_lane_wait(housekeeping.into_iter().flatten()) {
+            health_interval = health_interval.min(wait);
+        }
+        let has_toasts = self.overlay_manager.update(cx, |manager, cx| {
+            manager.toast_manager.read(cx).has_toasts()
+        });
+        if let Some(wait) = toast_check_wait(has_toasts) {
             health_interval = health_interval.min(wait);
         }
 
@@ -790,9 +820,6 @@ impl PollLoop {
 
     /// The extra checks deep idle runs before the shared timed lanes.
     fn deep_idle_housekeeping(&mut self, this: &WeakEntity<PollingCoordinator>, cx: &mut AsyncApp) {
-        if self.status.take_due() {
-            let _ = backend::poll_connection_status();
-        }
         maybe_reload_custom_theme_file(&mut self.theme_file_reload);
         if let Ok(has_events) = this.update(cx, |coordinator, cx| {
             coordinator
@@ -1352,6 +1379,12 @@ mod benchmark_tests {
             idle_lane_wait([Duration::ZERO, Duration::from_secs(30)]),
             Some(IDLE_LANE_SLACK)
         );
+    }
+
+    #[test]
+    fn idle_checks_toasts_every_second_only_while_some_show() {
+        assert_eq!(toast_check_wait(true), Some(Duration::from_secs(1)));
+        assert_eq!(toast_check_wait(false), None);
     }
 
     #[test]

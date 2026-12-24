@@ -1582,7 +1582,9 @@ async fn connect_and_listen_inner(
             reset_read_backoff();
         }
         record_activity(connection_generation);
-        crate::managers::frame_rate_controller::record_irc_message();
+        if !is_keepalive(&message) {
+            crate::managers::frame_rate_controller::record_irc_message();
+        }
 
         if let ServerMessage::Notice(n) = &message
             && n.message_text.contains("Login authentication failed")
@@ -1691,6 +1693,13 @@ async fn connect_and_listen_inner(
     Err("Connection lost".to_string())
 }
 
+/// Whether a server line only keeps the connection alive. The client pings
+/// every 30 s, so these arrive on a silent chat too; they feed the connection
+/// watchdog but must not take the UI out of event-driven idle.
+fn is_keepalive(message: &ServerMessage) -> bool {
+    matches!(message, ServerMessage::Ping(_) | ServerMessage::Pong(_))
+}
+
 fn note_irc_send_rejection(session_login: &str, channel: &str, message_id: &str, text: &str) {
     if !matches!(message_id, "msg_slowmode" | "msg_banned" | "msg_timedout") {
         return;
@@ -1792,6 +1801,33 @@ mod timeout_format_tests {
         assert_eq!(format_timeout_duration(86_400), "1d");
         assert_eq!(format_timeout_duration(5_400), "1h 30m");
         assert_eq!(format_timeout_duration(1_209_600), "14d");
+    }
+}
+
+#[cfg(test)]
+mod keepalive_tests {
+    use super::is_keepalive;
+    use core::prelude::v1::test;
+    use twitch_irc::message::{IRCMessage, ServerMessage};
+
+    fn parse(raw: &str) -> ServerMessage {
+        ServerMessage::try_from(IRCMessage::parse(raw).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn only_ping_and_pong_are_keepalives() {
+        assert!(is_keepalive(&parse("PING :tmi.twitch.tv")));
+        assert!(is_keepalive(&parse(
+            ":tmi.twitch.tv PONG tmi.twitch.tv :tmi.twitch.tv"
+        )));
+        for raw in [
+            "@room-id=1;slow=0 :tmi.twitch.tv ROOMSTATE #chan",
+            "@msg-id=slow_off :tmi.twitch.tv NOTICE #chan :This room is no longer in slow mode.",
+            ":user!user@user.tmi.twitch.tv JOIN #chan",
+            ":tmi.twitch.tv RECONNECT",
+        ] {
+            assert!(!is_keepalive(&parse(raw)), "{raw}");
+        }
     }
 }
 

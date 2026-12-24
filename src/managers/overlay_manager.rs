@@ -98,6 +98,7 @@ pub struct OverlayManager {
     /// Push when overlay opens, pop when it closes or Escape is pressed
     escape_stack: Vec<EscapeLayer>,
     _emote_picker_subscription: Subscription,
+    _toast_subscription: Subscription,
 }
 
 impl OverlayManager {
@@ -126,6 +127,11 @@ impl OverlayManager {
         let chatter_list = cx.new(ChatterList::new);
         let thread_viewer = cx.new(|_| ThreadViewer::new(ThreadViewerState::default()));
         let toast_manager = cx.new(|_| ToastManager::new());
+        // An idle polling loop sleeps longer than a toast lasts; waking it lets
+        // it plan for the expiry, also of a toast no user input caused.
+        let toast_subscription = cx.observe(&toast_manager, |_, _, _| {
+            crate::managers::frame_rate_controller::wakeup();
+        });
         let metrics_overlay = cx.new(|_| MetricsOverlay::new());
 
         Self {
@@ -153,6 +159,7 @@ impl OverlayManager {
             tab_bar: None,
             escape_stack: Vec::with_capacity(4),
             _emote_picker_subscription: emote_picker_subscription,
+            _toast_subscription: toast_subscription,
         }
     }
 
