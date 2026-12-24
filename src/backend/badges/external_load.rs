@@ -16,20 +16,27 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 /// How long a load waits for every provider before it publishes the ones that
 /// answered. Each publication rebuilds the chat rows, so the rest follow
 /// together instead of one by one.
 const EARLY_PUBLISH_AFTER: Duration = Duration::from_secs(1);
-/// Waits before a failed provider is asked again; the last one repeats.
+/// Waits before a provider that failed once, twice and so on is asked again;
+/// the last one repeats.
 const RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(30),
     Duration::from_secs(2 * 60),
     Duration::from_secs(10 * 60),
     Duration::from_secs(30 * 60),
 ];
-/// One retry loop serves every failed provider.
+/// Retries due this close together are made together, so that providers that
+/// failed at the same time also publish together.
+const RETRY_GROUPING: Duration = Duration::from_secs(1);
+/// One retry loop serves every failed provider, each at its own time.
 static RETRY_RUNNING: AtomicBool = AtomicBool::new(false);
+/// A provider failed while the retry loop was waiting for another one.
+static RETRY_ADDED: Notify = Notify::const_new();
 
 /// A host that serves global badge assignments, in the order their badges
 /// follow a name.
@@ -49,8 +56,10 @@ pub(super) enum ExternalSource {
 #[derive(Default)]
 struct SourceState {
     loading: bool,
-    /// The last load failed, and none has succeeded since.
-    failed: bool,
+    /// Loads that failed since the last one that succeeded or was not a retry.
+    failures: usize,
+    /// When to ask again; set while the last load is a failed one.
+    retry_at: Option<Instant>,
     fetched_at: Option<Instant>,
 }
 
@@ -63,8 +72,8 @@ pub(super) struct ExternalSources(Mutex<HashMap<ExternalSource, SourceState>>);
 enum Claim {
     /// Providers not loaded yet, or longer ago than the cache lifetime.
     Due,
-    /// Providers whose last load failed.
-    Failed,
+    /// Providers whose last load failed and whose next retry is due.
+    Retry,
 }
 
 impl ExternalSource {
@@ -135,6 +144,7 @@ impl ExternalSources {
         claim: Claim,
         enabled: impl IntoIterator<Item = ExternalSource>,
         ttl: Duration,
+        now: Instant,
     ) -> Vec<ExternalSource> {
         let mut states = self.0.lock_or_recover();
         enabled
@@ -142,31 +152,46 @@ impl ExternalSources {
             .filter(|source| {
                 let state = states.entry(*source).or_default();
                 let wanted = match claim {
-                    Claim::Due => state.fetched_at.is_none_or(|at| at.elapsed() >= ttl),
-                    Claim::Failed => state.failed,
+                    Claim::Due => state
+                        .fetched_at
+                        .is_none_or(|at| now.saturating_duration_since(at) >= ttl),
+                    Claim::Retry => state.retry_at.is_some_and(|at| at <= now + RETRY_GROUPING),
                 };
                 let claimed = wanted && !state.loading;
-                state.loading |= claimed;
+                if claimed {
+                    state.loading = true;
+                    if claim == Claim::Due {
+                        state.failures = 0;
+                    }
+                }
                 claimed
             })
             .collect()
     }
 
-    fn finish(&self, source: ExternalSource, loaded: bool) {
+    fn finish(&self, source: ExternalSource, loaded: bool, now: Instant) {
         let mut states = self.0.lock_or_recover();
         let state = states.entry(source).or_default();
         state.loading = false;
-        state.failed = !loaded;
         if loaded {
-            state.fetched_at = Some(Instant::now());
+            state.fetched_at = Some(now);
+            state.failures = 0;
+            state.retry_at = None;
+        } else {
+            let delay = RETRY_DELAYS[state.failures.min(RETRY_DELAYS.len() - 1)];
+            state.failures += 1;
+            state.retry_at = Some(now + delay);
         }
     }
 
-    fn any_failed(&self, enabled: impl IntoIterator<Item = ExternalSource>) -> bool {
+    /// When the first of the failed providers is to be asked again. One that
+    /// is being asked now counts again once that load has ended.
+    fn next_retry(&self, enabled: impl IntoIterator<Item = ExternalSource>) -> Option<Instant> {
         let states = self.0.lock_or_recover();
         enabled
             .into_iter()
-            .any(|source| states.get(&source).is_some_and(|state| state.failed))
+            .filter_map(|source| states.get(&source).filter(|state| !state.loading)?.retry_at)
+            .min()
     }
 }
 
@@ -180,27 +205,45 @@ fn enabled_sources() -> impl Iterator<Item = ExternalSource> {
 /// yet, in the background: at startup, and when a provider is switched on.
 /// Providers that fail are asked again later.
 pub fn request_external_badge_refresh() {
+    spawn_load(Claim::Due);
+}
+
+/// Load the providers `claim` asks for, which are taken before this returns.
+fn spawn_load(claim: Claim) {
+    let claimed = TWITCH_BADGE_CACHE.external_sources.claim(
+        claim,
+        enabled_sources(),
+        TWITCH_BADGE_CACHE.ttl,
+        Instant::now(),
+    );
+    if claimed.is_empty() {
+        return;
+    }
     crate::backend::bridge::RUNTIME.spawn(async {
-        TWITCH_BADGE_CACHE.load_external_badges(Claim::Due).await;
+        TWITCH_BADGE_CACHE.load_external_badges(claimed).await;
         ensure_retry_loop();
     });
 }
 
 fn ensure_retry_loop() {
     let sources = &TWITCH_BADGE_CACHE.external_sources;
-    if !sources.any_failed(enabled_sources()) || RETRY_RUNNING.swap(true, Ordering::AcqRel) {
+    if sources.next_retry(enabled_sources()).is_none() {
+        return;
+    }
+    if RETRY_RUNNING.swap(true, Ordering::AcqRel) {
+        RETRY_ADDED.notify_one();
         return;
     }
     crate::backend::bridge::RUNTIME.spawn(async move {
-        let mut delays = RETRY_DELAYS.into_iter();
-        let mut delay = Duration::ZERO;
-        while sources.any_failed(enabled_sources()) {
-            delay = delays.next().unwrap_or(delay);
-            tokio::time::sleep(delay).await;
+        while let Some(at) = sources.next_retry(enabled_sources()) {
+            tokio::select! {
+                () = tokio::time::sleep_until(at.into()) => {}
+                () = RETRY_ADDED.notified() => continue,
+            }
             if crate::backend::is_shutdown_started() {
                 return;
             }
-            TWITCH_BADGE_CACHE.load_external_badges(Claim::Failed).await;
+            spawn_load(Claim::Retry);
         }
         RETRY_RUNNING.store(false, Ordering::Release);
         // A load that failed since the last check saw this loop as running.
@@ -209,15 +252,12 @@ fn ensure_retry_loop() {
 }
 
 impl TwitchBadgeCache {
-    async fn load_external_badges(&self, claim: Claim) {
-        let claimed = self
-            .external_sources
-            .claim(claim, enabled_sources(), self.ttl);
+    async fn load_external_badges(&self, claimed: Vec<ExternalSource>) {
         let fetches = claimed
             .into_iter()
             .map(|source| async move { (source, source.fetch(self).await) })
             .collect::<FuturesUnordered<_>>();
-        self.publish_as_loaded(fetches, || notify_all_badge_decorations_changed())
+        self.publish_as_loaded(fetches, notify_all_badge_decorations_changed)
             .await;
     }
 
@@ -239,11 +279,11 @@ impl TwitchBadgeCache {
             tokio::select! {
                 fetched = fetches.next() => match fetched {
                     Some((source, Ok(batch))) => {
-                        self.external_sources.finish(source, true);
+                        self.external_sources.finish(source, true, Instant::now());
                         loaded.push((source, batch));
                     }
                     Some((source, Err(error))) => {
-                        self.external_sources.finish(source, false);
+                        self.external_sources.finish(source, false, Instant::now());
                         crate::log_cache!(warn, "External badge provider failed: {}", error);
                     }
                     None => break,
@@ -465,29 +505,71 @@ mod tests {
     fn only_missing_or_failed_providers_are_claimed() {
         use ExternalSource::{Bttv, Chatsen, Ffz};
         let sources = ExternalSources::default();
+        let now = Instant::now();
         assert_eq!(
-            sources.claim(Claim::Due, [Ffz, Chatsen], TTL),
+            sources.claim(Claim::Due, [Ffz, Chatsen], TTL, now),
             [Ffz, Chatsen]
         );
         // One switched on meanwhile does not wait for those in flight.
-        assert_eq!(sources.claim(Claim::Due, [Ffz, Bttv], TTL), [Bttv]);
-        sources.finish(Ffz, true);
-        sources.finish(Chatsen, false);
-        sources.finish(Bttv, true);
-        assert!(sources.any_failed([Ffz, Bttv, Chatsen]));
-        assert!(!sources.any_failed([Ffz, Bttv]), "switched off");
-        assert_eq!(
-            sources.claim(Claim::Failed, [Ffz, Bttv, Chatsen], TTL),
-            [Chatsen]
-        );
-        sources.finish(Chatsen, true);
-        assert!(!sources.any_failed([Chatsen]));
+        assert_eq!(sources.claim(Claim::Due, [Ffz, Bttv], TTL, now), [Bttv]);
+        sources.finish(Ffz, true, now);
+        sources.finish(Chatsen, false, now);
+        sources.finish(Bttv, true, now);
+        let retry_at = now + RETRY_DELAYS[0];
+        assert_eq!(sources.next_retry([Ffz, Bttv, Chatsen]), Some(retry_at));
+        assert_eq!(sources.next_retry([Ffz, Bttv]), None, "switched off");
         assert!(
             sources
-                .claim(Claim::Due, [Ffz, Bttv, Chatsen], TTL)
+                .claim(Claim::Retry, [Ffz, Bttv, Chatsen], TTL, now)
                 .is_empty()
         );
-        assert_eq!(sources.claim(Claim::Due, [Ffz], Duration::ZERO), [Ffz]);
+        assert_eq!(
+            sources.claim(Claim::Retry, [Ffz, Bttv, Chatsen], TTL, retry_at),
+            [Chatsen]
+        );
+        assert_eq!(sources.next_retry([Chatsen]), None, "being asked");
+        sources.finish(Chatsen, true, retry_at);
+        assert_eq!(sources.next_retry([Chatsen]), None);
+        assert!(
+            sources
+                .claim(Claim::Due, [Ffz, Bttv, Chatsen], TTL, retry_at)
+                .is_empty()
+        );
+        assert_eq!(sources.claim(Claim::Due, [Ffz], TTL, now + TTL), [Ffz]);
+    }
+
+    #[test]
+    fn a_provider_that_stays_down_does_not_delay_the_retries_of_another() {
+        use ExternalSource::{Chatsen, DankChat};
+        let sources = ExternalSources::default();
+        let mut now = Instant::now();
+        sources.claim(Claim::Due, [Chatsen], TTL, now);
+        sources.finish(Chatsen, false, now);
+        for delay in RETRY_DELAYS {
+            assert_eq!(sources.next_retry([Chatsen]), Some(now + delay));
+            now += delay;
+            assert_eq!(sources.claim(Claim::Retry, [Chatsen], TTL, now), [Chatsen]);
+            sources.finish(Chatsen, false, now);
+        }
+        let half_an_hour = RETRY_DELAYS[RETRY_DELAYS.len() - 1];
+        assert_eq!(sources.next_retry([Chatsen]), Some(now + half_an_hour));
+
+        let both = [DankChat, Chatsen];
+        sources.claim(Claim::Due, [DankChat], TTL, now);
+        sources.finish(DankChat, false, now);
+        let first_retry = now + RETRY_DELAYS[0];
+        assert_eq!(sources.next_retry(both), Some(first_retry));
+        assert_eq!(
+            sources.claim(Claim::Retry, both, TTL, first_retry),
+            [DankChat]
+        );
+        sources.finish(DankChat, true, first_retry);
+        assert_eq!(sources.next_retry(both), Some(now + half_an_hour));
+
+        // Switched off and on again, a provider starts over.
+        assert_eq!(sources.claim(Claim::Due, [Chatsen], TTL, now), [Chatsen]);
+        sources.finish(Chatsen, false, now);
+        assert_eq!(sources.next_retry(both), Some(first_retry));
     }
 
     #[test]
