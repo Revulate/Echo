@@ -787,7 +787,7 @@ fn normalize_trusted_link_domains(settings: &mut AppSettings) {
 }
 
 /// Most channels a setting that applies to chosen channels keeps.
-const MAX_LISTED_CHANNELS: usize = 500;
+pub const MAX_LISTED_CHANNELS: usize = 500;
 
 /// Bring a saved channel list into the form [`set_channels_listed`] keeps:
 /// valid lowercase logins, sorted, each once.
@@ -818,6 +818,16 @@ fn set_channels_listed(list: &mut Vec<String>, channels: &[String], listed: bool
     list.append(&mut wanted);
     list.sort_unstable();
     (list.len() != before, true)
+}
+
+/// Add channels to a normalized list as far as it has room for them. What it
+/// already holds always stays.
+fn extend_channel_list(list: &mut Vec<String>, mut channels: Vec<String>) {
+    normalize_channel_list(&mut channels);
+    channels.retain(|channel| list.binary_search(channel).is_err());
+    channels.truncate(MAX_LISTED_CHANNELS.saturating_sub(list.len()));
+    list.append(&mut channels);
+    list.sort_unstable();
 }
 
 /// Whether a normalized list names `channel`, in any case and with or without
@@ -6566,16 +6576,11 @@ fn extend_collections(settings: &mut AppSettings, additions: ImportedCollections
     for option in &additions.display_options {
         apply_display_option(settings, option);
     }
-    for (list, channels) in [
-        (
-            &mut settings.live_alert_channels,
-            additions.live_alert_channels,
-        ),
-        (&mut settings.logged_channels, additions.logged_channels),
-    ] {
-        list.extend(channels);
-        normalize_channel_list(list);
-    }
+    extend_channel_list(
+        &mut settings.live_alert_channels,
+        additions.live_alert_channels,
+    );
+    extend_channel_list(&mut settings.logged_channels, additions.logged_channels);
 }
 
 /// The live settings with `additions` appended, for writing to disk before
@@ -9548,6 +9553,17 @@ mod salvage_tests {
             (false, false)
         );
         assert_eq!(full.len(), MAX_LISTED_CHANNELS);
+
+        // An import fills the room there is and drops nothing already listed.
+        let mut list: Vec<String> = (0..MAX_LISTED_CHANNELS - 2)
+            .map(|i| format!("n{i}"))
+            .chain(["zed".to_string()])
+            .collect();
+        list.sort_unstable();
+        extend_channel_list(&mut list, names(&["zed", "B", "a"]));
+        assert_eq!(list.len(), MAX_LISTED_CHANNELS);
+        assert_eq!(list[0], "a");
+        assert!(channel_is_listed(&list, "zed") && !channel_is_listed(&list, "b"));
     }
 
     #[test]

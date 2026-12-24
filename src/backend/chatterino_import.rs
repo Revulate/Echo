@@ -696,6 +696,15 @@ pub fn stage(request: &ImportRequest, current_tabs: &[TabState]) -> StagedImport
                 staged.push(channel.clone());
             }
         }
+        let room = settings::MAX_LISTED_CHANNELS.saturating_sub(existing.len());
+        let left_out = staged.split_off(room.min(staged.len()));
+        outcome
+            .skipped
+            .extend(left_out.into_iter().map(|channel| SkippedItem {
+                group: Some(group),
+                item: channel,
+                reason: "Echo's list is full".to_string(),
+            }));
     }
 
     for (group, count) in [
@@ -925,6 +934,26 @@ mod tests {
         let index = ImportGroup::LiveAlerts.index();
         assert_eq!(staged.outcome.imported[index], 2);
         assert_eq!(staged.outcome.repeated[index], 1);
+    }
+
+    #[test]
+    fn channels_a_full_list_has_no_room_for_are_reported_as_skipped() {
+        let mut request = request(Vec::new());
+        let mut plan = (*request.plan).clone();
+        plan.logged_channels = (0..settings::MAX_LISTED_CHANNELS + 2)
+            .map(|index| format!("channel{index}"))
+            .collect();
+        request.plan = Arc::new(plan);
+
+        let staged = stage(&request, &[]);
+        let room = settings::MAX_LISTED_CHANNELS;
+        assert_eq!(staged.collections.logged_channels.len(), room);
+        assert_eq!(
+            staged.outcome.imported[ImportGroup::LoggedChannels.index()],
+            room
+        );
+        let left_out: Vec<_> = staged.outcome.skipped.iter().map(|s| &s.item).collect();
+        assert_eq!(left_out, ["channel500", "channel501"]);
     }
 
     #[test]
