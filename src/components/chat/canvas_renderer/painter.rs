@@ -359,6 +359,16 @@ impl CanvasMessageList {
             })
     }
 
+    /// What a search for the selected chat text looks for, empty without a
+    /// selection.
+    pub fn selected_search_text(&self) -> String {
+        self.interaction_state
+            .selection
+            .get_search_text_with(&self.message_model.message_order, |message_id| {
+                self.selection_layout(message_id)
+            })
+    }
+
     fn selection_layout(&self, message_id: &SharedString) -> Option<Arc<CanvasMessageLayout>> {
         let exact_key = self.layout_cache_key_from_shared(message_id.clone());
         self.peek_cached_layout(&exact_key)

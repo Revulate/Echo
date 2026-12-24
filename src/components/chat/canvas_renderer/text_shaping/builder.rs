@@ -55,6 +55,10 @@ pub(super) struct LayoutBuilder<'a> {
     pub(super) line_start_x: f32,
     /// Whether we've passed the username (content has started)
     pub(super) content_started: bool,
+    /// Where the author's name starts in `source_text`, when the row has one.
+    pub(super) source_author_start: Option<usize>,
+    /// Where the message content starts in `source_text`.
+    pub(super) source_content_start: usize,
     /// Whether timestamps are shown (affects wrap indent calculation)
     pub(super) show_timestamp: bool,
 
@@ -159,6 +163,8 @@ impl<'a> LayoutBuilder<'a> {
             content_start_x: MESSAGE_PADDING_LEFT,
             line_start_x: MESSAGE_PADDING_LEFT,
             content_started: false,
+            source_author_start: None,
+            source_content_start: 0,
             show_timestamp,
             segments: SmallVec::new(),
             shaped_lines: SmallVec::new(),
@@ -186,12 +192,18 @@ impl<'a> LayoutBuilder<'a> {
         }
     }
 
+    /// Mark the start of the author's name (after the timestamp and badges)
+    pub(super) fn mark_author_start(&mut self) {
+        self.source_author_start = Some(self.source_offset);
+    }
+
     /// Mark the start of message content (after username)
     /// Wrapped lines will indent to this position
     pub(super) fn mark_content_start(&mut self) {
         self.content_start_x = self.current_x;
         self.line_start_x = self.current_x;
         self.content_started = true;
+        self.source_content_start = self.source_offset;
     }
 
     /// Whether nothing has been placed on the current content line yet.
@@ -953,6 +965,10 @@ impl<'a> LayoutBuilder<'a> {
 
         layout.source_text = self.source_text;
         layout.source_char_len = self.source_offset;
+        layout.source_author_start = self
+            .source_author_start
+            .unwrap_or(self.source_content_start);
+        layout.source_content_start = self.source_content_start;
         layout.pending_native_dimension_urls = self.pending_native_dimension_urls;
         layout.failed_native_dimension_urls = self.failed_native_dimension_urls;
         layout.reserved_badge_channel = self.reserved_badge_channel;

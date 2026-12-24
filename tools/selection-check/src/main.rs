@@ -217,6 +217,8 @@ fn layout_with_text(text: &str) -> Arc<CanvasMessageLayout> {
     Arc::new(CanvasMessageLayout {
         source_text: text.to_string(),
         source_char_len: text.chars().count(),
+        source_author_start: 0,
+        source_content_start: 0,
         segments: Vec::new(),
     })
 }

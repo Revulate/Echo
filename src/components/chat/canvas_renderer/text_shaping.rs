@@ -724,6 +724,7 @@ pub fn build_message_layout(
         builder.wrap_unless_fits(username_width);
 
         let username_start_x = builder.current_x;
+        builder.mark_author_start();
 
         if let Some(color) = maybe_paint.and_then(|paint| {
             add_7tv_painted_username(
@@ -1625,6 +1626,38 @@ mod tests {
             layout.source_text.contains(rtl_text),
             "source_text should preserve logical RTL order"
         );
+    }
+
+    #[test]
+    fn the_layout_knows_where_the_author_and_the_message_start_in_source_text() {
+        let body = "hello there";
+        let mut msg = ChatMessage {
+            id: Arc::from("prefix-msg"),
+            channel: Arc::from("test-channel"),
+            sender: Arc::from("tester"),
+            display_name: Arc::from("Tester"),
+            content: Arc::from(body),
+            slots: vec![MessageSlot::text(body)].into(),
+            ..ChatMessage::default()
+        };
+        let parts = |msg: &ChatMessage| {
+            let layout = build_message_layout(msg, "test-channel", 900.0, true, None);
+            let chars: Vec<char> = layout.source_text.chars().collect();
+            let author = layout.source_author_start..layout.source_content_start;
+            (
+                chars[..author.start].iter().collect::<String>(),
+                chars[author.clone()].iter().collect::<String>(),
+                chars[author.end..].iter().collect::<String>(),
+            )
+        };
+
+        let timestamp = get_cached_timestamp(msg.timestamp).to_string();
+        assert_eq!(
+            parts(&msg),
+            (timestamp.clone(), "Tester: ".to_string(), body.to_string())
+        );
+        msg.flags.is_system = true;
+        assert_eq!(parts(&msg), (timestamp, String::new(), body.to_string()));
     }
 
     #[test]

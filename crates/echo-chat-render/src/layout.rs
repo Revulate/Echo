@@ -470,6 +470,14 @@ pub struct CanvasMessageLayout {
     /// Source text length in Unicode scalar values (chars), cached alongside `source_text`.
     pub source_char_len: usize,
 
+    /// Char index in `source_text` where the author's name starts, after the
+    /// timestamp. Equals `source_content_start` in rows without an author.
+    pub source_author_start: usize,
+
+    /// Char index in `source_text` where the message itself starts, after the
+    /// timestamp and the author.
+    pub source_content_start: usize,
+
     /// Mention highlight regions (x, y, width, height for background rectangles)
     pub mention_highlights: SmallVec<[(f32, f32, f32, f32); 4]>,
 
@@ -554,6 +562,8 @@ impl CanvasMessageLayout {
             low_trust: LowTrustTreatment::None,
             source_text: String::new(),
             source_char_len: 0,
+            source_author_start: 0,
+            source_content_start: 0,
             mention_highlights: SmallVec::new(),
             line_count: 1,
             has_reply_indicator: false,

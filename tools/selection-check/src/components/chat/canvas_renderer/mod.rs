@@ -23,6 +23,8 @@ pub mod layout {
         pub source_text: String,
         #[allow(dead_code)] // read by selection.rs's own unit tests
         pub source_char_len: usize,
+        pub source_author_start: usize,
+        pub source_content_start: usize,
         pub segments: Vec<LayoutSegment>,
     }
 
@@ -32,6 +34,8 @@ pub mod layout {
             Self {
                 source_text: String::new(),
                 source_char_len: 0,
+                source_author_start: 0,
+                source_content_start: 0,
                 segments: Vec::new(),
             }
         }

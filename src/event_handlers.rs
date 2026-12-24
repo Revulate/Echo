@@ -34,7 +34,7 @@ fn open_search_for_active_tab(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
         return;
     };
     let _ = app_state;
-    let selection = app.active_chat_selection(cx);
+    let selection = app.active_chat_search_text(cx);
 
     app.overlay_manager
         .read(cx)
@@ -55,7 +55,7 @@ fn open_search_for_all_tabs(app: &mut EchoApp, cx: &mut Context<EchoApp>) {
         .into_iter()
         .collect();
     channels.sort();
-    let selection = app.active_chat_selection(cx);
+    let selection = app.active_chat_search_text(cx);
 
     app.overlay_manager
         .read(cx)

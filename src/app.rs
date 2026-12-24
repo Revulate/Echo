@@ -6582,11 +6582,18 @@ impl EchoApp {
         })
     }
 
-    /// The chat text selected in the active split, empty without a selection.
-    pub(crate) fn active_chat_selection(&self, cx: &Context<Self>) -> String {
+    /// The text to search for from the active split's selection, empty without
+    /// a selection.
+    pub(crate) fn active_chat_search_text(&self, cx: &Context<Self>) -> String {
         self.active_split_target(cx)
             .and_then(|(_channel, _path, split_id)| self.chat_views.get(&split_id))
-            .map(|chat_view| chat_view.read(cx).canvas_list.read(cx).selected_text())
+            .map(|chat_view| {
+                chat_view
+                    .read(cx)
+                    .canvas_list
+                    .read(cx)
+                    .selected_search_text()
+            })
             .unwrap_or_default()
     }
 

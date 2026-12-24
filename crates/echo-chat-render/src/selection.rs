@@ -176,7 +176,46 @@ impl SelectionState {
     pub fn get_selected_text_with<F>(
         &self,
         message_order: &[SharedString],
+        resolve_layout: F,
+    ) -> String
+    where
+        F: FnMut(&SharedString) -> Option<Arc<CanvasMessageLayout>>,
+    {
+        self.selected_text_from(message_order, resolve_layout, |_layout| 0)
+    }
+
+    /// Get the selected text as something to search for: the messages without
+    /// their timestamps and authors, or the author's name when the selection
+    /// covers no message text.
+    pub fn get_search_text_with<F>(
+        &self,
+        message_order: &[SharedString],
         mut resolve_layout: F,
+    ) -> String
+    where
+        F: FnMut(&SharedString) -> Option<Arc<CanvasMessageLayout>>,
+    {
+        let messages = self.selected_text_from(message_order, &mut resolve_layout, |layout| {
+            layout.source_content_start
+        });
+        if !messages.trim().is_empty() {
+            return messages;
+        }
+        self.selected_text_from(message_order, resolve_layout, |layout| {
+            layout.source_author_start
+        })
+        .trim_end()
+        .trim_end_matches(':')
+        .to_string()
+    }
+
+    /// The selected text, leaving out what each row has before the char index
+    /// `row_start` gives for it.
+    fn selected_text_from<F>(
+        &self,
+        message_order: &[SharedString],
+        mut resolve_layout: F,
+        row_start: impl Fn(&CanvasMessageLayout) -> usize,
     ) -> String
     where
         F: FnMut(&SharedString) -> Option<Arc<CanvasMessageLayout>>,
@@ -188,58 +227,40 @@ impl SelectionState {
 
         let mut result = String::new();
 
-        // Use stored indices directly (O(1) instead of 2 linear scans)
-        let start_order_idx = start.message_index;
-        let end_order_idx = end.message_index;
-
-        // Only iterate over messages in the selection range
-        #[allow(clippy::needless_range_loop)]
-        // i is used for both indexing and boundary comparisons
-        for i in start_order_idx..=end_order_idx.min(message_order.len().saturating_sub(1)) {
-            let Some(msg_id) = message_order.get(i) else {
-                break;
-            };
-            let layout = match resolve_layout(msg_id) {
-                Some(layout) => layout,
-                None => continue,
+        // Only the rows inside the selection are visited, by stored index.
+        let first_row = start.message_index;
+        let last_row = end.message_index;
+        for (row, msg_id) in message_order
+            .iter()
+            .enumerate()
+            .take(last_row.saturating_add(1))
+            .skip(first_row)
+        {
+            let Some(layout) = resolve_layout(msg_id) else {
+                continue;
             };
 
             let source = &layout.source_text;
-
-            if i == start_order_idx && i == end_order_idx {
-                // Selection within single message
-                // Convert char indices to byte indices for safe UTF-8 slicing
-                let start_byte = source
+            // Selection indices count chars; slicing needs byte offsets.
+            let byte_at = |char_index: usize| {
+                source
                     .char_indices()
-                    .nth(start.char_index)
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(source.len());
-                let end_byte = source
-                    .char_indices()
-                    .nth(end.char_index)
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(source.len());
-                result.push_str(&source[start_byte..end_byte]);
-            } else if i == start_order_idx {
-                // First message: from start char to end
-                let start_byte = source
-                    .char_indices()
-                    .nth(start.char_index)
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(source.len());
-                result.push_str(&source[start_byte..]);
-                result.push('\n');
-            } else if i == end_order_idx {
-                // Last message: from beginning to end char
-                let end_byte = source
-                    .char_indices()
-                    .nth(end.char_index)
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(source.len());
-                result.push_str(&source[..end_byte]);
+                    .nth(char_index)
+                    .map_or(source.len(), |(idx, _)| idx)
+            };
+            let selected_start = if row == first_row {
+                start.char_index
             } else {
-                // Middle message: full text
-                result.push_str(source);
+                0
+            };
+            let start_byte = byte_at(selected_start.max(row_start(&layout)));
+            let end_byte = if row == last_row {
+                byte_at(end.char_index)
+            } else {
+                source.len()
+            };
+            result.push_str(source.get(start_byte..end_byte).unwrap_or_default());
+            if row != last_row {
                 result.push('\n');
             }
         }
@@ -631,6 +652,40 @@ mod tests {
         assert_eq!(word_char_range_at(&layout, 7), 7..9);
         assert_eq!(word_char_range_at(&layout, 8), 7..9);
         assert_eq!(word_char_range_at(&layout, 9), 7..9);
+    }
+
+    #[test]
+    fn search_text_leaves_out_timestamps_and_authors() {
+        let row = |message_id: &str, body: &str| {
+            let text = format!("12:34Zoë: {body}");
+            let mut layout = CanvasMessageLayout::new(message_id.to_string(), "test-channel");
+            layout.source_char_len = text.chars().count();
+            layout.source_text = text;
+            layout.source_author_start = 5;
+            layout.source_content_start = 10;
+            Arc::new(layout)
+        };
+        let rows = [row("m0", "hello there"), row("m1", "second")];
+        let order = [SharedString::from("m0"), SharedString::from("m1")];
+        let search_text = |from: (usize, usize), to: (usize, usize)| {
+            let mut selection = SelectionState::new();
+            selection.start_selection(point("from", from.0, from.1));
+            selection.extend_selection(point("to", to.0, to.1));
+            selection.get_search_text_with(&order, |message_id| {
+                let row = order.iter().position(|id| id == message_id)?;
+                Some(rows[row].clone())
+            })
+        };
+
+        assert_eq!(search_text((0, 0), (0, 21)), "hello there");
+        assert_eq!(search_text((0, 5), (0, 15)), "hello");
+        assert_eq!(search_text((0, 16), (0, 21)), "there");
+        assert_eq!(search_text((0, 7), (1, 16)), "hello there\nsecond");
+        assert_eq!(search_text((0, 21), (1, 16)), "\nsecond");
+        // The name is the search when nothing else is selected.
+        assert_eq!(search_text((0, 0), (0, 9)), "Zoë");
+        assert_eq!(search_text((0, 5), (0, 8)), "Zoë");
+        assert_eq!(search_text((0, 0), (0, 5)), "");
     }
 
     #[test]
