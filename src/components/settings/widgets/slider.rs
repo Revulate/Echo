@@ -288,7 +288,7 @@ pub fn slider<
                     .top(px((thumb_size - track_height) / 2.0))
                     .h(px(track_height))
                     .rounded(px(track_height / 2.0))
-                    .bg(colors::bg_elevated()),
+                    .bg(colors::settings_rule(colors::settings_group_surface())),
             )
             .child(
                 div()

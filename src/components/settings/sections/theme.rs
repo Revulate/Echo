@@ -555,7 +555,7 @@ fn render_preview_message<M: Into<SharedString>>(
                     .justify_center()
                     .text_size(px((badge_size * 0.5).clamp(7.0, 10.0)))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(colors::accent_hover())
+                    .text_color(colors::accent_text())
                     .child(badge_label.to_string()),
             )
         })
@@ -591,7 +591,7 @@ fn render_preview_message<M: Into<SharedString>>(
                                 svg()
                                     .path("icons/smile.svg")
                                     .size(px((emote_size - 4.0).max(10.0)))
-                                    .text_color(colors::accent_hover()),
+                                    .text_color(colors::accent_text()),
                             ),
                     )
                 }),
@@ -701,7 +701,7 @@ fn render_appearance_preview(
                 timestamp.as_deref(),
                 Some("E"),
                 preview_username(username_display_mode, "revulate", "Revulate"),
-                colors::accent_hover(),
+                colors::accent_text(),
                 "Desktop Echo, tuned your way.",
                 font_size,
                 badge_size,
@@ -808,7 +808,7 @@ pub(super) fn render_highlight_sample_preview(
                 metrics.timestamp.as_deref(),
                 None,
                 preview_username(metrics.username_display_mode, login, login),
-                colors::accent_hover(),
+                colors::accent_text(),
                 message,
                 metrics.font_size,
                 metrics.badge_size,
@@ -842,7 +842,7 @@ pub(super) fn render_highlight_preview() -> impl IntoElement {
                 timestamp.as_deref(),
                 Some("@"),
                 preview_username(username_display_mode, "revulate", "Revulate"),
-                colors::accent_hover(),
+                colors::accent_text(),
                 "Mentioned you in chat.",
                 font_size,
                 badge_size,
