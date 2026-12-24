@@ -74,6 +74,15 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
                 .collect()
         })
         .unwrap_or_default();
+    let external_badges = if FILTER_STORE.costly_variables().external_badges {
+        TWITCH_BADGE_CACHE.external_badges_for_filter(
+            &msg.channel_login,
+            &msg.sender.login,
+            Some(&msg.sender.id),
+        )
+    } else {
+        Vec::new()
+    };
     let filter_ctx = TestContext {
         content: filter_text.clone(),
         author: msg.sender.login.clone(),
@@ -86,6 +95,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
                 .map(|badge| badge.name.as_str())
                 .chain(source_badge_names.iter().copied()),
         ),
+        external_badges,
         channel_name: msg.channel_login.clone(),
         bits_amount,
         sub_length,

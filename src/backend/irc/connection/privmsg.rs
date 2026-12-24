@@ -418,9 +418,37 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
         crate::backend::settings::get_exclude_user_messages_from_filter()
             && sender_login.eq_ignore_ascii_case(&username);
     let need_filter_store = !exclude_self_from_filters && FILTER_STORE.has_enabled_rules();
-    let need_filter_highlights =
-        !highlight_blacklisted_sender && crate::backend::settings::has_filter_highlight_rules();
-    let filter_ctx = if need_filter_store || need_filter_highlights {
+    let filter_highlight_variables = (!highlight_blacklisted_sender)
+        .then(crate::backend::settings::filter_highlight_variables)
+        .flatten();
+    let filter_ctx = if need_filter_store || filter_highlight_variables.is_some() {
+        let mut costly = filter_highlight_variables.unwrap_or_default();
+        if need_filter_store {
+            costly = costly.union(FILTER_STORE.costly_variables());
+        }
+        let is_highlighted = highlighted
+            || (costly.highlighted
+                && !highlight_blacklisted_sender
+                && ((is_reply_to_participated_thread
+                    && crate::backend::settings::is_builtin_highlight_enabled("thread"))
+                    || custom_rule_highlights(|targets| {
+                        crate::backend::settings::match_highlight_rule_for_targets(
+                            &content,
+                            &sender_login,
+                            &badge_keys_for_highlights,
+                            targets,
+                        )
+                        .is_some()
+                    })));
+        let external_badges = if costly.external_badges {
+            TWITCH_BADGE_CACHE.external_badges_for_filter(
+                &msg.channel_login,
+                &sender_login,
+                Some(&msg.sender.id),
+            )
+        } else {
+            Vec::new()
+        };
         Some(TestContext {
             content: content.clone(),
             author: sender_login.clone(),
@@ -450,7 +478,8 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             is_whisper: false,
             is_announcement: false,
             is_system: false,
-            is_highlighted: highlighted,
+            external_badges,
+            is_highlighted,
             is_cheer,
             is_shared_chat,
             is_similar,

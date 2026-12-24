@@ -4,6 +4,8 @@ use arc_swap::ArcSwap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
+use echo_core::filter_expression::CostlyVariables;
+
 use super::{
     HighlightBlacklistUser, HighlightRule, HighlightRuleEffects, HighlightRuleTarget,
     MatchedHighlightRule,
@@ -12,7 +14,8 @@ use super::{
 #[derive(Default)]
 pub(super) struct CompiledHighlightRules {
     rules: Vec<CompiledHighlightRule>,
-    has_filter_rules: bool,
+    /// The costly variables the filter rules read; `None` without any.
+    filter_variables: Option<CostlyVariables>,
 }
 
 struct CompiledHighlightRule {
@@ -120,12 +123,16 @@ impl CompiledHighlightRules {
             .filter(|rule| rule.enabled)
             .filter_map(CompiledHighlightRule::from_rule)
             .collect();
-        let has_filter_rules = rules
+        let filter_variables = rules
             .iter()
-            .any(|rule| rule.target == HighlightRuleTarget::Filter);
+            .filter_map(|rule| match &rule.matcher {
+                HighlightMatcher::Filter(expression) => Some(expression.costly_variables()),
+                _ => None,
+            })
+            .reduce(CostlyVariables::union);
         Self {
             rules,
-            has_filter_rules,
+            filter_variables,
         }
     }
 
@@ -417,8 +424,8 @@ pub(super) fn rule_produces_origin(
     }
 }
 
-pub(super) fn has_filter_rules() -> bool {
-    current().has_filter_rules
+pub(super) fn filter_variables() -> Option<CostlyVariables> {
+    current().filter_variables
 }
 
 pub(super) fn match_rule_for_targets(
@@ -626,6 +633,27 @@ mod tests {
         assert!(effects.play_sound);
         assert!(effects.show_in_mentions);
         assert_eq!(effects.sound_path.as_deref(), Some("ding.wav"));
+    }
+
+    #[test]
+    fn filter_rules_report_the_costly_variables_they_read() {
+        let compiled = |rules: &[HighlightRule]| CompiledHighlightRules::from_rules(rules);
+        let phrase = rule(HighlightRuleTarget::Phrase, "flags.highlighted");
+        let plain = rule(HighlightRuleTarget::Filter, "author.subbed");
+        let costly = rule(HighlightRuleTarget::Filter, "flags.highlighted");
+        assert_eq!(
+            compiled(std::slice::from_ref(&phrase)).filter_variables,
+            None
+        );
+        assert_eq!(
+            compiled(&[phrase, plain.clone()]).filter_variables,
+            Some(CostlyVariables::default())
+        );
+        assert!(
+            compiled(&[plain, costly])
+                .filter_variables
+                .is_some_and(|read| read.highlighted && !read.external_badges)
+        );
     }
 
     #[test]

@@ -367,6 +367,23 @@ impl TwitchBadgeCache {
         resolved
     }
 
+    /// A user's third-party badges as filters see them: every key
+    /// (`ffz:bot`), and the title its provider gives it, if any.
+    pub fn external_badges_for_filter(
+        &self,
+        channel_login: &str,
+        login: &str,
+        user_id: Option<&str>,
+    ) -> Vec<String> {
+        let mut badges = self.get_external_badge_keys_for_user_sync(channel_login, login, user_id);
+        let titles: Vec<String> = badges
+            .iter()
+            .filter_map(|key| self.get_external_badge_title(key))
+            .collect();
+        badges.extend(titles);
+        badges
+    }
+
     pub fn publish_ffz_channel_badges(
         &self,
         channel_login: &str,
@@ -1987,4 +2004,31 @@ fn get_embedded_global_badges() -> HashMap<String, String> {
 
     crate::log_cache!(info, "Using {} embedded fallback badges", badges.len());
     badges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn filters_see_external_badge_keys_and_titles() {
+        let cache = TwitchBadgeCache::new();
+        assert!(
+            cache
+                .external_badges_for_filter("channel", "viewer", Some("1"))
+                .is_empty()
+        );
+        cache.external_by_login.insert(
+            "viewer".to_string(),
+            smallvec::smallvec![Arc::from("ffz:bot"), Arc::from("dankchat:dev")],
+        );
+        cache
+            .external_badge_titles
+            .insert("dankchat:dev".to_string(), Arc::from("DankChat Developer"));
+        assert_eq!(
+            cache.external_badges_for_filter("channel", "Viewer", None),
+            ["ffz:bot", "dankchat:dev", "DankChat Developer"]
+        );
+    }
 }

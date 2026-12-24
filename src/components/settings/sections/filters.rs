@@ -779,6 +779,19 @@ fn filter_rules_summary(rule_count: usize, editor: &EditorSnapshot<FilterEditorS
     }
 }
 
+/// Whether the draft names a variable that Twitch does not send with chat
+/// messages, only with redemption events.
+fn reads_reward_details(expression: &str) -> bool {
+    [
+        "reward.title",
+        "reward.name",
+        "reward.cost",
+        "reward.points",
+    ]
+    .iter()
+    .any(|variable| expression.contains(variable))
+}
+
 fn render_editor<T: 'static>(
     editor: FilterEditorState,
     editor_generation: u64,
@@ -805,6 +818,20 @@ fn render_editor<T: 'static>(
             FILTER_EXPRESSION,
             expression_input.render(cx),
         ))
+        .when(
+            editor.action != FilterAction::Replace && reads_reward_details(&editor.expression),
+            |col| {
+                col.child(
+                    div()
+                        .text_size(px(FontSize::SM))
+                        .text_color(colors::text_muted())
+                        .child(
+                            "The reward's title and cost are only known on redemption event rows. \
+                         Chat messages sent with a reward have neither.",
+                        ),
+                )
+            },
+        )
         .child(setting_target(
             FILTER_ACTION,
             setting_row(

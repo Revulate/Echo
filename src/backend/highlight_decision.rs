@@ -70,6 +70,17 @@ pub fn is_mention_highlight(blacklisted_sender: bool, account_name_mention: bool
     !blacklisted_sender && account_name_mention
 }
 
+/// Whether a phrase, user or badge rule would highlight the message, for
+/// `flags.highlighted`. Filter rules are left out: they can read that flag
+/// themselves. `matches` runs the rules with the given targets.
+pub fn custom_rule_highlights(matches: impl Fn(&[HighlightRuleTarget]) -> bool) -> bool {
+    use super::settings::is_builtin_highlight_enabled;
+
+    (is_builtin_highlight_enabled("custom_rule")
+        && matches(&[HighlightRuleTarget::Phrase, HighlightRuleTarget::User]))
+        || (is_builtin_highlight_enabled("custom_badge") && matches(&CUSTOM_BADGE_TARGETS))
+}
+
 /// Facts about a message gathered before its highlight is decided.
 pub struct PrivmsgHighlightSignals<'a> {
     /// The sender is on the highlight exclusion list.
@@ -475,6 +486,17 @@ pub fn test_highlight_sample(sample: &HighlightSample) -> HighlightTestOutcome {
         })
         .collect();
 
+    let rules = match sample.rules.as_deref() {
+        Some(rules) => HighlightRuleSet::from_rules(rules),
+        None => HighlightRuleSet::published(),
+    };
+    let rule_highlighted = !blacklisted_sender
+        && custom_rule_highlights(|targets| {
+            rules
+                .match_for_targets(&content, &sender_login, &badges, targets, own_sender)
+                .is_some()
+        });
+
     let filter_ctx = super::filters::TestContext {
         content: content.clone(),
         author: sender_login.clone(),
@@ -485,7 +507,12 @@ pub fn test_highlight_sample(sample: &HighlightSample) -> HighlightTestOutcome {
             .iter()
             .any(|name| super::irc::is_subscriber_badge_name(name)),
         is_action,
-        is_highlighted: highlighted,
+        is_highlighted: highlighted || rule_highlighted,
+        external_badges: super::badges::TWITCH_BADGE_CACHE.external_badges_for_filter(
+            &channel,
+            &sender_login,
+            None,
+        ),
         channel_watching: super::browser_watching::is_current_channel(&channel),
         channel_live: super::bridge::get_cached_channel_live_status(&channel),
         ..Default::default()
@@ -511,10 +538,6 @@ pub fn test_highlight_sample(sample: &HighlightSample) -> HighlightTestOutcome {
         };
     }
 
-    let rules = match sample.rules.as_deref() {
-        Some(rules) => HighlightRuleSet::from_rules(rules),
-        None => HighlightRuleSet::published(),
-    };
     let (configured, configured_badge) = if blacklisted_sender {
         (None, None)
     } else {
@@ -948,10 +971,15 @@ mod tests {
         )
     }
 
-    /// One test, because it changes process-wide settings the other cases read.
+    /// Held by tests that change or depend on the process-wide switches for
+    /// custom rules, custom badges and the Phrase sound.
+    static SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn matching_rules_keep_their_effects_whichever_highlight_wins() {
         use crate::backend::settings::set_builtin_highlight_enabled;
+
+        let _switches = SWITCHES.lock().unwrap_or_else(|error| error.into_inner());
 
         let phrase = highlight_rule(HighlightRuleTarget::Phrase, "hello");
         let mut friend = highlight_rule(HighlightRuleTarget::User, "friend");
@@ -1016,7 +1044,11 @@ mod tests {
             decide(&with_badge, signals(false)).alert(),
             PrivmsgHighlightAlert::Rule
         );
+        let badge_only = |targets: &[HighlightRuleTarget]| targets == CUSTOM_BADGE_TARGETS;
+        assert!(custom_rule_highlights(badge_only));
+        assert!(!custom_rule_highlights(|_| false));
         set_builtin_highlight_enabled("custom_badge", false);
+        assert!(!custom_rule_highlights(badge_only));
         assert_eq!(
             decide(&with_badge, signals(false)).alert(),
             PrivmsgHighlightAlert::None
@@ -1036,5 +1068,32 @@ mod tests {
         assert_eq!(decision.sound(), None);
         assert!(!in_mentions(&decision));
         set_builtin_highlight_enabled("custom_rule", true);
+    }
+
+    /// The tester runs the draft rules it is given against one sample.
+    #[test]
+    fn a_filter_rule_reading_flags_highlighted_sees_the_other_rules() {
+        let _switches = SWITCHES.lock().unwrap_or_else(|error| error.into_inner());
+        let mut filter = highlight_rule(HighlightRuleTarget::Filter, "flags.highlighted");
+        filter.alert = true;
+        let mut badge = highlight_rule(HighlightRuleTarget::Badge, "vip");
+        let sample = |rules: Vec<crate::backend::settings::HighlightRule>| HighlightSample {
+            message: "unrelated".to_string(),
+            sender_login: "someone".to_string(),
+            badges: vec!["vip".to_string()],
+            channel: "channel".to_string(),
+            sent_by_me: false,
+            rules: Some(rules),
+        };
+        let highlight = |rules| test_highlight_sample(&sample(rules)).highlight_type;
+
+        assert_eq!(highlight(vec![filter.clone()]), None);
+        badge.enabled = false;
+        assert_eq!(highlight(vec![filter.clone(), badge.clone()]), None);
+        badge.enabled = true;
+        assert!(matches!(
+            highlight(vec![filter, badge]),
+            Some(HighlightType::CustomPhrase { .. })
+        ));
     }
 }

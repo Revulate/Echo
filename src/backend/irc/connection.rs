@@ -13,8 +13,9 @@ use crate::backend::emotes::EMOTE_CACHE;
 use crate::backend::filters::{FILTER_STORE, FilterAction, TestContext};
 use crate::backend::highlight_decision::{
     CUSTOM_BADGE_TARGETS, CUSTOM_RULE_TARGETS, PrivmsgFilterOutcome, PrivmsgHighlightAlert,
-    PrivmsgHighlightSignals, PrivmsgHighlightSound, decide_privmsg_highlight,
-    fold_privmsg_filter_results, is_mention_highlight, privmsg_shows_in_mentions,
+    PrivmsgHighlightSignals, PrivmsgHighlightSound, custom_rule_highlights,
+    decide_privmsg_highlight, fold_privmsg_filter_results, is_mention_highlight,
+    privmsg_shows_in_mentions,
 };
 use crate::backend::models::{ChatMessage, HighlightType, ReplyInfo, SystemMessageType};
 use crate::backend::notifications::{

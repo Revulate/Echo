@@ -65,6 +65,25 @@ pub struct FilterExpression {
     expr: Expr,
 }
 
+/// Which variables that take real work to fill in an expression reads, so a
+/// caller fills [`FilterContext::is_highlighted`] from the highlight rules and
+/// [`FilterContext::external_badges`] only for expressions that need them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CostlyVariables {
+    pub highlighted: bool,
+    pub external_badges: bool,
+}
+
+impl CostlyVariables {
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            highlighted: self.highlighted || other.highlighted,
+            external_badges: self.external_badges || other.external_badges,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterEvaluation {
     pub matched: bool,
@@ -76,6 +95,11 @@ impl FilterExpression {
         Parser::new(source)
             .and_then(|mut parser| parser.parse())
             .map(|expr| Self { expr })
+    }
+
+    /// The [`CostlyVariables`] read anywhere in the expression.
+    pub fn costly_variables(&self) -> CostlyVariables {
+        self.expr.costly_variables()
     }
 
     pub fn evaluate(&self, context: &FilterContext) -> Result<FilterEvaluation, String> {
@@ -111,6 +135,30 @@ enum Expr {
         op: BinaryOp,
         rhs: Box<Expr>,
     },
+}
+
+impl Expr {
+    fn costly_variables(&self) -> CostlyVariables {
+        let all = |exprs: &[Expr]| {
+            exprs.iter().fold(CostlyVariables::default(), |read, expr| {
+                read.union(expr.costly_variables())
+            })
+        };
+        match self {
+            Self::Literal(_) => CostlyVariables::default(),
+            Self::Variable(name) => CostlyVariables {
+                highlighted: matches!(name.as_str(), "flags.highlighted" | "flags.highlight"),
+                external_badges: matches!(
+                    name.as_str(),
+                    "author.external_badges" | "author.external_badge"
+                ),
+            },
+            Self::List(values) => all(values),
+            Self::Not(value) => value.costly_variables(),
+            Self::Chain { terms, .. } => all(terms),
+            Self::Binary { lhs, rhs, .. } => lhs.costly_variables().union(rhs.costly_variables()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1260,6 +1308,33 @@ mod tests {
             r#"message.content startswith "İSTANBUL" && message.content endswith "İSTANBUL""#,
             context
         ));
+    }
+
+    #[test]
+    fn reports_the_costly_variables_an_expression_reads() {
+        let reads = |source: &str| {
+            FilterExpression::parse(source)
+                .expect("valid expression")
+                .costly_variables()
+        };
+        assert_eq!(
+            reads(r#"author.subbed && message.content contains "flags.highlighted""#),
+            CostlyVariables::default()
+        );
+        assert_eq!(
+            reads("bits > 1 && (true || !flags.highlighted)"),
+            CostlyVariables {
+                highlighted: true,
+                external_badges: false,
+            }
+        );
+        assert_eq!(
+            reads(r#"{author.external_badges, flags.highlight} contains "x""#),
+            CostlyVariables {
+                highlighted: true,
+                external_badges: true,
+            }
+        );
     }
 
     #[test]

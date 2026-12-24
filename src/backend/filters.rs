@@ -5,7 +5,9 @@
 //! and left-to-right math.
 
 use super::lock_utils::RwLockExt;
-pub use echo_core::filter_expression::{FilterContext as TestContext, FilterExpression};
+pub use echo_core::filter_expression::{
+    CostlyVariables, FilterContext as TestContext, FilterExpression,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -70,12 +72,19 @@ pub struct FilterTestResult {
 type CompiledRule = (FilterAction, Option<Arc<FilterExpression>>);
 
 #[derive(Debug, Default)]
+struct CompiledRules {
+    rules: Vec<CompiledRule>,
+    /// What any of `rules` reads.
+    costly_variables: CostlyVariables,
+}
+
+#[derive(Debug, Default)]
 struct FilterState {
     filters: Vec<FilterRule>,
     compiled: HashMap<String, Result<FilterExpression, String>>,
     /// The rules `test_message` evaluates and the
     /// `settings::filters_version()` they were built from.
-    rules: Option<(u64, Arc<[CompiledRule]>)>,
+    rules: Option<(u64, Arc<CompiledRules>)>,
 }
 
 /// Filter store manager.
@@ -110,33 +119,38 @@ impl FilterStore {
     /// Whether any enabled non-Replace filter rules are currently configured.
     #[inline]
     pub fn has_enabled_rules(&self) -> bool {
-        !self.compiled_rules().is_empty()
+        !self.compiled_rules().rules.is_empty()
+    }
+
+    /// The costly variables any enabled rule reads.
+    pub fn costly_variables(&self) -> CostlyVariables {
+        self.compiled_rules().costly_variables
     }
 
     /// Test a message against all enabled filters.
     pub fn test_message(&self, ctx: &TestContext) -> Vec<FilterTestResult> {
-        evaluate_rules(&self.compiled_rules(), ctx)
+        evaluate_rules(&self.compiled_rules().rules, ctx)
     }
 
     /// The rules to evaluate, compiled once per filter-set version instead
     /// of cloning every rule and expression for each message. Shared
     /// expressions also keep their regexes' match caches warm.
-    fn compiled_rules(&self) -> Arc<[CompiledRule]> {
+    fn compiled_rules(&self) -> Arc<CompiledRules> {
         let version = crate::backend::settings::filters_version();
         if let Some((built, rules)) = &self.state.read_or_recover().rules
             && *built == version
         {
             return Arc::clone(rules);
         }
-        let rules = self.compile_rules(self.filters());
+        let rules = Arc::new(self.compile_rules(self.filters()));
         self.state.write_or_recover().rules = Some((version, Arc::clone(&rules)));
         rules
     }
 
     /// The enabled, non-empty, non-Replace rules of `filters`, in order,
     /// each with its compiled expression or none when it does not parse.
-    fn compile_rules(&self, filters: Vec<FilterRule>) -> Arc<[CompiledRule]> {
-        filters
+    fn compile_rules(&self, filters: Vec<FilterRule>) -> CompiledRules {
+        let rules: Vec<CompiledRule> = filters
             .into_iter()
             .filter(|filter| {
                 filter.enabled
@@ -147,7 +161,17 @@ impl FilterStore {
                 let compiled = self.compiled_expression(&filter.expression).ok();
                 (filter.action, compiled.map(Arc::new))
             })
-            .collect()
+            .collect();
+        let costly_variables = rules
+            .iter()
+            .filter_map(|(_, expression)| expression.as_ref())
+            .fold(CostlyVariables::default(), |read, expression| {
+                read.union(expression.costly_variables())
+            });
+        CompiledRules {
+            rules,
+            costly_variables,
+        }
     }
 
     fn compiled_expression(&self, expr: &str) -> Result<FilterExpression, String> {
@@ -216,28 +240,30 @@ mod tests {
     #[test]
     fn a_rule_that_does_not_parse_yields_an_unmatched_result_with_its_action() {
         let store = FilterStore::new();
-        let rules = store.compile_rules(vec![
-            rule(
-                "broken",
-                "message.content contains (",
-                FilterAction::Hide,
-                true,
-            ),
-            rule(
-                "disabled",
-                r#"message.content contains "hi""#,
-                FilterAction::Hide,
-                false,
-            ),
-            rule("blank", "   ", FilterAction::Hide, true),
-            rule("replace", "hi", FilterAction::Replace, true),
-            rule(
-                "match",
-                r#"message.content contains "hi""#,
-                FilterAction::Highlight,
-                true,
-            ),
-        ]);
+        let rules = store
+            .compile_rules(vec![
+                rule(
+                    "broken",
+                    "message.content contains (",
+                    FilterAction::Hide,
+                    true,
+                ),
+                rule(
+                    "disabled",
+                    r#"message.content contains "hi""#,
+                    FilterAction::Hide,
+                    false,
+                ),
+                rule("blank", "   ", FilterAction::Hide, true),
+                rule("replace", "hi", FilterAction::Replace, true),
+                rule(
+                    "match",
+                    r#"message.content contains "hi""#,
+                    FilterAction::Highlight,
+                    true,
+                ),
+            ])
+            .rules;
         assert!(rules[0].1.is_none(), "the broken rule does not parse");
         let ctx = TestContext {
             content: "hi chat".to_string(),
@@ -253,5 +279,30 @@ mod tests {
             vec![(false, FilterAction::Hide), (true, FilterAction::Highlight)]
         );
         assert!(results[0].matched_text.is_none());
+    }
+    #[test]
+    fn only_enabled_rules_ask_for_costly_variables() {
+        let store = FilterStore::new();
+        let highlighted = |enabled| {
+            rule(
+                "highlighted",
+                "!flags.highlighted",
+                FilterAction::Hide,
+                enabled,
+            )
+        };
+        let plain = rule("plain", "author.subbed", FilterAction::Hide, true);
+        assert!(
+            store
+                .compile_rules(vec![plain.clone(), highlighted(true)])
+                .costly_variables
+                .highlighted
+        );
+        assert_eq!(
+            store
+                .compile_rules(vec![plain, highlighted(false)])
+                .costly_variables,
+            CostlyVariables::default()
+        );
     }
 }

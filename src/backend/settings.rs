@@ -5801,8 +5801,10 @@ pub fn remove_emote_display_rule(
     }
 }
 
-pub fn has_filter_highlight_rules() -> bool {
-    highlight_matcher::has_filter_rules()
+/// The costly variables the enabled filter highlight rules read, or `None`
+/// when there are no such rules.
+pub fn filter_highlight_variables() -> Option<echo_core::filter_expression::CostlyVariables> {
+    highlight_matcher::filter_variables()
 }
 
 pub fn match_highlight_rule_for_targets(
