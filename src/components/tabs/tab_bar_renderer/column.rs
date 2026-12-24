@@ -700,7 +700,7 @@ impl TabBarRenderer {
             .min_w_0();
         let shell = if column.collapsed {
             shell
-                .px(px(0.0))
+                .px_0()
                 .justify_center()
                 .child(
                     div()
