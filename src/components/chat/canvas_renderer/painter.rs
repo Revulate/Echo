@@ -163,6 +163,9 @@ pub struct CanvasMessageList {
     is_active_split: bool,
     /// Scale factor of the window this canvas last rendered in.
     layout_scale_factor: f32,
+    /// Whether the rows are from other channels, as in a Mentions split: each
+    /// names its own, and what is done to a row happens there.
+    lists_many_channels: bool,
     /// Whether the split is in moderation mode.
     mod_mode: bool,
     /// Moderation mode while the viewer can moderate this channel, so rows
@@ -225,6 +228,7 @@ impl CanvasMessageList {
         let cached_element_id = ElementId::Name(format!("canvas-list-{}", channel_id).into());
         let tooltip_overlay_source_id = format!("canvas-tooltip-{}", channel_id);
         let layout_scale_factor = crate::backend::settings::get_window_scale_factor();
+        let lists_many_channels = echo_core::channel_identity::is_mentions_channel(&channel_name);
         Self {
             layout_store: LayoutStore::initial(container_width, layout_scale_factor),
             message_model: MessageListModel::initial(),
@@ -241,6 +245,7 @@ impl CanvasMessageList {
             highlights_enabled: true,
             is_active_split: true,
             layout_scale_factor,
+            lists_many_channels,
             mod_mode: false,
             mod_buttons_active: false,
             overlay_surface: false,
@@ -426,7 +431,7 @@ impl CanvasMessageList {
             return None;
         }
 
-        let channel = self.channel_name.clone();
+        let (channel, source_split_id) = self.row_target(message_id);
         let msg_id_owned = message_id.to_string();
         let sender = msg.sender.clone();
         let display_name = msg.display_name.clone();
@@ -456,7 +461,7 @@ impl CanvasMessageList {
                 .hover(|s| s.bg(colors::bg_elevated()))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                    cx.listener(move |_this, _event: &MouseDownEvent, _window, cx| {
                         use crate::backend;
                         if is_whisper {
                             backend::push_ui_action(backend::UiAction::ComposeWhisper {
@@ -466,7 +471,7 @@ impl CanvasMessageList {
                         } else {
                             backend::push_ui_action(backend::UiAction::Reply {
                                 channel: channel.clone(),
-                                source_split_id: Some(this.source_split_id),
+                                source_split_id,
                                 message_id: msg_id_owned.clone(),
                                 sender: sender.to_string(),
                                 display_name: display_name.to_string(),

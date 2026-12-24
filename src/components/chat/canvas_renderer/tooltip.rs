@@ -162,6 +162,9 @@ fn hitbox_kinds_equal(a: &HitboxKind, b: &HitboxKind) -> bool {
         ) => login1 == login2 && display1 == display2,
         (HitboxKind::Url { url: u1, .. }, HitboxKind::Url { url: u2, .. }) => u1 == u2,
         (HitboxKind::Mention { username: u1 }, HitboxKind::Mention { username: u2 }) => u1 == u2,
+        (HitboxKind::SourceChannel { channel: c1 }, HitboxKind::SourceChannel { channel: c2 }) => {
+            c1 == c2
+        }
         (HitboxKind::Emoji { emoji: e1 }, HitboxKind::Emoji { emoji: e2 }) => e1 == e2,
         (
             HitboxKind::MessageBackground { message_id: m1 },
@@ -265,6 +268,7 @@ pub fn estimate_tooltip_size_for_hitbox(kind: &HitboxKind) -> (f32, f32) {
         }
         HitboxKind::MessageBackground { .. }
         | HitboxKind::Mention { .. }
+        | HitboxKind::SourceChannel { .. }
         | HitboxKind::AutomodAction { .. }
         | HitboxKind::ModAction { .. }
         | HitboxKind::ExpandMessage => (0.0, 0.0),
@@ -281,6 +285,7 @@ pub fn hitbox_has_tooltip(kind: &HitboxKind) -> bool {
             ..
         } => !display_name.eq_ignore_ascii_case(login),
         HitboxKind::Mention { .. }
+        | HitboxKind::SourceChannel { .. }
         | HitboxKind::MessageBackground { .. }
         | HitboxKind::AutomodAction { .. }
         | HitboxKind::ModAction { .. }
@@ -328,6 +333,7 @@ pub fn render_tooltip_content_for_hitbox(hovered: &HitboxKind) -> Option<AnyElem
         HitboxKind::Emoji { emoji } => render_emoji_tooltip(emoji),
         // Excluded by `hitbox_has_tooltip` above.
         HitboxKind::Mention { .. }
+        | HitboxKind::SourceChannel { .. }
         | HitboxKind::MessageBackground { .. }
         | HitboxKind::AutomodAction { .. }
         | HitboxKind::ModAction { .. }

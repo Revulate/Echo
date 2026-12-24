@@ -300,6 +300,7 @@ impl CanvasMessageList {
             }
         } else if button == MouseButton::Right {
             if let Some(hitbox) = self.hit_test_hitbox_local(local_pos) {
+                let (target_channel, target_split) = self.row_target(&hitbox.message_id);
                 match &hitbox.kind {
                     HitboxKind::Username { login, .. } => {
                         let message = self.get_message(&hitbox.message_id);
@@ -333,8 +334,8 @@ impl CanvasMessageList {
                                     crate::backend::push_ui_action(
                                         crate::backend::UiAction::InsertMention {
                                             username: login.to_string(),
-                                            channel: self.channel_name.clone(),
-                                            source_split_id: Some(self.source_split_id),
+                                            channel: target_channel,
+                                            source_split_id: target_split,
                                         },
                                     );
                                 }
@@ -343,8 +344,8 @@ impl CanvasMessageList {
                                 if let Some(message) = message {
                                     crate::backend::push_ui_action(
                                         crate::backend::UiAction::Reply {
-                                            channel: self.channel_name.clone(),
-                                            source_split_id: Some(self.source_split_id),
+                                            channel: target_channel,
+                                            source_split_id: target_split,
                                             message_id: message.id.to_string(),
                                             sender: message.sender.to_string(),
                                             display_name: message.display_name.to_string(),
@@ -362,8 +363,8 @@ impl CanvasMessageList {
                             crate::backend::push_ui_action(
                                 crate::backend::UiAction::InsertMention {
                                     username: username.to_string(),
-                                    channel: self.channel_name.clone(),
-                                    source_split_id: Some(self.source_split_id),
+                                    channel: target_channel,
+                                    source_split_id: target_split,
                                 },
                             );
                         }
@@ -440,11 +441,12 @@ impl CanvasMessageList {
         window_pos: Point<Pixels>,
     ) -> Option<PendingTextClick> {
         let Some(hitbox) = self.hit_test_hitbox_local(local_pos) else {
-            return self.collapsed_deleted_click_at(local_pos, window_pos);
+            return self.row_click_at(local_pos, window_pos);
         };
         match &hitbox.kind {
             HitboxKind::Username { .. }
             | HitboxKind::Mention { .. }
+            | HitboxKind::SourceChannel { .. }
             | HitboxKind::Url { .. }
             | HitboxKind::ReplyIndicator { .. }
             | HitboxKind::EmbedPreview { .. }
@@ -457,29 +459,35 @@ impl CanvasMessageList {
                 x: window_pos.x.into(),
                 y: window_pos.y.into(),
             }),
-            _ => self.collapsed_deleted_click_at(local_pos, window_pos),
+            _ => self.row_click_at(local_pos, window_pos),
         }
     }
 
-    /// The collapsed `<message deleted>` row under the pointer, if any. Clicking
-    /// anywhere on that row expands it.
-    fn collapsed_deleted_row_at(&self, local_pos: Point<Pixels>) -> Option<SharedString> {
+    /// The row under the pointer when a click anywhere on it does something: a
+    /// collapsed `<message deleted>` row expands, and a row from another channel
+    /// leads to the message there.
+    fn clickable_row_at(&self, local_pos: Point<Pixels>) -> Option<SharedString> {
         let content_y = f32::from(local_pos.y) + self.scroll_controller.offset;
         if content_y < 0.0 || content_y >= self.message_model.total_height {
             return None;
         }
         let idx = self.message_model.height_tree.index_at_y(content_y);
         let message_id = self.message_model.message_order.get(idx)?;
-        self.is_collapsed_deleted(message_id)
-            .then(|| message_id.clone())
+        let leads_to_source = || {
+            self.lists_many_channels
+                && self
+                    .get_message(message_id)
+                    .is_some_and(|message| message.day_divider_date().is_none())
+        };
+        (self.is_collapsed_deleted(message_id) || leads_to_source()).then(|| message_id.clone())
     }
 
-    fn collapsed_deleted_click_at(
+    fn row_click_at(
         &self,
         local_pos: Point<Pixels>,
         window_pos: Point<Pixels>,
     ) -> Option<PendingTextClick> {
-        let message_id = self.collapsed_deleted_row_at(local_pos)?;
+        let message_id = self.clickable_row_at(local_pos)?;
         Some(PendingTextClick {
             message_id: message_id.to_string(),
             kind: HitboxKind::MessageBackground { message_id },
@@ -494,6 +502,29 @@ impl CanvasMessageList {
         self.get_message(message_id)
             .map(|message| message.channel.to_string())
             .unwrap_or_else(|| self.channel_name.clone())
+    }
+
+    /// The channel an action on the row `message_id` is meant for, and the split
+    /// it was started in. A row from another channel is acted on in that channel,
+    /// in whichever split shows it.
+    pub(super) fn row_target(&self, message_id: &str) -> (String, Option<crate::state::SplitId>) {
+        if self.lists_many_channels
+            && let Some(message) = self.get_message(message_id)
+        {
+            let channel = echo_core::channel_identity::normalize_channel_key(&message.channel);
+            return (channel, None);
+        }
+        (self.channel_name.clone(), Some(self.source_split_id))
+    }
+
+    /// Go to a listed message in the channel it is from.
+    fn go_to_source_message(&self, message_id: &str) {
+        let (channel, _) = self.row_target(message_id);
+        crate::backend::mark_global_mention_read(&channel, message_id);
+        crate::backend::push_ui_action(crate::backend::UiAction::JumpToMessage {
+            channel,
+            message_id: message_id.to_string(),
+        });
     }
 
     /// Ask for a context menu at a position in `owner_window`.
@@ -516,6 +547,22 @@ impl CanvasMessageList {
         let hitbox = self.hit_test_hitbox_local(local_pos);
         let mut object_menu = None;
         if let Some(hitbox) = hitbox {
+            let (target_channel, target_split) = self.row_target(&hitbox.message_id);
+            let chatter_menu = |login: &str, display_name: &str, user_id: Option<String>| {
+                let menu = ContextMenuState::open_chatter(
+                    x,
+                    y,
+                    login.to_string(),
+                    display_name.to_string(),
+                    user_id,
+                    target_channel.clone(),
+                    false,
+                );
+                match target_split {
+                    Some(split_id) => menu.in_split(split_id),
+                    None => menu,
+                }
+            };
             match &hitbox.kind {
                 HitboxKind::Username {
                     login,
@@ -523,39 +570,21 @@ impl CanvasMessageList {
                     user_id,
                     ..
                 } => {
-                    show_menu(
-                        ContextMenuState::open_chatter(
-                            x,
-                            y,
-                            login.to_string(),
-                            display_name.to_string(),
-                            user_id.as_ref().map(ToString::to_string),
-                            self.channel_name.clone(),
-                            false,
-                        )
-                        .in_split(self.source_split_id),
-                    );
+                    show_menu(chatter_menu(
+                        login,
+                        display_name,
+                        user_id.as_ref().map(ToString::to_string),
+                    ));
                     return;
                 }
                 HitboxKind::Mention { username } => {
-                    show_menu(
-                        ContextMenuState::open_chatter(
-                            x,
-                            y,
-                            username.to_string(),
-                            username.to_string(),
-                            None,
-                            self.channel_name.clone(),
-                            false,
-                        )
-                        .in_split(self.source_split_id),
-                    );
+                    show_menu(chatter_menu(username, username, None));
                     return;
                 }
                 HitboxKind::ReplyIndicator { parent_msg_id, .. } => {
                     backend::push_ui_action(backend::UiAction::ViewThread {
                         message_id: parent_msg_id.to_string(),
-                        channel: self.channel_name.clone(),
+                        channel: target_channel,
                         x,
                         y,
                     });
@@ -568,7 +597,7 @@ impl CanvasMessageList {
                         name.to_string(),
                         url.to_string(),
                         meta.as_deref().cloned(),
-                        self.channel_name.clone(),
+                        target_channel,
                         self.emote_rule_channel(&hitbox.message_id),
                     ));
                 }
@@ -577,7 +606,7 @@ impl CanvasMessageList {
                         x,
                         y,
                         emotes.clone(),
-                        self.channel_name.clone(),
+                        target_channel,
                         self.emote_rule_channel(&hitbox.message_id),
                     ));
                 }
@@ -624,6 +653,7 @@ impl CanvasMessageList {
                 || msg.content.to_string(),
                 |original| original.content.to_string(),
             );
+            let (channel, source_split_id) = self.row_target(&msg.id);
             sections.push(ContextMenuState::open_message(
                 x,
                 y,
@@ -634,8 +664,8 @@ impl CanvasMessageList {
                     display_name: msg.display_name.to_string(),
                     user_id: msg.user_id.as_deref().unwrap_or_default().to_string(),
                     timestamp: msg.timestamp,
-                    channel: self.channel_name.clone(),
-                    source_split_id: Some(self.source_split_id),
+                    channel,
+                    source_split_id,
                     allow_remote_actions: msg.allows_remote_message_actions() && !is_whisper,
                     allow_pinning: msg.allows_pinning(),
                     is_whisper,
@@ -684,7 +714,7 @@ impl CanvasMessageList {
         } else {
             let hitbox = self.hit_test_hitbox_local(local_pos);
             let mut cursor = cursor_for_hitbox(hitbox);
-            if cursor == CursorStyle::IBeam && self.collapsed_deleted_row_at(local_pos).is_some() {
+            if cursor == CursorStyle::IBeam && self.clickable_row_at(local_pos).is_some() {
                 cursor = CursorStyle::PointingHand;
             }
             let kind = hitbox.map(|h| h.kind.clone());
@@ -965,6 +995,7 @@ impl CanvasMessageList {
     }
 
     fn activate_pending_text_click(&mut self, pending: PendingTextClick, cx: &mut Context<Self>) {
+        let (channel, _) = self.row_target(&pending.message_id);
         match pending.kind {
             HitboxKind::Username {
                 login,
@@ -980,7 +1011,7 @@ impl CanvasMessageList {
                     username: login.to_string(),
                     display_name: display_name.to_string(),
                     user_id: user_id.as_ref().map(ToString::to_string),
-                    channel: self.channel_name.clone(),
+                    channel,
                     color: color_hex.map(|color| color.to_string()),
                     badges: badges.iter().map(ToString::to_string).collect(),
                     x: pending.x,
@@ -992,7 +1023,7 @@ impl CanvasMessageList {
                     username: username.to_string(),
                     display_name: username.to_string(),
                     user_id: None,
-                    channel: self.channel_name.clone(),
+                    channel,
                     color: None,
                     badges: vec![],
                     x: pending.x,
@@ -1011,7 +1042,7 @@ impl CanvasMessageList {
                 if !self.scroll_to_message(parent_msg_id.as_ref(), cx) {
                     crate::backend::push_ui_action(crate::backend::UiAction::ViewThread {
                         message_id: parent_msg_id.to_string(),
-                        channel: self.channel_name.clone(),
+                        channel,
                         x: pending.x,
                         y: pending.y,
                     });
@@ -1030,17 +1061,23 @@ impl CanvasMessageList {
                     cx.notify();
                 }
             }
+            HitboxKind::SourceChannel { .. } => {
+                self.go_to_source_message(&pending.message_id);
+            }
             HitboxKind::MessageBackground { message_id } => {
-                self.expand_collapsed_row(&message_id, cx);
+                self.activate_row(&message_id, cx);
             }
             _ => {}
         }
     }
 
-    fn expand_collapsed_row(&mut self, message_id: &str, cx: &mut Context<Self>) {
+    /// A click on a row [`Self::clickable_row_at`] found.
+    fn activate_row(&mut self, message_id: &str, cx: &mut Context<Self>) {
         if self.reveal_deleted_message(message_id) {
             crate::backend::metrics::record_ui_notify_source("canvas.reveal_deleted");
             cx.notify();
+        } else if self.lists_many_channels {
+            self.go_to_source_message(message_id);
         }
     }
 
@@ -1209,6 +1246,7 @@ fn cursor_for_hitbox(hitbox: Option<&hit_testing::ManagedHitbox>) -> CursorStyle
         Some(HitboxKind::Badge { .. }) => CursorStyle::Arrow,
         Some(HitboxKind::Username { .. }) => CursorStyle::PointingHand,
         Some(HitboxKind::Mention { .. }) => CursorStyle::PointingHand,
+        Some(HitboxKind::SourceChannel { .. }) => CursorStyle::PointingHand,
         Some(HitboxKind::MessageBackground { .. }) => CursorStyle::IBeam,
         Some(HitboxKind::EmbedPreview { .. }) => CursorStyle::PointingHand,
         Some(HitboxKind::MediaInspector { .. }) => CursorStyle::PointingHand,

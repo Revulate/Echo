@@ -551,7 +551,12 @@ impl Render for CanvasMessageList {
         let mut container = div()
             .id(list_id)
             .role(Role::List)
-            .aria_label(format!("Chat messages in #{}", self.channel_name))
+            .aria_label(
+                echo_core::channel_identity::special_channel_label(&self.channel_name).map_or_else(
+                    || format!("Chat messages in #{}", self.channel_name),
+                    str::to_string,
+                ),
+            )
             .flex_1()
             .w_full()
             .h_full()

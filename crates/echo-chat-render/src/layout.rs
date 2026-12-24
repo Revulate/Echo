@@ -429,6 +429,8 @@ pub enum LowTrustTreatment {
 pub struct LayoutMode {
     /// Rows carry inline moderation buttons.
     pub mod_buttons: bool,
+    /// Rows name the channel they are from, for a list of several channels.
+    pub channel_names: bool,
     /// Size of the rows relative to the chat font size setting, in percent.
     pub text_scale_percent: u16,
 }
@@ -437,6 +439,7 @@ impl Default for LayoutMode {
     fn default() -> Self {
         Self {
             mod_buttons: false,
+            channel_names: false,
             text_scale_percent: 100,
         }
     }
@@ -1603,6 +1606,8 @@ pub enum HitboxKind {
     },
     /// Mention - shows user card
     Mention { username: SharedString },
+    /// The channel a row is from - click to go to the message there
+    SourceChannel { channel: SharedString },
     /// Message background - for context menu
     MessageBackground { message_id: SharedString },
     /// Unicode emoji - shows emoji tooltip

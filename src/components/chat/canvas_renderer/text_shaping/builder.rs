@@ -682,6 +682,19 @@ impl<'a> LayoutBuilder<'a> {
         });
     }
 
+    /// The channel a row is from, with its own hitbox, ahead of the badges.
+    pub(super) fn add_channel_name(&mut self, channel: &str) {
+        let name = format!("#{channel}");
+        let width = self.measure_text_width(&name, false);
+        self.wrap_unless_fits(width);
+        self.add_text_run(&name, colors::text_secondary(), false, false);
+        self.add_hitbox_guaranteed(HitboxKind::SourceChannel {
+            channel: SharedString::from(channel.to_string()),
+        });
+        self.add_text_run(" ", colors::text_muted(), false, false);
+        self.flush_text_segment();
+    }
+
     /// Add a hitbox at current position
     pub(super) fn add_hitbox(&mut self, kind: HitboxKind) {
         let text_width = self.current_x - self.text_segment_start_x;
@@ -856,6 +869,7 @@ impl<'a> LayoutBuilder<'a> {
                     HitboxKind::Username { .. }
                     | HitboxKind::Url { .. }
                     | HitboxKind::Mention { .. }
+                    | HitboxKind::SourceChannel { .. }
                     | HitboxKind::Emote { .. }
                     | HitboxKind::Emoji { .. }
                     | HitboxKind::AutomodAction { .. }

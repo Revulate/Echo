@@ -1,5 +1,6 @@
-//! Per-canvas layout mode: whether rows carry inline moderation buttons, and
-//! how large they are next to the chat font size setting.
+//! Per-canvas layout mode: whether rows carry inline moderation buttons or the
+//! name of their channel, and how large they are next to the chat font size
+//! setting.
 //!
 //! Moderation mode is a split setting and the stream overlay has its own text
 //! size, but rows are shaped by shared code and cached across canvases. The

@@ -31,6 +31,7 @@ impl CanvasMessageList {
     pub(super) fn layout_mode(&self) -> layout::LayoutMode {
         layout::LayoutMode {
             mod_buttons: self.mod_buttons_active,
+            channel_names: self.lists_many_channels,
             text_scale_percent: self.text_scale_percent,
         }
     }

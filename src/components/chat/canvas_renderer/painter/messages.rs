@@ -689,6 +689,12 @@ impl CanvasMessageList {
         self.message_model.messages.get(idx).map(Arc::as_ref)
     }
 
+    /// The channel the row `msg_id` is from.
+    pub fn message_channel(&self, msg_id: &str) -> Option<&str> {
+        self.get_message(msg_id)
+            .map(|message| message.channel.as_ref())
+    }
+
     /// O(1) message index lookup by ID
     #[inline]
     pub(in crate::components::chat::canvas_renderer) fn get_message_index(

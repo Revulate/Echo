@@ -517,7 +517,10 @@ pub fn build_message_layout(
         return layout;
     }
 
-    layout.highlight_type = msg.flags.highlight_type.as_ref().map(HighlightType::from);
+    // Every row of a list of mentions is highlighted, so a tint would say nothing.
+    layout.highlight_type = (msg.flags.highlight_type.as_ref())
+        .filter(|_| !layout.mode.channel_names)
+        .map(HighlightType::from);
 
     layout.low_trust = if msg.flags.is_automod {
         super::layout::LowTrustTreatment::AutoMod
@@ -602,6 +605,11 @@ pub fn build_message_layout(
         builder.flush_text_segment();
         builder.timestamp_column_end_x = timestamp_x + timestamp_width() + TIMESTAMP_GAP;
         builder.set_x(builder.timestamp_column_end_x);
+    }
+
+    // A system row says itself which channel it is about.
+    if layout.mode.channel_names && !msg.flags.is_system {
+        builder.add_channel_name(msg.channel.trim_start_matches('#'));
     }
 
     if msg.flags.is_system {
@@ -2507,6 +2515,57 @@ mod tests {
                 "line split should not strand ZWJ at boundaries: {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_row_of_a_list_of_channels_opens_with_its_own() {
+        let msg = ChatMessage {
+            id: "one".into(),
+            channel: "#luna".into(),
+            sender: "alice".into(),
+            display_name: "Alice".into(),
+            content: "hi".into(),
+            slots: vec![crate::backend::slots::MessageSlot::text("hi")].into(),
+            flags: crate::backend::models::MessageFlags {
+                highlight_type: Some(crate::backend::HighlightType::Mention),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let layout = |channel_names: bool| {
+            let _mode = crate::components::chat::canvas_renderer::layout_mode::enter(
+                echo_chat_render::layout::LayoutMode {
+                    channel_names,
+                    ..Default::default()
+                },
+            );
+            build_message_layout(&msg, "list", 400.0, false, None)
+        };
+        let source = |layout: &CanvasMessageLayout| {
+            layout.hitbox_regions.iter().find_map(|region| {
+                let HitboxKind::SourceChannel { channel } = &region.kind else {
+                    return None;
+                };
+                Some((channel.to_string(), region.bounds.right()))
+            })
+        };
+
+        let own_channel = layout(false);
+        assert_eq!(own_channel.source_text, "Alice: hi");
+        assert_eq!(source(&own_channel), None);
+        assert!(own_channel.highlight_type.is_some());
+
+        let listed = layout(true);
+        assert_eq!(listed.source_text, "#luna Alice: hi");
+        assert_eq!(listed.highlight_type, None);
+        let (channel, name_end) = source(&listed).expect("the channel can be clicked");
+        assert_eq!(channel, "luna");
+        let author = listed
+            .hitbox_regions
+            .iter()
+            .find(|region| matches!(region.kind, HitboxKind::Username { .. }))
+            .expect("the author can be clicked");
+        assert!(name_end <= author.bounds.left());
     }
 
     #[test]

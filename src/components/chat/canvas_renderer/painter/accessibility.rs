@@ -70,12 +70,12 @@ impl ChatAccessibilityState {
                 });
                 self.rows[count]
                     .node
-                    .set_label(message_label(message, source.show_timestamp));
+                    .set_label(source.row_label(message, source.show_timestamp));
             } else if text_settings_changed || !Arc::ptr_eq(&self.rows[count].message, message) {
                 self.rows[count].message = Arc::clone(message);
                 self.rows[count]
                     .node
-                    .set_label(message_label(message, source.show_timestamp));
+                    .set_label(source.row_label(message, source.show_timestamp));
             }
             self.rows[count].node.set_bounds(rect);
             count += 1;
@@ -130,10 +130,14 @@ impl ChatAccessibilityState {
                 && claim_chat_announcement(window_id, &message.id)
             {
                 self.announcement_serial = self.announcement_serial.wrapping_add(1);
+                let channel = if source.lists_many_channels {
+                    message.channel.trim_start_matches('#')
+                } else {
+                    &source.channel_name
+                };
                 status.set_label(format!(
-                    "Highlight {} in #{}: {}",
+                    "Highlight {} in #{channel}: {}",
                     self.announcement_serial,
-                    source.channel_name,
                     message_label(message, false),
                 ));
             }
@@ -160,6 +164,18 @@ fn is_personal_highlight(message: &ChatMessage) -> bool {
                     | HighlightType::HighlightedMessage
             )
         )
+}
+
+impl CanvasMessageList {
+    /// What is read out for a row, which names its channel when it shows it.
+    fn row_label(&self, message: &ChatMessage, show_timestamp: bool) -> String {
+        let label = message_label(message, show_timestamp);
+        if self.lists_many_channels && !message.flags.is_system {
+            format!("#{} {label}", message.channel.trim_start_matches('#'))
+        } else {
+            label
+        }
+    }
 }
 
 fn message_label(message: &ChatMessage, show_timestamp: bool) -> String {

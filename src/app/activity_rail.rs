@@ -334,6 +334,7 @@ impl EchoApp {
         let mut visible_mentions: Vec<(&str, &str)> = Vec::new();
         let mut live_following_channels = Vec::new();
         let mut caught_up_channels = Vec::new();
+        let mut mentions_caught_up = false;
 
         for (split_id, chat_view) in &self.chat_views {
             if !active_splits.contains(split_id) {
@@ -341,12 +342,26 @@ impl EchoApp {
             }
             let view = chat_view.read(cx);
             let list = view.canvas_list.read(cx);
+            let is_mentions = echo_core::channel_identity::is_mentions_channel(&view.channel);
             if unread_mentions > 0 {
-                visible_mentions.extend(
-                    list.visible_message_ids()
-                        .iter()
-                        .map(|message_id| (view.channel.as_str(), message_id.as_ref())),
-                );
+                visible_mentions.extend(list.visible_message_ids().iter().filter_map(
+                    |message_id| {
+                        let channel = if is_mentions {
+                            list.message_channel(message_id)?
+                        } else {
+                            view.channel.as_str()
+                        };
+                        Some((channel, message_id.as_ref()))
+                    },
+                ));
+            }
+            if is_mentions {
+                mentions_caught_up |= window_focused
+                    && list.is_live_following()
+                    && !list.is_auto_scroll_paused()
+                    && !view.is_filtered()
+                    && !backend::streamer_mode::should_hide_mention_content();
+                continue;
             }
             // A filtered split does not show the whole channel, only the rows
             // counted above.
@@ -362,7 +377,9 @@ impl EchoApp {
         let channel_cleared = backend::mark_channel_global_mentions_read(&caught_up_channels);
         let events_cleared =
             backend::mark_recent_twitch_events_read_for_channels(&live_following_channels);
-        let changed = visible_cleared || channel_cleared || events_cleared;
+        let mentions_cleared =
+            mentions_caught_up && backend::bridge::mark_all_global_mentions_read();
+        let changed = visible_cleared || channel_cleared || events_cleared || mentions_cleared;
         if changed {
             self.app_state.update(cx, |state, cx| {
                 state.refresh_activity(cx);
