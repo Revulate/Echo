@@ -412,7 +412,9 @@ warnings and the like) and the mark of a monitored or restricted chatter.
 Streamer mode does not decide this, because it masks such rows only as they
 arrive.
 `AppState::set_overlay_channel` keeps the channel joined and at full retention
-while no tab shows it. Opened from a Watching split, it shows the watched
+while no tab shows it. It shows the channel through the filters of the split it
+was opened from (`OverlayTarget`) and applies edits to those rules itself.
+Opened from a Watching split, it shows the watched
 channel and moves with it (`follow_watching_channel`). Its text size is a `LayoutMode` value
 (`canvas_renderer/layout_mode.rs`), entered while the canvas shapes and paints,
 so its layouts and a split's never mix. The idle fade is one opacity on the window's root

@@ -6,7 +6,8 @@ use crate::components::ui::menu::{
     MenuRow, menu_check_icon, menu_content_height, menu_divider, menu_header, menu_height_below,
 };
 use crate::event_handlers::{
-    ChannelPage, open_channel_page, set_channel_notifications_muted, toggle_overlay_for_split,
+    ChannelPage, open_channel_page, overlay_target_for_split, set_channel_notifications_muted,
+    toggle_overlay_for_split,
 };
 use crate::managers::overlay_manager::SplitMenuPage;
 
@@ -514,7 +515,9 @@ impl EchoApp {
                 },
                 SplitMenuRow {
                     action: SplitMenuAction::ToggleOverlayWindow,
-                    label: if crate::components::streamer_overlay::overlay_shows(&channel) {
+                    label: if overlay_target_for_split(self, path_key.as_slice(), cx).is_some_and(
+                        |target| crate::components::streamer_overlay::overlay_shows(&target),
+                    ) {
                         "Close overlay window".into()
                     } else {
                         "Open overlay window".into()
@@ -828,17 +831,7 @@ impl EchoApp {
                                         );
                                     }
                                     SplitMenuAction::ToggleOverlayWindow => {
-                                        // The stored value, so an overlay opened from
-                                        // a Watching split keeps following it.
-                                        let stored = this
-                                            .app_state
-                                            .read(cx)
-                                            .active_tab()
-                                            .layout
-                                            .channel_at_path(&path);
-                                        if let Some(stored) = stored {
-                                            toggle_overlay_for_split(this, &stored, cx);
-                                        }
+                                        toggle_overlay_for_split(this, &path, cx);
                                     }
                                     SplitMenuAction::ToggleNotificationsMuted => {
                                         set_channel_notifications_muted(

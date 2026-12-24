@@ -5703,8 +5703,7 @@ pub fn get_split_filters() -> Vec<FilterRule> {
 
 pub fn add_filter(filter: FilterRule) {
     SETTINGS.lock_or_recover().filters.push(filter);
-    bump_filters_version();
-    save_settings();
+    publish_filter_change();
 }
 
 pub fn update_filter(id: &str, updated: FilterRule) {
@@ -5713,14 +5712,18 @@ pub fn update_filter(id: &str, updated: FilterRule) {
         *existing = updated;
     }
     drop(settings);
-    bump_filters_version();
-    save_settings();
+    publish_filter_change();
 }
 
 pub fn remove_filter(id: &str) {
     SETTINGS.lock_or_recover().filters.retain(|f| f.id != id);
+    publish_filter_change();
+}
+
+fn publish_filter_change() {
     bump_filters_version();
     save_settings();
+    broadcast_settings_event(SettingsEvent::FiltersChanged);
 }
 
 pub fn get_highlight_blacklist_users() -> Vec<HighlightBlacklistUser> {
@@ -6323,8 +6326,7 @@ pub fn import_filters_from_json(json: &str) -> Result<usize, String> {
         serde_json::from_str(json).map_err(|e| format!("Invalid filter JSON: {e}"))?;
     let count = imported.len();
     SETTINGS.lock_or_recover().filters = imported;
-    bump_filters_version();
-    save_settings();
+    publish_filter_change();
     Ok(count)
 }
 

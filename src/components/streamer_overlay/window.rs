@@ -8,6 +8,7 @@
 use crate::backend::browser_watching;
 use crate::backend::hotkeys::{self, HotkeyAction, HotkeyMatchContext, MatchedHotkey};
 use crate::backend::settings::{self, SettingsEvent};
+use crate::backend::split_filters;
 use crate::components::chat::ChatView;
 use crate::components::ui::{Button, ButtonSize, ButtonVariant, Retarget, SingletonWindow};
 use crate::managers::animation_focus;
@@ -20,6 +21,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 #[cfg(target_os = "windows")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 #[cfg(target_os = "windows")]
@@ -50,16 +52,24 @@ pub struct OverlayTarget {
     channel: String,
     /// Opened from a Watching split, so it moves on with the watched channel.
     follows_watching: bool,
+    /// Ids of the filters of the split it was opened from, which it shows the
+    /// channel through as well.
+    filters: Vec<String>,
 }
 
 impl OverlayTarget {
-    /// The target for a split whose layout value is `stored`. `None` for an
-    /// empty split and for a Watching split with nothing to show yet.
-    pub fn for_split(stored: &str) -> Option<Self> {
-        Self::resolve(stored, browser_watching::current_channel)
+    /// The target for a split whose layout value is `stored` and that has
+    /// `filters` attached. `None` for an empty split and for a Watching split
+    /// with nothing to show yet.
+    pub fn for_split(stored: &str, filters: &[String]) -> Option<Self> {
+        Self::resolve(stored, filters, browser_watching::current_channel)
     }
 
-    fn resolve(stored: &str, watched: impl FnOnce() -> Option<String>) -> Option<Self> {
+    fn resolve(
+        stored: &str,
+        filters: &[String],
+        watched: impl FnOnce() -> Option<String>,
+    ) -> Option<Self> {
         if is_placeholder(stored) {
             return None;
         }
@@ -72,7 +82,13 @@ impl OverlayTarget {
         (!channel.is_empty()).then_some(Self {
             channel,
             follows_watching,
+            filters: filters.to_vec(),
         })
+    }
+
+    /// Whether an overlay on `self` shows the same rows as one on `other`.
+    fn shows_same_as(&self, other: &Self) -> bool {
+        self.channel == other.channel && self.filters == other.filters
     }
 
     /// The target after the watched channel became `watched`, if that moves it.
@@ -81,7 +97,13 @@ impl OverlayTarget {
         (self.follows_watching && !channel.is_empty() && channel != self.channel).then_some(Self {
             channel,
             follows_watching: true,
+            filters: self.filters.clone(),
         })
+    }
+
+    /// Detach the filters `is_saved` does not know, as the splits do.
+    fn detach_deleted_filters(&mut self, is_saved: impl Fn(&str) -> bool) {
+        self.filters.retain(|id| is_saved(id));
     }
 }
 
@@ -89,16 +111,16 @@ pub fn overlay_is_open() -> bool {
     OVERLAY.is_open()
 }
 
-/// Whether the overlay is open on `channel`.
-pub fn overlay_shows(channel: &str) -> bool {
-    let channel = normalize_channel_key(channel);
+/// Whether the overlay is open and shows the rows `target` asks for.
+pub fn overlay_shows(target: &OverlayTarget) -> bool {
     OVERLAY.is_open()
-        && OVERLAY.with_pending(|current| current.is_some_and(|current| current.channel == channel))
+        && OVERLAY
+            .with_pending(|current| current.is_some_and(|current| current.shows_same_as(target)))
 }
 
-/// Open the overlay on `target`, or close it when it already shows that channel.
+/// Open the overlay on `target`, or close it when it already shows that.
 pub fn toggle_overlay_window(target: OverlayTarget, app_state: Entity<AppState>, cx: &mut App) {
-    if !overlay_shows(&target.channel) {
+    if !overlay_shows(&target) {
         open_overlay_window(target, app_state, cx);
     } else if !OVERLAY.close(cx) {
         release_overlay(&app_state, cx);
@@ -211,10 +233,9 @@ fn open_overlay_window(target: OverlayTarget, app_state: Entity<AppState>, cx: &
                 }
             });
             OVERLAY.set_handle(handle);
-            let channel = target.channel.clone();
-            OVERLAY.set_pending(target);
+            OVERLAY.set_pending(target.clone());
             OVERLAY.mark_open();
-            cx.new(|cx| StreamerOverlay::new(channel, view_app_state, closed, window, cx))
+            cx.new(|cx| StreamerOverlay::new(target, view_app_state, closed, window, cx))
         },
     );
     match opened {
@@ -243,7 +264,8 @@ pub struct StreamerOverlay {
     chat_view: Entity<ChatView>,
     /// Restarts the idle fade when the channel gets a message.
     _chat_activity: Subscription,
-    channel: SharedString,
+    /// What `chat_view` shows.
+    target: OverlayTarget,
     /// Holds the keyboard while the overlay is the active window, so its own
     /// hotkeys work there too.
     focus_handle: FocusHandle,
@@ -279,7 +301,7 @@ pub struct StreamerOverlay {
 
 impl StreamerOverlay {
     fn new(
-        channel: String,
+        target: OverlayTarget,
         app_state: Entity<AppState>,
         window_closed: Subscription,
         window: &mut Window,
@@ -289,12 +311,12 @@ impl StreamerOverlay {
         window.focus(&focus_handle, cx);
         let last_persisted_size = settings::get_overlay_window_size();
         let (chat_view, chat_activity) =
-            Self::open_chat(&channel, &app_state, last_persisted_size.0, cx);
+            Self::open_chat(&target, &app_state, last_persisted_size.0, cx);
         let mut overlay = Self {
             app_state,
             chat_view,
             _chat_activity: chat_activity,
-            channel: channel.into(),
+            target,
             focus_handle,
             config: OverlayConfig::from_settings(),
             title_dirty: true,
@@ -316,30 +338,58 @@ impl StreamerOverlay {
     }
 
     fn open_chat(
-        channel: &str,
+        target: &OverlayTarget,
         app_state: &Entity<AppState>,
         width: f32,
         cx: &mut Context<Self>,
     ) -> (Entity<ChatView>, Subscription) {
         let chat_backend = app_state.read(cx).chat_backend.clone();
-        let chat_state =
-            chat_backend.update(cx, |backend, cx| backend.get_or_create_channel(channel, cx));
-        let activity = cx.subscribe(&chat_state, |this, _, event: &ChatStateEvent, cx| {
-            if matches!(event, ChatStateEvent::Added) {
+        let chat_state = chat_backend.update(cx, |backend, cx| {
+            backend.get_or_create_channel(&target.channel, cx)
+        });
+        let chat_view = cx.new(|cx| {
+            let mut view = ChatView::new_overlay(
+                target.channel.clone(),
+                app_state.clone(),
+                chat_state.clone(),
+                width,
+                cx,
+            );
+            view.set_split_filter(split_filters::resolve(&target.filters), cx);
+            view
+        });
+        // After the view, which has then filtered the new messages.
+        let mut shown = chat_view.read(cx).filtered_rows();
+        let activity = cx.subscribe(&chat_state, move |this, _, event: &ChatStateEvent, cx| {
+            if !matches!(event, ChatStateEvent::Added) {
+                return;
+            }
+            // The rows stay the same list while the filters hide what arrives.
+            let rows = this.chat_view.read(cx).filtered_rows();
+            let hidden =
+                matches!((&shown, &rows), (Some(shown), Some(rows)) if Arc::ptr_eq(shown, rows));
+            shown = rows;
+            if !hidden {
                 this.note_activity(cx);
                 cx.notify();
             }
         });
-        let chat_view = cx.new(|cx| {
-            ChatView::new_overlay(
-                channel.to_string(),
-                app_state.clone(),
-                chat_state,
-                width,
-                cx,
-            )
-        });
         (chat_view, activity)
+    }
+
+    /// Apply edited filter rules and detach deleted ones, as
+    /// `EchoApp::sync_split_filters` does for the splits.
+    fn sync_filters(&mut self, cx: &mut Context<Self>) {
+        let saved = settings::get_split_filters();
+        let is_saved = |id: &str| saved.iter().any(|filter| filter.id == id);
+        self.target.detach_deleted_filters(is_saved);
+        if let Some(mut current) = OVERLAY.take_pending() {
+            current.detach_deleted_filters(is_saved);
+            OVERLAY.set_pending(current);
+        }
+        let filter = split_filters::resolve(&self.target.filters);
+        self.chat_view
+            .update(cx, |view, cx| view.set_split_filter(filter, cx));
     }
 
     /// A settings edit reaches this window at once: nothing else redraws it
@@ -348,18 +398,21 @@ impl StreamerOverlay {
         let mut events = settings::subscribe_settings()?;
         Some(cx.spawn_in(window, async move |this, cx| {
             loop {
-                let overlay_changed = match events.recv().await {
-                    Ok(event) => matches!(
-                        event,
-                        SettingsEvent::OverlaySettingsChanged
-                            | SettingsEvent::AnimationPerformanceChanged
+                let (overlay_changed, filters_changed) = match events.recv().await {
+                    Ok(event) => (
+                        matches!(
+                            event,
+                            SettingsEvent::OverlaySettingsChanged
+                                | SettingsEvent::AnimationPerformanceChanged
+                        ),
+                        matches!(event, SettingsEvent::FiltersChanged),
                     ),
-                    Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Lagged(_)) => (true, true),
                     Err(RecvError::Closed) => break,
                 };
                 if this
                     .update_in(cx, |overlay, window, cx| {
-                        overlay.apply_settings(overlay_changed, window, cx)
+                        overlay.apply_settings(overlay_changed, filters_changed, window, cx)
                     })
                     .is_err()
                 {
@@ -369,7 +422,13 @@ impl StreamerOverlay {
         }))
     }
 
-    fn apply_settings(&mut self, overlay_changed: bool, window: &Window, cx: &mut Context<Self>) {
+    fn apply_settings(
+        &mut self,
+        overlay_changed: bool,
+        filters_changed: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if overlay_changed {
             self.config = OverlayConfig::from_settings();
             if self.config.click_through {
@@ -381,6 +440,9 @@ impl StreamerOverlay {
             self.sync_click_through(window);
             self.sync_reduced_motion(cx);
             self.schedule_idle_fade_waker(cx);
+        }
+        if filters_changed {
+            self.sync_filters(cx);
         }
         // The message canvas is a cached view, so it needs its own notify to
         // pick up a new theme, font size or timestamp setting.
@@ -395,7 +457,7 @@ impl StreamerOverlay {
             return;
         }
 
-        window.set_window_title(&format!("Chat - {}", self.channel));
+        window.set_window_title(&format!("Chat - {}", self.target.channel));
         self.title_dirty = false;
     }
 
@@ -519,18 +581,14 @@ impl StreamerOverlay {
         self.last_click_through = Some(self.config.click_through);
     }
 
-    fn apply_pending_channel_switch(&mut self, cx: &mut Context<Self>) {
+    fn apply_pending_target(&mut self, cx: &mut Context<Self>) {
         let Some(target) = OVERLAY.take_pending() else {
             return;
         };
-        if target.channel != self.channel.as_ref() {
-            (self.chat_view, self._chat_activity) = Self::open_chat(
-                &target.channel,
-                &self.app_state,
-                self.last_persisted_size.0,
-                cx,
-            );
-            self.channel = target.channel.clone().into();
+        if !target.shows_same_as(&self.target) {
+            (self.chat_view, self._chat_activity) =
+                Self::open_chat(&target, &self.app_state, self.last_persisted_size.0, cx);
+            self.target = target.clone();
             self.title_dirty = true;
             self.note_activity(cx);
         }
@@ -626,7 +684,7 @@ fn resize_cursor(edge: ResizeEdge) -> CursorStyle {
 
 impl Render for StreamerOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.apply_pending_channel_switch(cx);
+        self.apply_pending_target(cx);
         if self.sync_reduced_motion(cx) {
             self.schedule_idle_fade_waker(cx);
         }
@@ -653,7 +711,7 @@ impl Render for StreamerOverlay {
             .app_state
             .read(cx)
             .stream_info
-            .get(self.channel.as_ref())
+            .get(&self.target.channel)
             .and_then(Option::as_ref)
             .is_some_and(|info| info.is_live);
         let text_scale_percent = self.config.text_scale_percent;
@@ -704,7 +762,7 @@ impl Render for StreamerOverlay {
                         .text_size(px(FontSize::SM))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors::text_primary())
-                        .child(self.channel.clone()),
+                        .child(SharedString::from(&self.target.channel)),
                 )
             })
             .child(self.chat_view.clone())
@@ -764,14 +822,19 @@ mod tests {
         OverlayTarget {
             channel: channel.to_string(),
             follows_watching,
+            filters: Vec::new(),
         }
+    }
+
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
     }
 
     #[test]
     fn an_overlay_never_targets_a_layout_placeholder() {
         let watching = browser_watching::WATCHING_CHANNEL;
         let resolve = |stored: &str, watched: Option<&str>| {
-            OverlayTarget::resolve(stored, || watched.map(str::to_string))
+            OverlayTarget::resolve(stored, &[], || watched.map(str::to_string))
         };
 
         assert_eq!(resolve("__empty_0__", Some("beta")), None);
@@ -792,6 +855,28 @@ mod tests {
         );
         assert_eq!(target("alpha", true).moved_to("Alpha"), None);
         assert_eq!(target("alpha", false).moved_to("beta"), None);
+    }
+
+    #[test]
+    fn an_overlay_shows_what_its_split_lets_through() {
+        let from_split = |filters: &[&str]| {
+            OverlayTarget::resolve("alpha", &ids(filters), || None).expect("a channel")
+        };
+        let filtered = from_split(&["mods", "subs"]);
+        assert_eq!(filtered.filters, ids(&["mods", "subs"]));
+        assert!(filtered.shows_same_as(&from_split(&["mods", "subs"])));
+        // The same channel through other filters is something else to show.
+        assert!(!filtered.shows_same_as(&from_split(&[])));
+
+        let watching = browser_watching::WATCHING_CHANNEL;
+        let mut target = OverlayTarget::resolve(watching, &ids(&["mods", "subs"]), || {
+            Some("beta".to_string())
+        })
+        .and_then(|target| target.moved_to("gamma"))
+        .expect("the watched channel");
+        assert_eq!(target.filters, ids(&["mods", "subs"]));
+        target.detach_deleted_filters(|id| id == "subs");
+        assert_eq!(target.filters, ids(&["subs"]));
     }
 
     #[test]

@@ -1202,9 +1202,8 @@ pub fn dispatch_hotkey_action(
             cx.notify();
         }
         HotkeyAction::ToggleStreamerOverlay => {
-            let toggled = get_active_channel(app, cx)
-                .is_some_and(|stored| toggle_overlay_for_split(app, &stored, cx));
-            if !toggled {
+            let path = app.split_layout.read(cx).get_active_split_path().to_vec();
+            if !toggle_overlay_for_split(app, &path, cx) {
                 warn_no_active_channel(app, cx, "Toggle overlay window");
             }
         }
@@ -1498,15 +1497,31 @@ pub(crate) fn set_channel_notifications_muted(
     cx.notify();
 }
 
-/// Open the overlay window on the split whose layout value is `stored`, or
-/// close it when it shows that channel already. `false` for a split without a
-/// channel to show.
+/// What an overlay opened from the active tab's split at `path` shows. `None`
+/// for a split without a channel to show.
+pub(crate) fn overlay_target_for_split(
+    app: &EchoApp,
+    path: &[usize],
+    cx: &App,
+) -> Option<crate::components::streamer_overlay::OverlayTarget> {
+    let layout = &app.app_state.read(cx).active_tab().layout;
+    // The stored value, so an overlay opened from a Watching split keeps
+    // following it.
+    crate::components::streamer_overlay::OverlayTarget::for_split(
+        layout.channel_ref_at_path(path)?,
+        layout.filters_at_path(path),
+    )
+}
+
+/// Open the overlay window on the active tab's split at `path`, or close it
+/// when it shows the same already. `false` for a split without a channel to
+/// show.
 pub(crate) fn toggle_overlay_for_split(
     app: &EchoApp,
-    stored: &str,
+    path: &[usize],
     cx: &mut Context<EchoApp>,
 ) -> bool {
-    let Some(target) = crate::components::streamer_overlay::OverlayTarget::for_split(stored) else {
+    let Some(target) = overlay_target_for_split(app, path, cx) else {
         return false;
     };
     let app_state = app.app_state.clone();
