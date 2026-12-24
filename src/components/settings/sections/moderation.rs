@@ -690,7 +690,7 @@ fn render_moderation_buttons_body<T: 'static>(
                         .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .whitespace_normal()
-                        .child("Add commands shown on user cards. Message variables are substituted when available."),
+                        .child("Add buttons shown next to messages in moderation mode. Buttons that use {msg.id} or {msg.text} also appear under Moderate in the message menu."),
                 )
                 .child(render_editor(
                     editor,
