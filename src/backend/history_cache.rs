@@ -640,7 +640,7 @@ pub fn record_live_chat_message(channel: &str, message: &ChatMessage) {
         schedule_visible_channel_history_persist(channel);
     }
 
-    if !super::settings::get_chat_logging_enabled() {
+    if super::settings::channel_logging(channel) != super::settings::ChannelLogging::Logged {
         return;
     }
     if message.flags.is_deleted && !super::settings::get_log_deleted_messages() {

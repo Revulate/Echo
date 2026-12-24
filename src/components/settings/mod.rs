@@ -11,6 +11,7 @@
 //! - Reusable UI widgets
 //! - Popout window support
 
+mod channel_list;
 pub(crate) mod draft_input;
 pub(crate) mod editor_state;
 mod sections;

@@ -287,6 +287,8 @@ pub(super) enum ReadableLogJob {
         sender_login: String,
         original: Option<ChatMessage>,
         stream_id: Option<Arc<str>>,
+        /// Also record the deletion as a line of its own.
+        append_marker: bool,
     },
     Shutdown(std::sync::mpsc::Sender<()>),
 }
@@ -393,6 +395,7 @@ pub(super) fn readable_log_writer_loop(rx: crossbeam_channel::Receiver<ReadableL
                 sender_login,
                 original,
                 stream_id,
+                append_marker,
             }) => {
                 flush_readable_log_buffers(&mut pending, &mut recent);
                 buffered = 0;
@@ -402,6 +405,7 @@ pub(super) fn readable_log_writer_loop(rx: crossbeam_channel::Receiver<ReadableL
                     &sender_login,
                     original.as_ref(),
                     stream_id.as_deref(),
+                    append_marker,
                     &mut recent,
                 );
             }
@@ -631,9 +635,19 @@ pub fn record_readable_deleted_message(
     sender_login: &str,
     original: Option<&ChatMessage>,
 ) {
-    if !crate::backend::settings::get_chat_logging_enabled() {
-        return;
-    }
+    use crate::backend::settings::ChannelLogging;
+    // A channel taken off the list may still have lines from before, which the
+    // deletion must reach. It gets no new line.
+    let append_marker = match crate::backend::settings::channel_logging(channel) {
+        ChannelLogging::Off => return,
+        ChannelLogging::Logged => true,
+        ChannelLogging::NotListed => {
+            if crate::backend::settings::get_log_deleted_messages() {
+                return;
+            }
+            false
+        }
+    };
 
     let message_id = message_id.trim();
     if message_id.is_empty() {
@@ -649,6 +663,7 @@ pub fn record_readable_deleted_message(
         sender_login: sender_login.to_string(),
         original: original.cloned(),
         stream_id: readable_log_stream_id(channel),
+        append_marker,
     });
 }
 
@@ -699,12 +714,14 @@ pub(crate) fn shutdown_readable_chat_logs(timeout: std::time::Duration) -> bool 
 /// place with a same-length redacted placeholder: found through the recent
 /// offset index, or else by scanning the tail of the message's daily file and
 /// the day before it. Its per-stream copy is redacted the same way.
+/// `append_marker` also records the deletion as a line of its own.
 pub(super) fn record_readable_deleted_message_blocking(
     channel: &str,
     message_id: &str,
     sender_login: &str,
     original: Option<&ChatMessage>,
     stream_id: Option<&str>,
+    append_marker: bool,
     recent: &mut ReadableLogRecentIndex,
 ) {
     let _io_guard = history_cache_io_guard();
@@ -750,6 +767,9 @@ pub(super) fn record_readable_deleted_message_blocking(
         }
     }
 
+    if !append_marker {
+        return;
+    }
     let marker = format_readable_delete_log_line(message_id, sender_login, original);
     let day_path = readable_log_day_path(
         &log_dir,

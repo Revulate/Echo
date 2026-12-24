@@ -4,12 +4,13 @@
 
 use crate::backend;
 use crate::backend::settings;
+use crate::components::settings::channel_list::{ChannelList, channel_count_label};
 use crate::components::settings::settings_navigation::SettingDescriptor;
 use crate::components::settings::widgets::{
     SelectOption, SettingsPageUi, labelled_toggle, quiet_action_button, setting_reset, setting_row,
-    setting_target, settings_defaults, settings_disclosure_with_layout, settings_group,
-    settings_group_contents, settings_path_row, settings_select, settings_subheading,
-    settings_summary_disclosure,
+    setting_target, setting_toggle_row, settings_defaults, settings_disclosure_with_layout,
+    settings_editor_row, settings_group, settings_group_contents, settings_path_row,
+    settings_select, settings_subheading, settings_summary_disclosure,
 };
 use crate::components::ui::ButtonExt;
 use crate::components::ui::PressToClick;
@@ -27,6 +28,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const LOG_OPTIONS_DISCLOSURE: &str = "advanced-log-options";
+const LOG_CHANNELS_DISCLOSURE: &str = "advanced-log-channels";
 const LOG_VIEWER_DISCLOSURE: &str = "advanced-log-viewer";
 const HISTORY_FILES_DISCLOSURE: &str = "advanced-history-files";
 
@@ -44,6 +46,22 @@ const PERSIST_HISTORY: SettingDescriptor = SettingDescriptor {
     aliases: &["history cache", "instant load", "restore"],
     control_id: "persist-history",
     disclosures: &[],
+};
+
+const LOG_ONLY_LISTED_CHANNELS: SettingDescriptor = SettingDescriptor {
+    id: "developer-tools.log-only-listed-channels",
+    label: "Log only the channels listed below",
+    aliases: &["selected channels", "chosen channels", "per channel"],
+    control_id: "log-only-listed-channels",
+    disclosures: &[LOG_OPTIONS_DISCLOSURE],
+};
+
+const LOGGED_CHANNELS: SettingDescriptor = SettingDescriptor {
+    id: "developer-tools.logged-channels",
+    label: "Channels to log",
+    aliases: &["logged channels", "log channel list", "selected channels"],
+    control_id: "logged-channels-field",
+    disclosures: &[LOG_OPTIONS_DISCLOSURE, LOG_CHANNELS_DISCLOSURE],
 };
 
 const LOG_SERVER_TIMESTAMPS: SettingDescriptor = SettingDescriptor {
@@ -122,6 +140,8 @@ const READABLE_LOG_SEARCH_GLOBAL_SCOPE: SettingDescriptor = SettingDescriptor {
 pub const DEVELOPER_CHAT_LOGGING_SETTINGS: &[SettingDescriptor] = &[
     WRITE_READABLE_LOGS,
     PERSIST_HISTORY,
+    LOG_ONLY_LISTED_CHANNELS,
+    LOGGED_CHANNELS,
     LOG_SERVER_TIMESTAMPS,
     LOG_BY_STREAM_ID,
     LOG_DELETED_MESSAGES,
@@ -496,6 +516,17 @@ pub fn render_logging_section<T: 'static>(
     let deleted_log_char_limit = settings::get_deleted_log_char_limit().clamp(100, 5000) as u32;
     let stacked = ui.stacked;
     let options_disclosure = ui.disclosure(LOG_OPTIONS_DISCLOSURE, cx);
+    let channels_disclosure = ui.disclosure(LOG_CHANNELS_DISCLOSURE, cx);
+    let log_only_listed_channels = settings::get_log_only_listed_channels();
+    let logged_channels = settings::get_logged_channels();
+    let logged_channels_label = channel_count_label(logged_channels.len());
+    let logged_channels_list = ChannelList {
+        key: LOGGED_CHANNELS.control_id,
+        label: LOGGED_CHANNELS.label,
+        empty: "No channels listed. Nothing is logged while the switch above is on.",
+        set: settings::set_channels_logged,
+    }
+    .prepare(logged_channels, channels_disclosure.clone(), window, cx);
     let viewer_disclosure = ui.disclosure(LOG_VIEWER_DISCLOSURE, cx);
     let files_disclosure = ui.disclosure(HISTORY_FILES_DISCLOSURE, cx);
     let log_format_select = ui.select(READABLE_LOG_FORMAT.control_id, cx);
@@ -587,17 +618,43 @@ pub fn render_logging_section<T: 'static>(
         latest_history_file.is_some(),
         latest_readable_log_file.is_some(),
     );
-    let options_modified = usize::from(log_server_timestamps != defaults.log_server_timestamps)
-        + usize::from(log_by_stream_id != defaults.log_by_stream_id)
-        + usize::from(log_deleted_messages != defaults.log_deleted_messages)
-        + usize::from(log_format != defaults.log_format)
-        + usize::from(deleted_log_char_limit as usize != defaults.deleted_log_char_limit);
+    let options_modified =
+        usize::from(log_only_listed_channels != defaults.log_only_listed_channels)
+            + usize::from(log_server_timestamps != defaults.log_server_timestamps)
+            + usize::from(log_by_stream_id != defaults.log_by_stream_id)
+            + usize::from(log_deleted_messages != defaults.log_deleted_messages)
+            + usize::from(log_format != defaults.log_format)
+            + usize::from(deleted_log_char_limit as usize != defaults.deleted_log_char_limit);
     let render_options = move |cx: &mut Context<T>| {
         div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
+            .child(setting_toggle_row(
+                LOG_ONLY_LISTED_CHANNELS,
+                log_only_listed_channels,
+                defaults.log_only_listed_channels,
+                "Leave other channels out of new log lines. Logs already written stay.",
+                stacked,
+                cx,
+                settings::set_log_only_listed_channels,
+            ))
+            .child(setting_target(
+                LOGGED_CHANNELS,
+                settings_editor_row(
+                    "logged-channels",
+                    LOGGED_CHANNELS.label,
+                    &logged_channels_label,
+                    "Edit",
+                    false,
+                    None,
+                    &channels_disclosure,
+                    stacked,
+                    cx,
+                    move |cx| logged_channels_list.render(cx),
+                ),
+            ))
             .child(setting_target(
                 LOG_SERVER_TIMESTAMPS,
                 crate::components::settings::widgets::setting_compact_row(
@@ -835,7 +892,7 @@ pub fn render_logging_section<T: 'static>(
                 .child(settings_disclosure_with_layout(
                     LOG_OPTIONS_DISCLOSURE,
                     "Log options",
-                    Some("Timestamps, organization, deleted messages, and file format"),
+                    Some("Channels, timestamps, organization, deleted messages, and file format"),
                     options_modified,
                     &options_disclosure,
                     stacked,

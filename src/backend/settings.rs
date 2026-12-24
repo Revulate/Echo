@@ -688,6 +688,7 @@ fn normalize_runtime_settings(settings: &mut AppSettings) {
     settings.deleted_log_char_limit =
         normalize_deleted_log_char_limit_value(settings.deleted_log_char_limit);
     normalize_trusted_link_domains(settings);
+    normalize_channel_list(&mut settings.logged_channels);
     normalize_chat_popup_window_descriptors(settings);
     normalize_message_timestamp_pattern(settings);
     echo_core::emote_display_rules::normalize_rules(&mut settings.emote_display_rules);
@@ -782,6 +783,48 @@ fn normalize_trusted_link_domains(settings: &mut AppSettings) {
         }
     }
     settings.trusted_link_domains = normalized;
+}
+
+/// Most channels a setting that applies to chosen channels keeps.
+const MAX_LISTED_CHANNELS: usize = 500;
+
+/// Bring a saved channel list into the form [`set_channels_listed`] keeps:
+/// valid lowercase logins, sorted, each once.
+fn normalize_channel_list(channels: &mut Vec<String>) {
+    for channel in channels.iter_mut() {
+        *channel = echo_core::channel_identity::normalize_channel_key(channel.trim());
+    }
+    channels.retain(|channel| crate::utils::channel_input::is_valid_twitch_login(channel));
+    channels.sort_unstable();
+    channels.dedup();
+    channels.truncate(MAX_LISTED_CHANNELS);
+}
+
+/// Put channels on a normalized list or take them off. Returns whether the
+/// list changed, and false in the second place when it had no room for them.
+fn set_channels_listed(list: &mut Vec<String>, channels: &[String], listed: bool) -> (bool, bool) {
+    let mut wanted = channels.to_vec();
+    normalize_channel_list(&mut wanted);
+    let before = list.len();
+    if !listed {
+        list.retain(|channel| wanted.binary_search(channel).is_err());
+        return (list.len() != before, true);
+    }
+    wanted.retain(|channel| list.binary_search(channel).is_err());
+    if before + wanted.len() > MAX_LISTED_CHANNELS {
+        return (false, false);
+    }
+    list.append(&mut wanted);
+    list.sort_unstable();
+    (list.len() != before, true)
+}
+
+/// Whether a normalized list names `channel`, in any case and with or without
+/// a leading `#`.
+fn channel_is_listed(list: &[String], channel: &str) -> bool {
+    let key = echo_core::channel_identity::channel_key_cow(channel.trim());
+    list.binary_search_by(|listed| listed.as_str().cmp(&key))
+        .is_ok()
 }
 
 fn normalize_chat_popup_window_descriptors(settings: &mut AppSettings) {
@@ -894,6 +937,8 @@ fn keep_current_sensitive_settings(
     keep!(streamlink_custom_quality, "Streamlink custom quality");
     keep!(streamlink_extra_args, "Streamlink extra arguments");
     keep!(chat_logging_enabled, "chat logging");
+    keep!(log_only_listed_channels, "log only listed channels");
+    keep!(logged_channels, "channels to log");
     keep!(log_directory, "log directory");
     if imported.custom_theme_file_path != current.custom_theme_file_path {
         skipped.push("theme file");
@@ -2085,6 +2130,9 @@ pub struct AppSettings {
     pub developer_mode: bool,
 
     pub chat_logging_enabled: bool,
+    /// Write readable logs only for `logged_channels`.
+    pub log_only_listed_channels: bool,
+    pub logged_channels: Vec<String>,
     /// Persist recent per-channel message history to disk for offline/gap-fill.
     pub persist_history_enabled: bool,
     pub log_directory: Option<String>,
@@ -2920,6 +2968,8 @@ impl Default for AppSettings {
             mod_buttons: crate::backend::mod_buttons::default_mod_buttons(),
             developer_mode: false,
             chat_logging_enabled: false,
+            log_only_listed_channels: false,
+            logged_channels: Vec::new(),
             persist_history_enabled: true,
             log_directory: None,
             log_format: "txt".to_string(),
@@ -3147,6 +3197,8 @@ fn privacy_settings_fingerprint(settings: &AppSettings) -> u64 {
         .hash(&mut hasher);
     settings.anonymous_mode.hash(&mut hasher);
     settings.chat_logging_enabled.hash(&mut hasher);
+    settings.log_only_listed_channels.hash(&mut hasher);
+    settings.logged_channels.hash(&mut hasher);
     settings.log_deleted_messages.hash(&mut hasher);
     settings.persist_history_enabled.hash(&mut hasher);
     hasher.finish()
@@ -8781,6 +8833,69 @@ pub fn set_chat_logging_enabled(enabled: bool) {
     save_settings();
 }
 
+/// What readable logging does with a channel's messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelLogging {
+    /// Readable logs are off.
+    Off,
+    Logged,
+    /// Only listed channels are logged, and this one is not listed.
+    NotListed,
+}
+
+fn channel_logging_in(settings: &AppSettings, channel: &str) -> ChannelLogging {
+    if !settings.chat_logging_enabled {
+        ChannelLogging::Off
+    } else if !settings.log_only_listed_channels
+        || channel_is_listed(&settings.logged_channels, channel)
+    {
+        ChannelLogging::Logged
+    } else {
+        ChannelLogging::NotListed
+    }
+}
+
+/// Whether `channel` gets readable logs. Read once per message, so all three
+/// settings are read under one lock.
+pub fn channel_logging(channel: &str) -> ChannelLogging {
+    channel_logging_in(&SETTINGS.lock_or_recover(), channel)
+}
+
+/// Whether `channel` is on the list of channels to log, or `None` while that
+/// list is not used.
+pub fn channel_log_choice(channel: &str) -> Option<bool> {
+    let settings = SETTINGS.lock_or_recover();
+    (settings.chat_logging_enabled && settings.log_only_listed_channels)
+        .then(|| channel_is_listed(&settings.logged_channels, channel))
+}
+
+pub fn get_log_only_listed_channels() -> bool {
+    SETTINGS.lock_or_recover().log_only_listed_channels
+}
+
+pub fn set_log_only_listed_channels(enabled: bool) {
+    SETTINGS.lock_or_recover().log_only_listed_channels = enabled;
+    save_settings();
+}
+
+pub fn get_logged_channels() -> Vec<String> {
+    SETTINGS.lock_or_recover().logged_channels.clone()
+}
+
+/// Put channels on the list of channels to log or take them off. False when
+/// the list has no room for them.
+pub fn set_channels_logged(channels: &[String], logged: bool) -> bool {
+    let (changed, fits) = set_channels_listed(
+        &mut SETTINGS.lock_or_recover().logged_channels,
+        channels,
+        logged,
+    );
+    if changed {
+        save_settings();
+    }
+    fits
+}
+
 /// Check if recent per-channel message history is persisted to disk
 pub fn get_persist_history_enabled() -> bool {
     SETTINGS.lock_or_recover().persist_history_enabled
@@ -9273,6 +9388,8 @@ mod salvage_tests {
         for edit in [
             |s: &mut AppSettings| s.anonymous_mode = !s.anonymous_mode,
             |s: &mut AppSettings| s.chat_logging_enabled = !s.chat_logging_enabled,
+            |s: &mut AppSettings| s.log_only_listed_channels = !s.log_only_listed_channels,
+            |s: &mut AppSettings| s.logged_channels.push("a_channel".to_string()),
             |s: &mut AppSettings| s.log_deleted_messages = !s.log_deleted_messages,
             |s: &mut AppSettings| s.persist_history_enabled = !s.persist_history_enabled,
             |s: &mut AppSettings| {
@@ -9288,6 +9405,67 @@ mod salvage_tests {
                 privacy_settings_fingerprint(&changed)
             ));
         }
+    }
+
+    #[test]
+    fn readable_logs_can_be_limited_to_listed_channels() {
+        let mut settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(channel_logging_in(&settings, "one"), ChannelLogging::Off);
+        settings.chat_logging_enabled = true;
+        assert_eq!(channel_logging_in(&settings, "one"), ChannelLogging::Logged);
+
+        settings.log_only_listed_channels = true;
+        assert_eq!(
+            channel_logging_in(&settings, "one"),
+            ChannelLogging::NotListed
+        );
+        settings.logged_channels = vec![" #Two ".into(), "ONE".into(), "one".into(), "/x".into()];
+        normalize_runtime_settings(&mut settings);
+        assert_eq!(settings.logged_channels, ["one", "two"]);
+        for channel in ["one", "#One", "TWO"] {
+            assert_eq!(
+                channel_logging_in(&settings, channel),
+                ChannelLogging::Logged,
+                "{channel}"
+            );
+        }
+        assert_eq!(
+            channel_logging_in(&settings, "three"),
+            ChannelLogging::NotListed
+        );
+    }
+
+    #[test]
+    fn a_channel_list_stays_sorted_and_bounded() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let mut list = names(&["b", "d"]);
+        assert_eq!(
+            set_channels_listed(&mut list, &names(&["#C", "a", "d"]), true),
+            (true, true)
+        );
+        assert_eq!(list, ["a", "b", "c", "d"]);
+        assert_eq!(
+            set_channels_listed(&mut list, &names(&["A"]), true),
+            (false, true)
+        );
+        assert_eq!(
+            set_channels_listed(&mut list, &names(&["B", "x"]), false),
+            (true, true)
+        );
+        assert_eq!(list, ["a", "c", "d"]);
+
+        let mut full: Vec<String> = (0..MAX_LISTED_CHANNELS).map(|i| format!("n{i}")).collect();
+        full.sort_unstable();
+        assert_eq!(
+            set_channels_listed(&mut full, &names(&["more"]), true),
+            (false, false)
+        );
+        assert_eq!(full.len(), MAX_LISTED_CHANNELS);
     }
 
     #[test]

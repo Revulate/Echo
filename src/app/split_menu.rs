@@ -38,6 +38,10 @@ enum SplitMenuAction {
     CrossBanUser,
     CycleDeletedMode,
     ShowFilters,
+    /// Put the channel on the list of channels to log, or take it off.
+    ToggleLogging {
+        logged: bool,
+    },
     OpenCustomPlayer,
     OpenStreamlink,
     CloseSplit,
@@ -64,7 +68,8 @@ impl SplitMenuAction {
             Self::OpenChatters
             | Self::OpenChannelPopup
             | Self::CycleDeletedMode
-            | Self::ShowFilters => 2,
+            | Self::ShowFilters
+            | Self::ToggleLogging { .. } => 2,
             Self::ModLog
             | Self::OpenUnbanRequests
             | Self::EditStreamInfo
@@ -83,6 +88,7 @@ impl SplitMenuAction {
     fn checked(self) -> Option<bool> {
         match self {
             Self::ToggleFilter { attached, .. } => Some(attached),
+            Self::ToggleLogging { logged } => Some(logged),
             _ => None,
         }
     }
@@ -128,6 +134,13 @@ fn next_deleted_mode(
         Some(DeletedMessageMode::Hide) => Some(DeletedMessageMode::Disable),
         Some(DeletedMessageMode::Disable) => None,
     }
+}
+
+fn warn_channel_list_full() {
+    backend::push_ui_action(backend::UiAction::ShowWarningToast {
+        message: "That list is full".to_string(),
+        detail: Some("Remove a channel from it in Settings first.".to_string()),
+    });
 }
 
 /// The split menu's filter row: what the split has attached.
@@ -456,12 +469,19 @@ impl EchoApp {
                     shortcut: None,
                 },
                 filters_row,
-                SplitMenuRow {
-                    action: SplitMenuAction::ModLog,
-                    label: "Mod log".into(),
-                    shortcut: None,
-                },
             ]);
+            if let Some(logged) = backend::settings::channel_log_choice(&channel) {
+                rows.push(SplitMenuRow {
+                    action: SplitMenuAction::ToggleLogging { logged },
+                    label: "Log this channel".into(),
+                    shortcut: None,
+                });
+            }
+            rows.push(SplitMenuRow {
+                action: SplitMenuAction::ModLog,
+                label: "Mod log".into(),
+                shortcut: None,
+            });
             // Twitch only lets a channel's moderators review its unban
             // requests, and only the broadcaster's own token may edit stream
             // info, read the rewards queue or start a prediction. Cross-ban
@@ -741,6 +761,14 @@ impl EchoApp {
                                     SplitMenuAction::ShowFilters => {
                                         this.show_split_menu_page(SplitMenuPage::Filters, cx);
                                         return;
+                                    }
+                                    SplitMenuAction::ToggleLogging { logged } => {
+                                        if !backend::settings::set_channels_logged(
+                                            std::slice::from_ref(&ch),
+                                            !logged,
+                                        ) {
+                                            warn_channel_list_full();
+                                        }
                                     }
                                     SplitMenuAction::ShowActions => {
                                         this.show_split_menu_page(SplitMenuPage::Actions, cx);
