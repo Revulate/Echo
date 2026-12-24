@@ -49,6 +49,10 @@ pub(super) struct LayoutBuilder<'a> {
     /// X position where message content starts (after timestamp/badges/username)
     /// Used for indenting wrapped lines
     pub(super) content_start_x: f32,
+    /// X position where the current line's content starts: `content_start_x` on
+    /// the first line, the wrap indent on wrapped lines. An item here is the
+    /// first on its line and takes no boundary gap.
+    pub(super) line_start_x: f32,
     /// Whether we've passed the username (content has started)
     pub(super) content_started: bool,
     /// Whether timestamps are shown (affects wrap indent calculation)
@@ -153,6 +157,7 @@ impl<'a> LayoutBuilder<'a> {
             pending_seventv_paint: None,
             pending_char_positions: SmallVec::new(),
             content_start_x: MESSAGE_PADDING_LEFT,
+            line_start_x: MESSAGE_PADDING_LEFT,
             content_started: false,
             show_timestamp,
             segments: SmallVec::new(),
@@ -185,7 +190,20 @@ impl<'a> LayoutBuilder<'a> {
     /// Wrapped lines will indent to this position
     pub(super) fn mark_content_start(&mut self) {
         self.content_start_x = self.current_x;
+        self.line_start_x = self.current_x;
         self.content_started = true;
+    }
+
+    /// Whether nothing has been placed on the current content line yet.
+    #[inline]
+    pub(super) fn at_line_start(&self) -> bool {
+        self.current_x <= self.line_start_x
+    }
+
+    /// Put the cursor at `x` as the start of a line.
+    pub(super) fn start_line_at(&mut self, x: f32) {
+        self.line_start_x = x;
+        self.set_x(x);
     }
 
     /// Record that `url` was laid out at a fallback size, so the layout goes
@@ -835,8 +853,7 @@ impl<'a> LayoutBuilder<'a> {
         if !self.line_buffer.is_empty() {
             self.commit_line();
             self.current_line += 1;
-            self.current_x = self.content_start_x;
-            self.text_segment_start_x = self.content_start_x;
+            self.start_line_at(self.content_start_x);
             self.last_emote_buffer_idx = None;
         }
     }
@@ -865,8 +882,7 @@ impl<'a> LayoutBuilder<'a> {
         let indent =
             indent.min((self.right_boundary - MIN_WRAPPED_CONTENT_WIDTH).max(MESSAGE_PADDING_LEFT));
 
-        self.current_x = indent;
-        self.text_segment_start_x = indent;
+        self.start_line_at(indent);
     }
 
     /// Wrap at authored whitespace that does not fit the line. The whitespace

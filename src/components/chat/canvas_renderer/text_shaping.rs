@@ -130,7 +130,7 @@ fn previous_media_boundary_gap(builder: &mut LayoutBuilder<'_>) -> f32 {
 /// readable separation between emotes and text.
 #[inline]
 fn advance_before_text_like(builder: &mut LayoutBuilder<'_>) {
-    if builder.current_x <= builder.content_start_x {
+    if builder.at_line_start() {
         return;
     }
 
@@ -163,7 +163,7 @@ fn link_claims_card_picture(
 /// Add spacing before link-like content (URL / mention) so it behaves like text boundaries.
 #[inline]
 fn advance_before_link_like(builder: &mut LayoutBuilder<'_>) {
-    if builder.current_x <= builder.content_start_x {
+    if builder.at_line_start() {
         return;
     }
 
@@ -192,7 +192,7 @@ fn advance_before_emote_like(
     remove_emote_spacing: bool,
     incoming_media_height: f32,
 ) {
-    if builder.current_x <= builder.content_start_x {
+    if builder.at_line_start() {
         return;
     }
 
@@ -220,7 +220,7 @@ fn boundary_spacing_state(
         LastTokenType::Emote => echo_render_core::spacing::PriorContentKind::Emote,
     };
     echo_render_core::spacing::BoundarySpacingState {
-        at_line_start: builder.current_x <= builder.content_start_x,
+        at_line_start: builder.at_line_start(),
         prior_kind,
         authored_whitespace: builder.last_text_ended_with_whitespace,
         previous_media_height: builder.last_media_height,
@@ -243,7 +243,7 @@ fn push_wrapped_non_whitespace_run(builder: &mut LayoutBuilder<'_>, run: &str, c
         builder.wrap_line();
     }
 
-    let line_width = builder.right_boundary - builder.content_start_x;
+    let line_width = builder.right_boundary - builder.line_start_x;
     if run_width > line_width {
         let breaks = find_break_opportunities(run);
         if breaks.len() > 1 {
@@ -1253,7 +1253,7 @@ pub fn build_message_layout(
             }
 
             builder.current_y += preview_height + TRAILING_BLOCK_GAP;
-            builder.current_x = builder.content_start_x;
+            builder.start_line_at(builder.content_start_x);
             builder.last_token_type = LastTokenType::None;
         }
     }
@@ -1287,7 +1287,7 @@ pub fn build_message_layout(
             height: UPLOAD_PREVIEW_HEIGHT,
         });
         builder.current_y += UPLOAD_PREVIEW_HEIGHT + TRAILING_BLOCK_GAP;
-        builder.current_x = builder.content_start_x;
+        builder.start_line_at(builder.content_start_x);
         builder.last_token_type = LastTokenType::None;
     }
 
@@ -1724,6 +1724,104 @@ mod tests {
             text_after_x > emoji_x + emoji_width,
             "authored whitespace after emoji should not reduce the media boundary gap"
         );
+    }
+
+    /// A message under a long username with timestamps on, so wrapped lines
+    /// start well left of where the first line's content does.
+    fn long_name_layout(slots: Vec<MessageSlot>, width: f32) -> CanvasMessageLayout {
+        let msg = ChatMessage {
+            id: Arc::from("long-name-msg"),
+            channel: Arc::from("test-channel"),
+            sender: Arc::from("a_rather_long_username_25"),
+            display_name: Arc::from("A_Rather_Long_Username_25"),
+            slots: slots.into(),
+            ..ChatMessage::default()
+        };
+        build_message_layout(&msg, "test-channel", width, true, None)
+    }
+
+    /// `(x, width, is_image)` of each text and image segment, split by line.
+    /// Segments are stored in reading order, so a line starts where x falls.
+    fn segments_by_line(layout: &CanvasMessageLayout) -> Vec<Vec<(f32, f32, bool)>> {
+        let mut lines: Vec<Vec<(f32, f32, bool)>> = vec![Vec::new()];
+        for segment in &layout.segments {
+            let item = match segment {
+                LayoutSegment::Text { x, width, .. } => (*x, *width, false),
+                LayoutSegment::Image { x, width, .. } => (*x, *width, true),
+                _ => continue,
+            };
+            if let Some(last) = lines.last().and_then(|line| line.last())
+                && item.0 <= last.0
+            {
+                lines.push(Vec::new());
+            }
+            if let Some(line) = lines.last_mut() {
+                line.push(item);
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn emote_gaps_are_the_same_on_wrapped_lines() {
+        let layout = long_name_layout(vec![MessageSlot::text("😀".repeat(30))], 400.0);
+        let lines = segments_by_line(&layout);
+        assert!(lines.len() >= 3, "expected wrapped lines, got {lines:?}");
+
+        let mut steps = Vec::new();
+        for line in &lines {
+            let images: Vec<_> = line.iter().filter(|item| item.2).collect();
+            steps.extend(
+                images
+                    .windows(2)
+                    .map(|pair| pair[1].0 - pair[0].0 - pair[0].1),
+            );
+        }
+        assert!(steps[0] > 0.0);
+        for step in &steps {
+            assert!((step - steps[0]).abs() < 0.01, "uneven gaps: {steps:?}");
+        }
+
+        let indent = MESSAGE_PADDING_LEFT + timestamp_width() + TIMESTAMP_GAP;
+        for line in &lines[1..] {
+            assert!(
+                (line[0].0 - indent).abs() < 0.01,
+                "gap before a line's start"
+            );
+        }
+    }
+
+    #[test]
+    fn text_and_emotes_keep_a_gap_on_wrapped_lines() {
+        let layout = long_name_layout(vec![MessageSlot::text("text😀".repeat(16))], 400.0);
+        let lines = segments_by_line(&layout);
+        assert!(lines.len() >= 3, "expected wrapped lines, got {lines:?}");
+        for line in &lines[1..] {
+            for pair in line.windows(2) {
+                assert!(
+                    pair[1].0 > pair[0].0 + pair[0].1 + 0.5,
+                    "items touch on a wrapped line: {line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remove_emote_spacing_holds_on_wrapped_lines() {
+        let mut builder = LayoutBuilder::new_with_y_offset(400.0, true, 0.0, None, false);
+        builder.set_x(200.0);
+        builder.mark_content_start();
+        builder.wrap_line();
+        assert!(builder.at_line_start());
+        assert!(builder.current_x < builder.content_start_x);
+
+        builder.advance_by(28.0);
+        builder.last_token_type = LastTokenType::Emote;
+        let after_emote = builder.current_x;
+        advance_before_emote_like(&mut builder, true, 28.0);
+        assert_eq!(builder.current_x, after_emote);
+        advance_before_emote_like(&mut builder, false, 28.0);
+        assert!(builder.current_x > after_emote);
     }
 
     #[test]
