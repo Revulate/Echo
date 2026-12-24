@@ -4,14 +4,23 @@
 //! bounded URI image-cache provider is installed at the window root.
 
 use crate::backend::followed_live::{self, FollowedLiveStatus, FollowedLiveStream};
-use crate::components::ui::input::{Input, InputEvent, InputState};
-use crate::components::ui::{Retarget, SingletonWindow};
+use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
+use crate::components::ui::{
+    Button, ButtonSize, ButtonVariant, EmptyState, Retarget, SingletonWindow,
+    bring_main_window_forward, handle_popout_tab,
+};
 use crate::theme::colors;
-use crate::theme::tokens::{FontSize, Radii, RadiiPixels};
+use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How often the open window looks for a newer list and asks for one when the
+/// cached answer has expired.
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How long Refresh answers "Up to date" when nothing was due.
+const UP_TO_DATE_NOTE: Duration = Duration::from_secs(2);
 
 static FOLLOWED_WINDOW: SingletonWindow<()> = SingletonWindow::new();
 
@@ -53,7 +62,7 @@ pub fn open_followed_channels_window(cx: &mut App) {
         },
         |window, cx| {
             FOLLOWED_WINDOW.set_handle(window.window_handle());
-            cx.new(FollowedChannelsWindow::new)
+            cx.new(|cx| FollowedChannelsWindow::new(window, cx))
         },
     );
 
@@ -70,6 +79,9 @@ struct FollowedChannelsWindow {
     streams: Arc<Vec<FollowedLiveStream>>,
     status: FollowedLiveStatus,
     seen_version: u64,
+    refreshing: bool,
+    /// When Refresh was pressed with nothing due.
+    up_to_date_since: Option<Instant>,
     always_on_top: crate::components::ui::AlwaysOnTopFollower,
 }
 
@@ -80,18 +92,19 @@ impl Drop for FollowedChannelsWindow {
 }
 
 impl FollowedChannelsWindow {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let snapshot = followed_live::snapshot();
         let seen_version = followed_live::version();
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                cx.background_executor().timer(POLL_INTERVAL).await;
                 let keep_going = this
-                    .update(cx, |window, cx| {
-                        let version = followed_live::version();
-                        if version != window.seen_version {
-                            window.reload_snapshot();
+                    .update_in(cx, |this, window, cx| {
+                        if window.is_visible() {
+                            followed_live::refresh_if_stale();
+                        }
+                        if this.poll() {
                             cx.notify();
                         }
                     })
@@ -111,7 +124,67 @@ impl FollowedChannelsWindow {
             streams: snapshot.streams,
             status: snapshot.status,
             seen_version,
+            refreshing: followed_live::is_refreshing(),
+            up_to_date_since: None,
             always_on_top: Default::default(),
+        }
+    }
+
+    /// Pick up a newer list and the state of the Refresh button. Returns
+    /// whether anything on screen changed.
+    fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if followed_live::version() != self.seen_version {
+            self.reload_snapshot();
+            changed = true;
+        }
+        let refreshing = followed_live::is_refreshing();
+        if std::mem::replace(&mut self.refreshing, refreshing) != refreshing {
+            changed = true;
+        }
+        if self
+            .up_to_date_since
+            .is_some_and(|since| since.elapsed() >= UP_TO_DATE_NOTE)
+        {
+            self.up_to_date_since = None;
+            changed = true;
+        }
+        changed
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        followed_live::refresh_if_stale();
+        self.poll();
+        self.up_to_date_since =
+            (!self.refreshing && self.status == FollowedLiveStatus::Ready).then(Instant::now);
+        cx.notify();
+    }
+
+    /// Escape clears the filter first, then closes the window.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.query.is_empty() {
+            window.remove_window();
+            return;
+        }
+        self.query.clear();
+        if let Some(input) = self.search_input.clone() {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if handle_popout_tab(event, window, cx) {
+            return;
+        }
+        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+            self.escape(window, cx);
         }
     }
 
@@ -131,8 +204,13 @@ impl FollowedChannelsWindow {
             return input.clone();
         }
         let input = cx.new(|cx| {
-            InputState::new(window, cx).with_placeholder("Filter live channels, game, or title…")
+            InputState::new(window, cx)
+                .with_placeholder("Filter live channels, game, or title…")
+                .as_tab_stop()
         });
+        // Keys reach the window only while something in it has focus.
+        let input_focus = input.read(cx).focus_handle().clone();
+        window.focus(&input_focus, cx);
         let sub = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query = input.read(cx).value().to_string();
@@ -217,14 +295,26 @@ impl Render for FollowedChannelsWindow {
             .gap_1()
             .p_2();
 
+        let sign_in_label = match self.status {
+            FollowedLiveStatus::SignedOut => Some("Sign in"),
+            FollowedLiveStatus::NeedsPermission => Some("Reconnect"),
+            _ => None,
+        };
+
         if let Some(note) = status_note {
-            list = list.child(
-                div()
-                    .p_4()
-                    .text_size(px(FontSize::MD))
-                    .text_color(colors::text_muted())
-                    .child(note),
-            );
+            let mut empty = EmptyState::new(note).p(px(Spacing::LG));
+            if let Some(label) = sign_in_label {
+                empty = empty.action(
+                    Button::new("followed-window-sign-in", label)
+                        .variant(ButtonVariant::Primary)
+                        .on_accessible_activate(|_, _, cx| {
+                            // The sign-in dialog opens in the main window.
+                            crate::backend::ui_actions::push_pending_open_login();
+                            bring_main_window_forward(cx);
+                        }),
+                );
+            }
+            list = list.child(empty);
         } else {
             for stream in filtered {
                 let login_for_tab = stream.login.clone();
@@ -259,6 +349,7 @@ impl Render for FollowedChannelsWindow {
                                 .gap_0p5()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .flex()
                                         .items_center()
                                         .gap_2()
@@ -272,14 +363,20 @@ impl Render for FollowedChannelsWindow {
                                         )
                                         .child(
                                             div()
+                                                .min_w_0()
+                                                .truncate()
                                                 .text_size(px(FontSize::MD))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(colors::text_primary())
-                                                .child(display),
+                                                .child(display.clone()),
                                         )
                                         .when(login_differs, |row| {
                                             row.child(
                                                 div()
+                                                    .min_w_0()
+                                                    // Gives way before the display name does.
+                                                    .flex_shrink(1000.0)
+                                                    .truncate()
                                                     .text_size(px(FontSize::SM))
                                                     .text_color(colors::text_muted())
                                                     .child(format!("({})", stream.login)),
@@ -288,6 +385,7 @@ impl Render for FollowedChannelsWindow {
                                         .when_some(viewers_str, |row, viewers| {
                                             row.child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .text_size(px(FontSize::SM))
                                                     .text_color(colors::signal_red())
                                                     .child(viewers),
@@ -296,6 +394,7 @@ impl Render for FollowedChannelsWindow {
                                         .when_some(uptime_str, |row, uptime| {
                                             row.child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .text_size(px(FontSize::SM))
                                                     .text_color(colors::text_muted())
                                                     .child(uptime),
@@ -328,79 +427,84 @@ impl Render for FollowedChannelsWindow {
                                 .items_center()
                                 .gap_1()
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!(
+                                    Button::new(
+                                        SharedString::from(format!(
                                             "followed-open-tab-{}",
                                             stream.login
-                                        )))
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(Radii::xs())
-                                        .bg(colors::accent().opacity(0.18))
-                                        .hover(|s| s.bg(colors::accent().opacity(0.3)))
-                                        .cursor_pointer()
-                                        .text_size(px(FontSize::SM))
-                                        .text_color(colors::accent_text())
-                                        .child("Open")
-                                        .on_click(move |_, _, _| {
-                                            crate::backend::push_ui_action(
-                                                crate::backend::UiAction::OpenChannelInNewTab {
-                                                    channel: login_for_tab.clone(),
-                                                },
-                                            );
-                                        }),
+                                        )),
+                                        "Open",
+                                    )
+                                    .size(ButtonSize::Sm)
+                                    .aria_label(format!("Open {display} in a tab"))
+                                    .on_accessible_activate(move |_, _, _| {
+                                        crate::backend::push_ui_action(
+                                            crate::backend::UiAction::OpenChannelInNewTab {
+                                                channel: login_for_tab.clone(),
+                                            },
+                                        );
+                                    }),
                                 )
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!(
+                                    Button::new(
+                                        SharedString::from(format!(
                                             "followed-popup-{}",
                                             stream.login
-                                        )))
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(Radii::xs())
-                                        .bg(colors::bg_elevated())
-                                        .hover(|s| s.bg(colors::bg_hover()))
-                                        .cursor_pointer()
-                                        .text_size(px(FontSize::SM))
-                                        .text_color(colors::text_primary())
-                                        .child("Popup")
-                                        .on_click(move |_, _, _| {
-                                            crate::backend::push_ui_action(
-                                                crate::backend::UiAction::OpenChannelPopup {
-                                                    channel: login_for_popup.clone(),
-                                                },
-                                            );
-                                        }),
+                                        )),
+                                        "Popup",
+                                    )
+                                    .size(ButtonSize::Sm)
+                                    .variant(ButtonVariant::Ghost)
+                                    .aria_label(format!("Open {display} in a popup window"))
+                                    .on_accessible_activate(move |_, _, _| {
+                                        crate::backend::push_ui_action(
+                                            crate::backend::UiAction::OpenChannelPopup {
+                                                channel: login_for_popup.clone(),
+                                            },
+                                        );
+                                    }),
                                 )
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!(
+                                    Button::new(
+                                        SharedString::from(format!(
                                             "followed-web-{}",
                                             stream.login
-                                        )))
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(Radii::xs())
-                                        .bg(colors::bg_elevated())
-                                        .hover(|s| s.bg(colors::bg_hover()))
-                                        .cursor_pointer()
-                                        .text_size(px(FontSize::SM))
-                                        .text_color(colors::text_muted())
-                                        .child("Web")
-                                        .on_click(move |_, _, _| {
-                                            crate::utils::open_url(&format!(
-                                                "https://twitch.tv/{login_for_browser}"
-                                            ));
-                                        }),
+                                        )),
+                                        "Web",
+                                    )
+                                    .size(ButtonSize::Sm)
+                                    .variant(ButtonVariant::Ghost)
+                                    .aria_label(format!("Open {display} in the browser"))
+                                    .on_accessible_activate(move |_, _, _| {
+                                        crate::utils::open_url(&format!(
+                                            "https://twitch.tv/{login_for_browser}"
+                                        ));
+                                    }),
                                 ),
                         ),
                 );
             }
         }
 
+        let refresh_label = if self.refreshing {
+            "Refreshing…"
+        } else if self.up_to_date_since.is_some() {
+            "Up to date"
+        } else {
+            "Refresh"
+        };
+
         div()
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                let composing = this
+                    .search_input
+                    .as_ref()
+                    .is_some_and(|input| input.read(cx).marked_range().is_some());
+                if !composing {
+                    this.escape(window, cx);
+                }
+            }))
             .size_full()
             .bg(colors::bg_elevated())
             .flex()
@@ -417,24 +521,11 @@ impl Render for FollowedChannelsWindow {
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(Input::new(&search_input)))
                     .child(
-                        div()
-                            .id("followed-window-refresh")
-                            .px_2()
-                            .py_1()
-                            .rounded(Radii::xs())
-                            .bg(colors::bg_surface())
-                            .border_1()
-                            .border_color(colors::border())
-                            .hover(|s| s.bg(colors::bg_hover()))
-                            .cursor_pointer()
-                            .text_size(px(FontSize::SM))
-                            .text_color(colors::text_primary())
-                            .child("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                followed_live::refresh_if_stale();
-                                this.reload_snapshot();
-                                cx.notify();
-                            })),
+                        Button::new("followed-window-refresh", refresh_label)
+                            .on_accessible_activate_if(
+                                sign_in_label.is_none() && !self.refreshing,
+                                cx.listener(|this, _, _, cx| this.refresh(cx)),
+                            ),
                     ),
             )
             .child(list)

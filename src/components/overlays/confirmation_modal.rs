@@ -12,7 +12,7 @@
 //! - Action callbacks
 
 use super::traits::OverlayPointerIsolation;
-use crate::components::ui::{FocusNext, FocusPrev, PressToClick};
+use crate::components::ui::{FocusNext, FocusPrev, PressToClick, bring_main_window_forward};
 use crate::theme::{
     colors,
     tokens::{FontSize, Radii, RadiiPixels, Spacing},
@@ -88,23 +88,8 @@ impl ConfirmationModal {
         self.on_alternate = None;
         self.on_tertiary = None;
         cx.notify();
-        Self::bring_main_window_forward(cx);
-    }
-
-    /// The modal draws in the main window. Bring that window forward so a
-    /// confirmation asked for from another window is not hidden behind it.
-    /// Deferred, because activating a window from inside this update could
-    /// re-enter it.
-    pub fn bring_main_window_forward(cx: &mut Context<Self>) {
-        cx.defer(|cx| {
-            let main_window = cx
-                .windows()
-                .into_iter()
-                .find_map(|window| window.downcast::<crate::components::ui::Root>());
-            if let Some(main_window) = main_window {
-                let _ = main_window.update(cx, |_, window, _| window.activate_window());
-            }
-        });
+        // Asked for from another window, the modal would be hidden behind it.
+        bring_main_window_forward(cx);
     }
 
     /// Execute confirm action

@@ -21,6 +21,21 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
+/// Raise the main window, for a dialog it draws on behalf of another window.
+/// Deferred, because activating a window from inside an update could re-enter
+/// it.
+pub fn bring_main_window_forward(cx: &mut App) {
+    cx.defer(|cx| {
+        let main_window = cx
+            .windows()
+            .into_iter()
+            .find_map(|window| window.downcast::<Root>());
+        if let Some(main_window) = main_window {
+            let _ = main_window.update(cx, |_, window, _| window.activate_window());
+        }
+    });
+}
+
 /// Tab and Shift+Tab for a popout, whose window has no `EchoRoot` binding. Call
 /// it from the window's root `on_key_down`; returns whether it took the key.
 pub fn handle_popout_tab(event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {

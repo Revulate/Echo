@@ -32,7 +32,8 @@ pub use primitives::{
     count_pill,
 };
 pub use root::{
-    Root, Tab as FocusNext, TabPrev as FocusPrev, cycle_focus_within, handle_popout_tab,
+    Root, Tab as FocusNext, TabPrev as FocusPrev, bring_main_window_forward, cycle_focus_within,
+    handle_popout_tab,
 };
 pub use singleton_window::{Retarget, SingletonWindow};
 pub use still_frame::still_frame_source;

@@ -14,8 +14,8 @@ use super::{
 use crate::backend::ui_actions::ChatterListSource;
 use crate::components::common::mod_buttons::{ModButtonStyle, render_mod_button};
 use crate::components::overlays::text_tooltip_on_hover;
-use crate::components::ui::ButtonExt;
 use crate::components::ui::input::{Escape, Input, InputEvent, InputState};
+use crate::components::ui::{Button, ButtonExt, ButtonSize, ButtonVariant};
 use crate::icons::CLOSE_GLYPH;
 use crate::theme::colors;
 use crate::theme::tokens::{FontSize, Radii, RadiiPixels, Spacing};
@@ -102,7 +102,11 @@ impl ChatterList {
         if let Some(input) = &self.search_input {
             return input.clone();
         }
-        let input = cx.new(|cx| InputState::new(window, cx).with_placeholder(PLACEHOLDER));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .with_placeholder(PLACEHOLDER)
+                .as_tab_stop()
+        });
         let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
             this.handle_search_event(&input, event, cx);
         });
@@ -462,40 +466,26 @@ impl Render for ChatterList {
                                     .child(source_label),
                             )
                             .child(
-                                div()
-                                    .id("refresh-chatter-list")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(Radii::sm())
-                                    .bg(colors::bg_surface())
-                                    .border_1()
-                                    .border_color(colors::border())
-                                    .text_size(px(FontSize::SM))
-                                    .text_color(if self.state.is_loading {
-                                        colors::text_muted()
-                                    } else {
-                                        colors::text_secondary()
-                                    })
-                                    .when(!self.state.is_loading, |button| {
-                                        let refresh_channel = refresh_channel.clone();
-
-                                        button
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(colors::bg_hover()))
-                                            .on_click(cx.listener(move |_this, _, _window, _cx| {
-                                                crate::backend::push_ui_action(
-                                                    crate::backend::UiAction::RefreshChatterList {
-                                                        channel: refresh_channel.clone(),
-                                                        source: refresh_source,
-                                                    },
-                                                );
-                                            }))
-                                    })
-                                    .child(if self.state.is_loading {
-                                        "Refreshing"
+                                Button::new(
+                                    "refresh-chatter-list",
+                                    if self.state.is_loading {
+                                        "Refreshing…"
                                     } else {
                                         "Refresh"
-                                    }),
+                                    },
+                                )
+                                .size(ButtonSize::Xs)
+                                .on_accessible_activate_if(
+                                    !self.state.is_loading,
+                                    move |_, _window, _cx| {
+                                        crate::backend::push_ui_action(
+                                            crate::backend::UiAction::RefreshChatterList {
+                                                channel: refresh_channel.clone(),
+                                                source: refresh_source,
+                                            },
+                                        );
+                                    },
+                                ),
                             )
                             .child(
                                 div()
@@ -550,23 +540,13 @@ impl Render for ChatterList {
                             )
                             .when(has_search_query, |bar| {
                                 bar.child(
-                                    div()
-                                        .id("chatter-list-clear-filter")
-                                        .flex_shrink_0()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(Radii::sm())
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(colors::bg_hover()))
-                                        .on_click(cx.listener(|this, _, _window, cx| {
-                                            this.clear_search_query(cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .text_size(px(FontSize::SM))
-                                                .text_color(colors::text_secondary())
-                                                .child("Clear"),
-                                        ),
+                                    Button::new("chatter-list-clear-filter", "Clear")
+                                        .size(ButtonSize::Xs)
+                                        .variant(ButtonVariant::Ghost)
+                                        .aria_label("Clear filter")
+                                        .on_accessible_activate(cx.listener(
+                                            |this, _, _window, cx| this.clear_search_query(cx),
+                                        )),
                                 )
                             }),
                     ),
@@ -835,35 +815,14 @@ fn sort_button(
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .id(SharedString::from(format!("chatter-list-sort-{label}")))
-        .px_2()
-        .py_0p5()
-        .rounded(Radii::sm())
-        .cursor_pointer()
-        .bg(if active {
-            colors::accent().opacity(0.16)
-        } else {
-            colors::bg_surface()
-        })
-        .border_1()
-        .border_color(if active {
-            colors::accent().opacity(0.35)
-        } else {
-            colors::border()
-        })
-        .hover(|s| s.bg(colors::bg_hover()))
-        .on_click(on_click)
-        .child(
-            div()
-                .text_size(px(FontSize::SM))
-                .text_color(if active {
-                    colors::accent_text()
-                } else {
-                    colors::text_secondary()
-                })
-                .child(label),
-        )
+    Button::new(
+        SharedString::from(format!("chatter-list-sort-{label}")),
+        label,
+    )
+    .size(ButtonSize::Xs)
+    .aria_label(format!("Sort by {}", label.to_lowercase()))
+    .toggled(active)
+    .on_accessible_activate(on_click)
 }
 
 fn compare_chatter_text(a: &str, b: &str) -> std::cmp::Ordering {

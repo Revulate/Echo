@@ -1,12 +1,13 @@
 //! Followed channels that are live, from Helix `GET /helix/streams/followed`.
 //!
 //! One account-fenced snapshot backs the "Live now" lists in the quick
-//! switcher and the empty-split channel chooser. It is fetched only while
-//! someone can see one of those lists: when a list opens, then at most every
-//! [`SUCCESS_TTL`] while the switcher is open or a chooser's input has focus
-//! in the active window. The one other fetch warms the list after sign-in or
-//! an account switch. Nothing polls in the background, and at most one fetch
-//! per account runs at a time.
+//! switcher and the empty-split channel chooser, and the followed-channels
+//! window. It is fetched only while someone can see one of those lists: when a
+//! list opens, then at most every [`SUCCESS_TTL`] while the switcher is open,
+//! the window is visible or a chooser's input has focus in the active window.
+//! The one other fetch warms the list after sign-in or an account switch.
+//! Nothing polls in the background, and at most one fetch per account runs at
+//! a time.
 
 use crate::backend::lock_utils::MutexExt;
 use crate::backend::twitch_api::{HelixAuthExt, TWITCH_HTTP_CLIENT, send_helix_idempotent};
@@ -126,6 +127,11 @@ pub fn snapshot() -> FollowedLiveSnapshot {
 pub fn refresh_if_stale() {
     LAST_INTEREST_MS.store(crate::utils::unix_now_ms(), Ordering::Relaxed);
     refresh_if_due();
+}
+
+/// Whether a fetch for the current account is under way.
+pub fn is_refreshing() -> bool {
+    *IN_FLIGHT.lock_or_recover() == Some(crate::backend::auth::credential_generation())
 }
 
 /// Fetch once after sign-in or an account switch, without waking the UI for
