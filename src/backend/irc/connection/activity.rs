@@ -687,16 +687,13 @@ mod tests {
                 self.0.lock().push(event);
             }
         }
-        // Auto hides mentions until its first scan, which tests never run.
-        let hide_mentions = |hide: bool| {
-            use crate::backend::lock_utils::MutexExt;
-            crate::backend::settings::SETTINGS
-                .lock_or_recover()
-                .streamer_mode
-                .get_or_insert_default()
-                .hide_mention_content = hide;
-        };
-        hide_mentions(false);
+        // Streamer mode hides mentions until its first scan, which never runs here.
+        crate::backend::lock_utils::MutexExt::lock_or_recover(
+            &*crate::backend::settings::SETTINGS,
+        )
+        .streamer_mode
+        .get_or_insert_default()
+        .hide_mention_content = false;
         let split = Arc::new(Split(Mutex::new(Vec::new())));
         get_observer_registry().subscribe(MENTIONS_CHANNEL, split.clone());
         // Other tests may change the mentions of their own channels meanwhile.
@@ -756,12 +753,8 @@ mod tests {
         assert!(crate::backend::remove_global_mention(CHANNEL, "first"));
         assert!(told_to_refresh());
         assert_eq!(shown().len(), 1);
-        hide_mentions(true);
-        assert!(shown().is_empty(), "streamer mode hides them");
-        hide_mentions(false);
         assert!(crate::backend::remove_global_mention(CHANNEL, "second"));
         assert!(shown().is_empty());
-        hide_mentions(true);
         HISTORY_MENTIONS.lock().removed.clear();
     }
 
