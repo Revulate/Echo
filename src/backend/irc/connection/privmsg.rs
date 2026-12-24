@@ -591,6 +591,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             is_shared_chat,
             is_elevated_message,
             is_hype_chat,
+            is_cheer,
             is_similar: is_similar_dim,
             client_origin,
             is_gigantified_emote,

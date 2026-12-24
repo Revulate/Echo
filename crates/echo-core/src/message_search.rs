@@ -122,8 +122,9 @@ impl SearchMessage for ChatMessage {
                         && content_has_any(&self.content, &["automod", "auto mod"]))
             }
             "cheer-msg" | "cheer" | "bits" | "bits-badge" | "bitsbadgetier" => {
-                matches!(self.flags.highlight_type, Some(HighlightType::BitsBadge))
-                    || contains_ignore_ascii_case(&self.content, "cheer")
+                self.flags.is_cheer
+                    || matches!(self.flags.highlight_type, Some(HighlightType::BitsBadge))
+                    || contains_cheer_token(&self.content)
             }
             "connection" | "connection-status" => matches!(
                 self.flags.system_type,
@@ -259,11 +260,36 @@ fn content_has_any(content: &str, needles: &[&str]) -> bool {
         .any(|needle| contains_ignore_ascii_case(content, needle))
 }
 
-#[inline]
+/// A `Cheer100` word. Rows restored from the local history cache carry no
+/// cheer flag, so their text is all there is to go on.
+fn contains_cheer_token(content: &str) -> bool {
+    content.split_whitespace().any(|word| {
+        word.split_at_checked("cheer".len())
+            .is_some_and(|(prefix, amount)| {
+                prefix.eq_ignore_ascii_case("cheer")
+                    && !amount.is_empty()
+                    && amount.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    })
+}
+
+/// Rows a mention, a highlight rule, a highlighting filter or a thread the
+/// user took part in highlighted. Event highlights (subs, raids, first
+/// messages and so on) have predicates of their own.
 fn is_highlighted_search_match(msg: &ChatMessage) -> bool {
     matches!(
         msg.flags.highlight_type,
-        Some(HighlightType::HighlightedMessage)
+        Some(
+            HighlightType::Mention
+                | HighlightType::User { .. }
+                | HighlightType::CustomUser { .. }
+                | HighlightType::Badge { .. }
+                | HighlightType::CustomBadge { .. }
+                | HighlightType::Phrase { .. }
+                | HighlightType::CustomPhrase { .. }
+                | HighlightType::ParticipatedReply { .. }
+                | HighlightType::HighlightedMessage
+        )
     )
 }
 
@@ -276,4 +302,82 @@ fn is_subscription_search_match(msg: &ChatMessage) -> bool {
 #[inline]
 fn is_timeout_or_ban_system_message(msg: &ChatMessage) -> bool {
     msg.flags.is_system && content_has_any(&msg.content, &["timed out", "timeout", "banned"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(content: &str, highlight_type: Option<HighlightType>, is_cheer: bool) -> ChatMessage {
+        ChatMessage {
+            content: content.into(),
+            flags: crate::message::MessageFlags {
+                highlight_type,
+                is_cheer,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn highlighted_matches_mentions_rules_filters_and_threads_only() {
+        let text = || "x".to_string();
+        for highlight in [
+            HighlightType::Mention,
+            HighlightType::User { username: text() },
+            HighlightType::CustomUser {
+                username: text(),
+                color: None,
+            },
+            HighlightType::Badge { badge: text() },
+            HighlightType::CustomBadge {
+                badge: text(),
+                color: None,
+            },
+            HighlightType::Phrase { pattern: text() },
+            HighlightType::CustomPhrase {
+                pattern: text(),
+                color: None,
+            },
+            HighlightType::ParticipatedReply { username: text() },
+            HighlightType::HighlightedMessage,
+        ] {
+            let message = row("hi", Some(highlight), false);
+            assert!(message.has_type("highlighted"), "{:?}", message.flags);
+            assert!(message.has_type("highlight"));
+        }
+
+        for highlight in [
+            HighlightType::Whisper,
+            HighlightType::FirstMessage,
+            HighlightType::ReturningChatter,
+            HighlightType::Subscription,
+            HighlightType::Raid,
+            HighlightType::Announcement { color: None },
+            HighlightType::BitsBadge,
+            HighlightType::ChannelPointRedeem {
+                reward_id: text(),
+                reward_title: text(),
+                reward_cost: 1,
+            },
+            HighlightType::WatchStreak,
+            HighlightType::Elevated,
+            HighlightType::SelfMessage,
+        ] {
+            let message = row("hi", Some(highlight), false);
+            assert!(!message.has_type("highlighted"), "{:?}", message.flags);
+        }
+        assert!(!row("hi", None, false).has_type("highlighted"));
+    }
+
+    #[test]
+    fn cheer_matches_the_cheer_flag_or_a_cheer_word() {
+        assert!(row("nice", Some(HighlightType::Mention), true).has_type("cheer-msg"));
+        assert!(row("nice", Some(HighlightType::BitsBadge), false).has_type("cheer-msg"));
+        assert!(row("Cheer100 hi", None, false).has_type("cheer-msg"));
+        for text in ["cheers mate", "cheer", "cheer me up", "cheer1x", "", "чат"] {
+            assert!(!row(text, None, false).has_type("cheer-msg"), "{text}");
+        }
+    }
 }

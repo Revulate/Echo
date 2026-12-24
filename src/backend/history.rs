@@ -712,6 +712,9 @@ fn convert_irc_message(
                             .is_some_and(|source_id| source_id != host_room_id),
                     is_elevated_message,
                     is_hype_chat,
+                    is_cheer: tag_value(&msg, "bits")
+                        .and_then(|bits| bits.parse::<u32>().ok())
+                        .is_some_and(|bits| bits > 0),
                     ..Default::default()
                 },
                 twitch_gifs_tag,

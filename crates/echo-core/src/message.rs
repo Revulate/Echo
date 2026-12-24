@@ -277,6 +277,8 @@ pub struct MessageFlags {
     pub is_elevated_message: bool,
     /// Twitch Hype Chat / paid pinned chat message.
     pub is_hype_chat: bool,
+    /// Sent with Bits, whatever highlight the row ended up with.
+    pub is_cheer: bool,
     /// AutoMod held/updated system row.
     pub is_automod: bool,
     /// AutoMod hold awaiting a moderator decision (renders inline Allow/Deny).
