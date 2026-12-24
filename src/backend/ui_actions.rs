@@ -428,6 +428,15 @@ pub fn push_action(action: UiAction) {
     crate::managers::frame_rate_controller::record_activity();
 }
 
+/// Say that a channel list, such as the ones for go-live alerts and logging,
+/// has no room for another channel.
+pub fn warn_channel_list_full() {
+    push_action(UiAction::ShowWarningToast {
+        message: "That list is full".to_string(),
+        detail: Some("Remove a channel from it in Settings first.".to_string()),
+    });
+}
+
 /// Pop all pending actions (drains the queue)
 pub fn pop_actions() -> Vec<UiAction> {
     drain(&UI_ACTIONS)

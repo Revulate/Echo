@@ -474,10 +474,12 @@ impl Render for FollowedChannelsWindow {
                                     .toggled(alerts)
                                     .aria_label(format!("Notify when {display} goes live"))
                                     .on_accessible_activate(cx.listener(move |_, _, _, cx| {
-                                        crate::backend::settings::set_channels_live_alert(
+                                        if !crate::backend::settings::set_channels_live_alert(
                                             std::slice::from_ref(&login_for_alert),
                                             !alerts,
-                                        );
+                                        ) {
+                                            crate::backend::ui_actions::warn_channel_list_full();
+                                        }
                                         cx.notify();
                                     })),
                                 )

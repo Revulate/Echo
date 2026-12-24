@@ -142,13 +142,6 @@ fn next_deleted_mode(
     }
 }
 
-fn warn_channel_list_full() {
-    backend::push_ui_action(backend::UiAction::ShowWarningToast {
-        message: "That list is full".to_string(),
-        detail: Some("Remove a channel from it in Settings first.".to_string()),
-    });
-}
-
 /// The split menu's filter row: what the split has attached.
 fn split_filters_label(attached: &[&str]) -> String {
     match attached {
@@ -780,7 +773,7 @@ impl EchoApp {
                                             std::slice::from_ref(&ch),
                                             !listed,
                                         ) {
-                                            warn_channel_list_full();
+                                            backend::ui_actions::warn_channel_list_full();
                                         }
                                     }
                                     SplitMenuAction::ToggleLogging { logged } => {
@@ -788,7 +781,7 @@ impl EchoApp {
                                             std::slice::from_ref(&ch),
                                             !logged,
                                         ) {
-                                            warn_channel_list_full();
+                                            backend::ui_actions::warn_channel_list_full();
                                         }
                                     }
                                     SplitMenuAction::ShowActions => {
