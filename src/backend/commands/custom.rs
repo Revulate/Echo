@@ -36,15 +36,14 @@ pub async fn expand_custom_command(channel: &str, input: &str) -> Option<String>
         .filter(|command| command.enabled)
         .find_map(|command| match_trigger(command, input).map(|args| (command, args)))?;
 
-    Some(
-        resolve_placeholders(
-            command.0.response.as_str(),
-            channel,
-            command.1,
-            &CommandMessage::default(),
-        )
-        .await,
+    let (text, _) = resolve_placeholders(
+        command.0.response.as_str(),
+        channel,
+        command.1,
+        &CommandMessage::default(),
     )
+    .await;
+    Some(text)
 }
 
 /// The text a command's `response` stands for on `message`, or why it cannot
@@ -55,39 +54,47 @@ pub async fn expand_command_on_message(
     message: &CommandMessage,
 ) -> Result<String, &'static str> {
     let args = message.selection.as_deref().unwrap_or(&message.text);
-    let text = resolve_placeholders(response, channel, args, message).await;
+    let (text, first_word_filled_in) = resolve_placeholders(response, channel, args, message).await;
     if text.trim().is_empty() {
         return Err("The command has no text for this message.");
     }
     // Someone else wrote the message, so it may fill in a command but never
-    // choose one.
-    let first_word = |text: &str| text.split_whitespace().next().map(str::to_string);
-    if text.trim_start().starts_with('/') && first_word(&text) != first_word(response) {
-        return Err("The message's text would have run as a command.");
+    // choose one. The response and the draft are the user's own.
+    if text.trim_start().starts_with('/') && first_word_filled_in {
+        return Err("Text filled in from chat would have run as a command.");
     }
     Ok(text)
 }
 
+/// The expanded template, and whether a value that is neither the user's draft
+/// nor written in the template was added before the first word ended.
 async fn resolve_placeholders(
     template: &str,
     channel: &str,
     args: &str,
     message: &CommandMessage,
-) -> String {
+) -> (String, bool) {
     let args: Vec<&str> = args.split_whitespace().collect();
     let mut output = String::with_capacity(template.len());
+    let mut first_word_filled_in = false;
     for part in template_parts(template) {
         match part {
             TemplatePart::Text(text) => output.push_str(text),
             TemplatePart::Placeholder { raw, key, alt } => {
                 match resolve_placeholder(key, alt, channel, &args, message).await {
-                    Some(value) => output.push_str(&value),
+                    Some(value) => {
+                        let own_text = key == "input.text" || value == alt;
+                        first_word_filled_in |= !own_text
+                            && !value.is_empty()
+                            && !output.trim_start().contains(char::is_whitespace);
+                        output.push_str(&value);
+                    }
                     None => output.push_str(raw),
                 }
             }
         }
     }
-    output
+    (output, first_word_filled_in)
 }
 
 async fn resolve_placeholder(

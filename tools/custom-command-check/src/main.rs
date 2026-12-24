@@ -175,7 +175,7 @@ fn main() {
         Some("missing:no-id:offline:no-game:no-user:{unknown;literal}")
     );
 
-    let on_message = |response: &str, text: &str, selection: Option<&str>| {
+    let on_message = |response: &str, text: &str, selection: Option<&str>, draft: &str| {
         block_on(backend::commands::custom::expand_command_on_message(
             response,
             "#SomeChannel",
@@ -186,7 +186,7 @@ fn main() {
                 message_id: "m1".to_string(),
                 text: text.to_string(),
                 selection: selection.map(str::to_string),
-                draft: "my draft".to_string(),
+                draft: draft.to_string(),
             },
         ))
     };
@@ -208,14 +208,35 @@ fn main() {
         ),
         ("{1+}", "/ban viewer", None, Err(())),
         ("/{1+}", "ban viewer", None, Err(())),
+        ("/ban{msg.text}", "id viewer", None, Err(())),
         ("{msg.text}", "", None, Err(())),
+        ("{1+;/help}", "", None, Ok("/help")),
     ] {
         assert_eq!(
-            on_message(response, text, selection)
+            on_message(response, text, selection, "my draft")
                 .as_deref()
                 .map_err(|_| ()),
             expected,
             "{response} on {text}"
+        );
+    }
+
+    // The draft is the user's own text, so it may choose the command.
+    for (response, draft, expected) in [
+        (
+            "{input.text} @{user.name}",
+            "/me waves at",
+            Ok("/me waves at @viewer"),
+        ),
+        ("{input.text}{1}", "/", Err(())),
+        ("{input.text} {1+}", "", Err(())),
+    ] {
+        assert_eq!(
+            on_message(response, "/ban viewer", None, draft)
+                .as_deref()
+                .map_err(|_| ()),
+            expected,
+            "{response} with the draft {draft:?}"
         );
     }
 
