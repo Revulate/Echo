@@ -22,7 +22,7 @@ pub use super::embed_thumbnails::EmbedThumbnailMode;
 pub use super::emote_quality::EmoteImageScale;
 use super::hotkeys::HotkeyBinding;
 use super::lock_utils::MutexExt;
-use echo_core::chatterino_import::ImportedDisplayOption;
+use echo_core::chatterino_import::{ImportedDisplayOption, ImportedTabSide};
 pub use echo_text_core::EmojiStyle;
 
 pub use echo_core::emote_display_rules::{
@@ -6690,6 +6690,13 @@ pub fn apply_display_option(settings: &mut AppSettings, option: &ImportedDisplay
         }
         ImportedDisplayOption::CheckSpelling => set(&mut settings.check_spelling, true),
         ImportedDisplayOption::NoRecentMessages => set(&mut settings.load_recent_messages, false),
+        ImportedDisplayOption::SideTabs(side) => set(
+            &mut settings.tab_placement,
+            match side {
+                ImportedTabSide::Left => TabPlacement::Left,
+                ImportedTabSide::Right => TabPlacement::Right,
+            },
+        ),
     }
 }
 
@@ -6743,6 +6750,7 @@ pub fn append_collections(additions: ImportedCollections) {
     if changes_display {
         broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
         broadcast_settings_event(SettingsEvent::AnimationPerformanceChanged);
+        broadcast_settings_event(SettingsEvent::TabPlacementChanged);
     }
     broadcast_settings_event(SettingsEvent::OverlaySettingsChanged);
     save_settings();
@@ -10316,6 +10324,7 @@ mod security_tests {
             ImportedDisplayOption::AnimateOnlyWhenFocused,
             ImportedDisplayOption::ChatFont("Georgia".to_string()),
             ImportedDisplayOption::NoRecentMessages,
+            ImportedDisplayOption::SideTabs(ImportedTabSide::Left),
         ] {
             assert!(apply_display_option(&mut settings, &option), "{option:?}");
             assert!(!apply_display_option(&mut settings, &option), "{option:?}");
@@ -10327,5 +10336,10 @@ mod security_tests {
         assert_eq!(settings.message_line_limit, 3);
         assert_eq!(settings.chat_font_family.as_deref(), Some("Georgia"));
         assert!(!settings.load_recent_messages);
+        assert_eq!(settings.tab_placement, TabPlacement::Left);
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["tab_placement"],
+            "left"
+        );
     }
 }

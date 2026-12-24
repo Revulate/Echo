@@ -328,8 +328,8 @@ pub struct ImportedModButton {
     pub destructive: bool,
 }
 
-/// How chat looks and the composer behaves, where Chatterino was set to
-/// something other than Echo's default.
+/// How chat and its tabs look and the composer behaves, where Chatterino was
+/// set to something other than Echo's default.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportedDisplayOption {
     HideTwitchBadges(TwitchBadgeGroup),
@@ -344,6 +344,14 @@ pub enum ImportedDisplayOption {
     CheckSpelling,
     /// Don't ask a service for a channel's recent messages when it opens.
     NoRecentMessages,
+    SideTabs(ImportedTabSide),
+}
+
+/// The side of the window tabs are listed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportedTabSide {
+    Left,
+    Right,
 }
 
 impl ImportedDisplayOption {
@@ -370,6 +378,8 @@ impl ImportedDisplayOption {
             Self::NoRecentMessages => {
                 "don't load recent messages from the history service".to_string()
             }
+            Self::SideTabs(ImportedTabSide::Left) => "tabs on the left".to_string(),
+            Self::SideTabs(ImportedTabSide::Right) => "tabs on the right".to_string(),
         }
     }
 }
@@ -1021,6 +1031,13 @@ fn parse_display_options(
     {
         options.push(ImportedDisplayOption::NoRecentMessages);
     }
+    // 0 is the top. Echo has no bottom row (3), so those tabs stay on top too.
+    let side = match appearance.get("tabDirection").and_then(Value::as_u64) {
+        Some(1) => Some(ImportedTabSide::Left),
+        Some(2) => Some(ImportedTabSide::Right),
+        _ => None,
+    };
+    options.extend(side.map(ImportedDisplayOption::SideTabs));
     if !options.is_empty() {
         let list: Vec<String> = options
             .iter()
@@ -2366,6 +2383,7 @@ mod tests {
                     "hideReplyContext": true,
                     "enableAnimationsWhenFocused": true,
                     "currentFontFamily": " Georgia ",
+                    "tabDirection": 2,
                     "messages": {
                         "collapseMessagesMinLines": 3,
                         "separateMessages": true,
@@ -2387,15 +2405,18 @@ mod tests {
                 ImportedDisplayOption::AnimateOnlyWhenFocused,
                 ImportedDisplayOption::ChatFont("Georgia".to_string()),
                 ImportedDisplayOption::NoRecentMessages,
+                ImportedDisplayOption::SideTabs(ImportedTabSide::Right),
             ]
         );
-        assert_eq!(changed.count(ImportGroup::DisplayOptions), 8);
+        assert_eq!(changed.count(ImportGroup::DisplayOptions), 9);
         assert_eq!(changed.notes_for(ImportGroup::DisplayOptions).count(), 1);
 
         for untouched in [
             r#"{"appearance": {}}"#,
             r#"{"appearance": "broken"}"#,
             r#"{"misc": {"twitch": {"loadMessageHistoryOnConnect": true}}}"#,
+            r#"{"appearance": {"tabDirection": 0}}"#,
+            r#"{"appearance": {"tabDirection": 3}}"#,
             r#"{"appearance": {
                 "currentFontFamily": "Segoe UI",
                 "messages": {"collapseMessagesMinLines": 0}
