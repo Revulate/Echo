@@ -137,6 +137,14 @@ pub(super) fn take_buffered_history_rows(
     buffered
 }
 
+/// Mark rows that are about to join the buffer from history. A message the
+/// buffer already received live is not among them.
+fn mark_history_rows(messages: &mut [ChatMessage]) {
+    for message in messages {
+        message.flags.is_history = true;
+    }
+}
+
 /// Give the buffer's rows from the disk cache what was just decided about the
 /// same messages: their highlights follow rules and switches changed since they
 /// were saved, and rows of older cache formats get the flags those did not
@@ -311,6 +319,7 @@ pub(super) async fn merge_visible_history_messages(channel: &str, rows: HistoryR
             .cloned()
             .collect()
     };
+    mark_history_rows(&mut messages);
     buffer.merge_history(messages);
     if defer_visibility {
         inserted_ids.retain(|id| buffer.contains_id(id.as_ref()));
@@ -730,5 +739,23 @@ mod tests {
         assert_eq!(reply.root_id(), "root");
         assert_eq!(held("same").flags.highlight_type, first());
         assert_eq!(held("live").flags.highlight_type, first());
+    }
+
+    #[test]
+    fn only_rows_that_join_from_history_are_marked_as_history() {
+        let mut buffer = MessageBuffer::with_default_capacity();
+        buffer.push(row("live", None, false));
+        let mut batch = vec![row("live", None, false), row("older", None, false)];
+
+        take_buffered_history_rows(&mut batch, Some(&buffer));
+        mark_history_rows(&mut batch);
+        buffer.merge_history(batch);
+
+        let is_history = |id: &str| {
+            let row = buffer.iter().find(|row| row.id.as_ref() == id).unwrap();
+            row.flags.is_history
+        };
+        assert!(is_history("older"));
+        assert!(!is_history("live"));
     }
 }

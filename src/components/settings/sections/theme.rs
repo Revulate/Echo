@@ -297,6 +297,19 @@ const SEPARATE_MESSAGES: SettingDescriptor = SettingDescriptor {
     disclosures: &["chat-more-reading"],
 };
 
+const FADE_MESSAGE_HISTORY: SettingDescriptor = SettingDescriptor {
+    id: "chat.fade-message-history",
+    label: "Fade message history",
+    aliases: &[
+        "message history",
+        "recent messages",
+        "dim history",
+        "opacity",
+    ],
+    control_id: "fade-message-history",
+    disclosures: &["chat-more-reading"],
+};
+
 /// Chat › Display.
 pub const APPEARANCE_CHAT_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     USERNAME_STYLE,
@@ -311,6 +324,7 @@ pub const APPEARANCE_CHAT_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     CHAT_COLOR_CYCLER,
     ALTERNATE_MESSAGE_BACKGROUNDS,
     SEPARATE_MESSAGES,
+    FADE_MESSAGE_HISTORY,
 ];
 
 /// Appearance › Motion.
@@ -322,6 +336,7 @@ pub const CHAT_MORE_MESSAGE_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     REPLY_CONTEXT,
     ALTERNATE_MESSAGE_BACKGROUNDS,
     SEPARATE_MESSAGES,
+    FADE_MESSAGE_HISTORY,
     JOIN_PART_MESSAGES,
     CLIENT_DETECTION_ICONS,
     CHANNEL_UPDATE_MESSAGES,
@@ -2077,6 +2092,7 @@ pub fn chat_message_display_modified_count() -> usize {
             settings::get_alternate_message_backgrounds() != defaults.alternate_message_backgrounds,
         )
         + usize::from(settings::get_separate_messages() != defaults.separate_messages)
+        + usize::from(settings::get_fade_message_history() != defaults.fade_message_history)
 }
 
 pub fn render_chat_message_display_options<T: 'static>(
@@ -2134,6 +2150,15 @@ pub fn render_chat_message_display_options<T: 'static>(
             settings::get_separate_messages(),
             defaults.separate_messages,
             settings::set_separate_messages,
+            stacked,
+            cx,
+        ))
+        .child(chat_presentation_toggle(
+            FADE_MESSAGE_HISTORY,
+            "Fade messages sent before Echo connected or while it was reconnecting.",
+            settings::get_fade_message_history(),
+            defaults.fade_message_history,
+            settings::set_fade_message_history,
             stacked,
             cx,
         ))

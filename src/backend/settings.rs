@@ -99,6 +99,7 @@ static CACHED_SHOW_REPLY_CONTEXT: AtomicBool = AtomicBool::new(true);
 /// not take the global settings mutex.
 static CACHED_ALTERNATE_MESSAGE_BACKGROUNDS: AtomicBool = AtomicBool::new(false);
 static CACHED_SEPARATE_MESSAGES: AtomicBool = AtomicBool::new(false);
+static CACHED_FADE_MESSAGE_HISTORY: AtomicBool = AtomicBool::new(false);
 static CACHED_SHOW_PAUSE_INDICATOR: AtomicBool = AtomicBool::new(true);
 /// [`TwitchBadgeGroup::bit`]s of the badge groups hidden in chat, read for
 /// every badge of every layout.
@@ -2118,6 +2119,8 @@ pub struct AppSettings {
     pub alternate_message_backgrounds: bool,
     /// Draw a thin line above every chat message.
     pub separate_messages: bool,
+    /// Fade chat rows that were loaded from history rather than seen live.
+    pub fade_message_history: bool,
     /// Display message timestamps using the OS-local timezone.
     pub show_message_timestamps: bool,
     /// Ordered timestamp token pattern; visibility is stored separately.
@@ -2894,6 +2897,7 @@ impl Default for AppSettings {
             chat_color_cycle_palette: Vec::new(),
             alternate_message_backgrounds: false,
             separate_messages: false,
+            fade_message_history: false,
             show_message_timestamps: true,
             message_timestamp_pattern: Some(TimestampPattern::default()),
             message_timestamp_format: None,
@@ -3589,6 +3593,7 @@ fn publish_cached_settings_snapshot(settings: &AppSettings) {
     CACHED_ALTERNATE_MESSAGE_BACKGROUNDS
         .store(settings.alternate_message_backgrounds, Ordering::Release);
     CACHED_SEPARATE_MESSAGES.store(settings.separate_messages, Ordering::Release);
+    CACHED_FADE_MESSAGE_HISTORY.store(settings.fade_message_history, Ordering::Release);
     CACHED_SHOW_PAUSE_INDICATOR.store(settings.show_pause_indicator, Ordering::Release);
     CACHED_HIDDEN_TWITCH_BADGE_GROUPS
         .store(hidden_twitch_badge_groups(settings), Ordering::Release);
@@ -6511,6 +6516,19 @@ pub fn get_separate_messages() -> bool {
 pub fn set_separate_messages(enabled: bool) {
     SETTINGS.lock_or_recover().separate_messages = enabled;
     CACHED_SEPARATE_MESSAGES.store(enabled, Ordering::Release);
+    save_settings();
+    broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
+}
+
+/// Whether rows loaded from history are faded. Paint only, like
+/// [`get_separate_messages`].
+pub fn get_fade_message_history() -> bool {
+    mirror(&CACHED_FADE_MESSAGE_HISTORY).load(Ordering::Acquire)
+}
+
+pub fn set_fade_message_history(enabled: bool) {
+    SETTINGS.lock_or_recover().fade_message_history = enabled;
+    CACHED_FADE_MESSAGE_HISTORY.store(enabled, Ordering::Release);
     save_settings();
     broadcast_settings_event(SettingsEvent::CosmeticSettingsChanged);
 }

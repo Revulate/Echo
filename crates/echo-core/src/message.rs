@@ -278,6 +278,10 @@ pub struct MessageFlags {
     /// Read back from the disk history cache: the highlight and the flags
     /// above date from when the row was saved.
     pub is_from_cache: bool,
+    /// Joined the channel's buffer from message history instead of arriving
+    /// live. Only the optional history fade reads it, so it is no part of the
+    /// layout fingerprint.
+    pub is_history: bool,
     /// AutoMod held/updated system row.
     pub is_automod: bool,
     /// AutoMod hold awaiting a moderator decision (renders inline Allow/Deny).

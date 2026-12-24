@@ -893,6 +893,12 @@ pub fn bg_alternate_row() -> Hsla {
     }
 }
 
+/// Veil over a chat row loaded from history: the chat background at an alpha
+/// that keeps the text readable.
+pub fn history_veil() -> Hsla {
+    bg_void().alpha(0.4)
+}
+
 /// Dark's solid hover fill stays one step above its `bg_elevated`.
 const DARK_HOVER: Hsla = hsla(0.0, 0.0, 0.17, 1.0);
 const MIDNIGHT_HOVER: Hsla = hsla(240.0 / 360.0, 0.10, 0.12, 1.0);

@@ -34,6 +34,7 @@ pub(super) struct VisibleRenderRow {
     /// Zebra parity from the message's buffer-assigned flag, read fresh each
     /// row build so it never goes stale in cached layouts.
     pub(super) is_alternate_row: bool,
+    pub(super) is_history: bool,
     pub(super) is_deleted: bool,
 }
 
@@ -335,22 +336,14 @@ impl CanvasMessageList {
                 }
             }
 
+            let msg = self.message_model.messages.get(idx);
             return Some(VisibleRenderRow {
                 layout,
                 message_index: idx,
                 viewport_y,
-                is_alternate_row: self
-                    .message_model
-                    .messages
-                    .get(idx)
-                    .map(|m| m.flags.is_alternate_row)
-                    .unwrap_or(false),
-                is_deleted: self
-                    .message_model
-                    .messages
-                    .get(idx)
-                    .map(|m| fade_deleted_row(m))
-                    .unwrap_or(false),
+                is_alternate_row: msg.is_some_and(|msg| msg.flags.is_alternate_row),
+                is_history: msg.is_some_and(|msg| msg.flags.is_history),
+                is_deleted: msg.is_some_and(|msg| fade_deleted_row(msg)),
             });
         }
 
@@ -437,6 +430,7 @@ impl CanvasMessageList {
             message_index: idx,
             viewport_y,
             is_alternate_row: msg.flags.is_alternate_row,
+            is_history: msg.flags.is_history,
             is_deleted: fade_deleted_row(&msg),
         })
     }

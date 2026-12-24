@@ -104,12 +104,16 @@ pub(super) fn render_message_at_position(
     let message_index = row.message_index;
     let container_width = frame.container_width;
     let y_position = row.viewport_y;
-    let decorations = frame.decorations.for_row(row.is_alternate_row);
     let is_deleted = row.is_deleted;
     let animation_slots = Rc::clone(frame.animation_slots);
     let slot_owner = frame.slot_owner;
     let selection_ranges =
         selection.get_ranges_for_message(message_index, layout.source_char_len());
+    let decorations = frame.decorations.for_row(
+        row.is_alternate_row,
+        row.is_history,
+        search_focused || !selection_ranges.is_empty(),
+    );
 
     let mut msg_div = div()
         .id(layout.message_id_shared.clone())
@@ -159,7 +163,9 @@ pub(super) fn render_message_at_position(
         }
     }
 
-    msg_div
+    msg_div.when_some(decorations.history_veil, |row, veil| {
+        row.child(div().absolute().inset_0().bg(veil))
+    })
 }
 
 /// `FALLBACK_*` bits for why `segment` needs a GPUI element; zero when the

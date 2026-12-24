@@ -20,6 +20,7 @@ pub(super) struct ViewportPaintRow {
     pub(super) viewport_y: f32,
     pub(super) search_focused: bool,
     pub(super) is_alternate_row: bool,
+    pub(super) is_history: bool,
     pub(super) text_commands: SmallVec<[PreparedTextPaintCommand; 4]>,
     pub(super) image_commands: SmallVec<[PreparedImagePaintCommand; 8]>,
 }
@@ -32,6 +33,9 @@ pub(super) struct RowDecorations {
     alternate_bg: Option<Hsla>,
     /// Line along the top of every row.
     separator: Option<Hsla>,
+    /// Veil over rows loaded from history. It covers the finished row, so a
+    /// faded row still paints on the direct canvas.
+    pub(super) history_veil: Option<Hsla>,
 }
 
 impl RowDecorations {
@@ -41,13 +45,22 @@ impl RowDecorations {
                 .then(colors::bg_alternate_row),
             separator: crate::backend::settings::get_separate_messages()
                 .then(colors::border_subtle),
+            history_veil: crate::backend::settings::get_fade_message_history()
+                .then(colors::history_veil),
         }
     }
 
-    /// The decorations of one row.
-    pub(super) fn for_row(self, is_alternate_row: bool) -> Self {
+    /// The decorations of one row. A row in focus, by search or selection,
+    /// shows at full strength.
+    pub(super) fn for_row(
+        self,
+        is_alternate_row: bool,
+        is_history: bool,
+        is_in_focus: bool,
+    ) -> Self {
         Self {
             alternate_bg: self.alternate_bg.filter(|_| is_alternate_row),
+            history_veil: self.history_veil.filter(|_| is_history && !is_in_focus),
             ..self
         }
     }
@@ -153,6 +166,7 @@ pub(super) fn prepare_viewport_paint_row(
         viewport_y: row.viewport_y,
         search_focused,
         is_alternate_row: row.is_alternate_row,
+        is_history: row.is_history,
         text_commands: prepare_text_paint_commands(&row.layout, window),
         image_commands,
     }
@@ -174,6 +188,7 @@ pub(super) fn reuse_prepared_viewport_paint_row(
     let mut reused = cached.clone();
     reused.viewport_y = row.viewport_y;
     reused.is_alternate_row = row.is_alternate_row;
+    reused.is_history = row.is_history;
     Some(reused)
 }
 
@@ -252,9 +267,14 @@ pub(super) fn paint_message_layout_prepared_direct(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let decorations = decorations.for_row(
+        row.is_alternate_row,
+        row.is_history,
+        row.search_focused || !row.selection_ranges.is_empty(),
+    );
     paint_row_background(
         &row.layout,
-        decorations.for_row(row.is_alternate_row),
+        decorations,
         row.search_focused,
         origin,
         container_width,
@@ -317,6 +337,11 @@ pub(super) fn paint_message_layout_prepared_direct(
                 );
             }
         }
+    }
+
+    if let Some(veil) = decorations.history_veil {
+        let row_bounds = Bounds::new(origin, size(px(container_width), px(row.layout.height)));
+        window.paint_quad(fill(row_bounds, veil));
     }
 }
 
