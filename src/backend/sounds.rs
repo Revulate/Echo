@@ -416,12 +416,26 @@ impl Default for SoundEventSettings {
     }
 }
 
+fn default_play_sounds_while_focused() -> bool {
+    true
+}
+
+/// Whether a highlight or whisper sound may play, given whether Echo has focus.
+/// `focused` asks the window system, so it is called only when it decides.
+fn highlight_sound_allowed(while_focused: bool, focused: impl FnOnce() -> bool) -> bool {
+    while_focused || !focused()
+}
+
 /// All sound settings
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SoundSettings {
     pub global_enabled: bool,
     pub global_volume: f32,
     pub desktop_notifications_enabled: bool,
+    /// Off: highlight and whisper sounds play only while another window has
+    /// focus.
+    #[serde(default = "default_play_sounds_while_focused")]
+    pub play_sounds_while_focused: bool,
     #[serde(default)]
     pub muted_channels: Vec<String>,
     #[serde(default)]
@@ -543,6 +557,7 @@ impl Default for SoundSettings {
             global_enabled: true,
             global_volume: 0.7,
             desktop_notifications_enabled: false,
+            play_sounds_while_focused: default_play_sounds_while_focused(),
             muted_channels: Vec::new(),
             desktop_muted_channels: Vec::new(),
             events,
@@ -837,6 +852,15 @@ impl SoundStore {
         });
     }
 
+    /// Whether chat highlight and whisper sounds may play now. Event sounds,
+    /// such as a channel going live, do not depend on focus.
+    pub fn highlight_sounds_allowed_now(&self) -> bool {
+        highlight_sound_allowed(
+            self.settings.read_or_recover().play_sounds_while_focused,
+            super::notifications::is_window_focused,
+        )
+    }
+
     /// Play a sound unless highlight sounds are muted for this channel.
     pub fn play_sound_for_channel(&self, event_type: SoundEventType, channel: &str) {
         if self.is_channel_muted(channel) {
@@ -1029,6 +1053,12 @@ impl SoundStore {
         self.save();
     }
 
+    /// Set whether highlight and whisper sounds play while Echo has focus
+    pub fn set_play_sounds_while_focused(&self, enabled: bool) {
+        self.settings.write_or_recover().play_sounds_while_focused = enabled;
+        self.save();
+    }
+
     /// Whether `event_type` is turned on, whatever the global switch says.
     pub fn is_event_enabled(&self, event_type: SoundEventType) -> bool {
         self.settings
@@ -1088,7 +1118,8 @@ pub static SOUND_STORE: LazyLock<SoundStore> = LazyLock::new(SoundStore::new);
 mod tests {
     use super::{
         IdleClose, SOUND_OUTPUT_IDLE_CLOSE, SoundEventType, SoundSaveRequest, SoundSettings,
-        SoundStore, earliest, idle_close_decision, normalize_sound_settings, sound_save_worker,
+        SoundStore, earliest, highlight_sound_allowed, idle_close_decision,
+        normalize_sound_settings, sound_save_worker,
     };
     use core::prelude::v1::test;
     use std::path::PathBuf;
@@ -1171,6 +1202,26 @@ mod tests {
         assert_eq!(earliest(Some(later), None), Some(later));
         assert_eq!(earliest(None, Some(soon)), Some(soon));
         assert_eq!(earliest(Some(later), Some(soon)), Some(soon));
+    }
+
+    #[test]
+    fn highlight_sounds_stop_while_focused_only_when_asked_to() {
+        for (while_focused, focused, allowed) in [
+            (true, true, true),
+            (true, false, true),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            assert_eq!(highlight_sound_allowed(while_focused, || focused), allowed);
+        }
+
+        let mut saved = serde_json::to_value(SoundSettings::default()).unwrap();
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("play_sounds_while_focused");
+        let legacy: SoundSettings = serde_json::from_value(saved).unwrap();
+        assert!(legacy.play_sounds_while_focused);
     }
 
     #[test]

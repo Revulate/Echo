@@ -524,7 +524,10 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
     drop(visibility_commit);
 
     let alerts = !crate::backend::chat_replay::suppresses_alerts();
-    match highlight_decision.sound().filter(|_| alerts) {
+    match highlight_decision
+        .sound()
+        .filter(|_| alerts && SOUND_STORE.highlight_sounds_allowed_now())
+    {
         Some(PrivmsgHighlightSound::Event(sound)) => {
             SOUND_STORE.play_sound_for_channel(sound, &msg.channel_login);
         }

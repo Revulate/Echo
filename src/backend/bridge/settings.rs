@@ -152,6 +152,7 @@ pub fn get_sound_settings() -> SoundSettings {
         global_enabled: settings.global_enabled,
         global_volume: settings.global_volume,
         desktop_notifications_enabled: settings.desktop_notifications_enabled,
+        play_sounds_while_focused: settings.play_sounds_while_focused,
         muted_channels: settings.muted_channels,
         events,
     }
@@ -170,6 +171,11 @@ pub fn set_global_sound_volume(volume: f32) {
 /// Set desktop notifications enabled
 pub fn set_desktop_notifications_enabled(enabled: bool) {
     crate::backend::sounds::SOUND_STORE.set_desktop_notifications_enabled(enabled);
+}
+
+/// Set whether highlight and whisper sounds play while Echo is focused
+pub fn set_play_sounds_while_focused(enabled: bool) {
+    crate::backend::sounds::SOUND_STORE.set_play_sounds_while_focused(enabled);
 }
 
 /// Set sound event enabled

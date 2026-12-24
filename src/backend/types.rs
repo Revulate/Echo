@@ -133,6 +133,7 @@ pub struct SoundSettings {
     pub global_enabled: bool,
     pub global_volume: f32,
     pub desktop_notifications_enabled: bool,
+    pub play_sounds_while_focused: bool,
     pub muted_channels: Vec<String>,
     pub events: Vec<SoundEventSettings>,
 }

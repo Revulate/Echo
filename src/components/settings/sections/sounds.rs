@@ -45,6 +45,20 @@ const SOUND_MASTER_VOLUME: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
+const SOUND_WHILE_FOCUSED: SettingDescriptor = SettingDescriptor {
+    id: "notifications.sound-while-focused",
+    label: "Play highlight sounds while Echo is focused",
+    aliases: &[
+        "focused",
+        "foreground",
+        "active window",
+        "mention sound",
+        "whisper sound",
+    ],
+    control_id: "sound-while-focused",
+    disclosures: &[],
+};
+
 #[derive(Clone, Copy)]
 enum SoundEventField {
     Enabled,
@@ -116,6 +130,7 @@ pub const NOTIFICATIONS_SOUNDS_SETTINGS: &[SettingDescriptor] = &[
     SOUND_EVENTS,
     SOUND_MASTER_ENABLED,
     SOUND_MASTER_VOLUME,
+    SOUND_WHILE_FOCUSED,
     MENTION_SOUND_ENABLED,
     MENTION_SOUND_VOLUME,
     MENTION_SOUND_PREVIEW,
@@ -247,6 +262,7 @@ pub fn render_sounds_section<T: 'static>(
     let global_enabled = sound_settings.global_enabled;
     let global_volume = sound_settings.global_volume;
     let desktop_notifications = sound_settings.desktop_notifications_enabled;
+    let while_focused = sound_settings.play_sounds_while_focused;
     let muted_channels = sound_settings.muted_channels;
     let events = sound_settings.events;
     let live_notifications = backend::settings::get_live_notifications_enabled();
@@ -261,6 +277,7 @@ pub fn render_sounds_section<T: 'static>(
                 &events,
                 global_enabled,
                 global_volume,
+                while_focused,
                 desktop_notifications,
                 ui,
                 cx,
@@ -593,6 +610,7 @@ fn render_sound_events_settings<T: 'static>(
     events: &[backend::SoundEventSettings],
     global_enabled: bool,
     global_volume: f32,
+    while_focused: bool,
     desktop_notifications_enabled: bool,
     ui: &mut SettingsPageUi,
     cx: &mut Context<T>,
@@ -625,6 +643,15 @@ fn render_sound_events_settings<T: 'static>(
                     global_volume,
                     stacked,
                     cx,
+                ))
+                .child(crate::components::settings::widgets::setting_toggle_row(
+                    SOUND_WHILE_FOCUSED,
+                    while_focused,
+                    sound_defaults().play_sounds_while_focused,
+                    "Turn off to hear mentions, highlights and whispers only while another window is in front.",
+                    stacked,
+                    cx,
+                    backend::set_play_sounds_while_focused,
                 ))
                 .child(setting_target(
                     SOUND_EVENTS,

@@ -300,7 +300,9 @@ pub(crate) fn dispatch_blocked_visibility_effects(effects: BlockedVisibilityEffe
             "Whisper from {} released after blocked-user visibility became authoritative",
             whisper.sender_login
         );
-        SOUND_STORE.play_sound(SoundEventType::Whisper);
+        if SOUND_STORE.highlight_sounds_allowed_now() {
+            SOUND_STORE.play_sound(SoundEventType::Whisper);
+        }
         notify_whisper(&whisper.message.display_name, &whisper.message.content);
     }
 }

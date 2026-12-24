@@ -196,6 +196,7 @@ pub(super) fn process_usernotice_message(msg: twitch_irc::message::UserNoticeMes
     crate::log_irc!(info, "Event: {} in {}", event_type, msg.channel_login);
     if let Some(sound) = sound_for_highlight_type(highlight_type.as_ref())
         && !crate::backend::chat_replay::suppresses_alerts()
+        && SOUND_STORE.highlight_sounds_allowed_now()
     {
         SOUND_STORE.play_sound_for_channel(sound, &msg.channel_login);
     }

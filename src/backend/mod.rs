@@ -124,13 +124,13 @@ pub use bridge::{
     send_reply_async, set_accent_color, set_anonymous_mode, set_badge_display_mode,
     set_desktop_notifications_enabled, set_flash_on_mention, set_font_scale,
     set_global_sound_enabled, set_global_sound_volume, set_highlight_sound_channel_muted,
-    set_show_mention_in_title, set_sound_event_enabled, set_sound_event_volume,
-    set_tab_overflow_mode, set_tab_theme, set_theme, set_thread_highlight_enabled,
-    set_thread_highlight_show_in_mentions, set_thread_highlight_sound_enabled, start_login,
-    stream_info_gate_hash, switch_account, take_pending_open_new_tab,
-    take_pending_open_whispers_split, test_sound, timeout_user, trim_inactive_channels,
-    twitch_event_title, unpin_message, unread_global_mention_keys, update_filter,
-    upload_image_files_async, upload_pasted_image_async,
+    set_play_sounds_while_focused, set_show_mention_in_title, set_sound_event_enabled,
+    set_sound_event_volume, set_tab_overflow_mode, set_tab_theme, set_theme,
+    set_thread_highlight_enabled, set_thread_highlight_show_in_mentions,
+    set_thread_highlight_sound_enabled, start_login, stream_info_gate_hash, switch_account,
+    take_pending_open_new_tab, take_pending_open_whispers_split, test_sound, timeout_user,
+    trim_inactive_channels, twitch_event_title, unpin_message, unread_global_mention_keys,
+    update_filter, upload_image_files_async, upload_pasted_image_async,
 };
 pub use shutdown_coordinator::{is_shutdown_started, shutdown, shutdown_once};
 

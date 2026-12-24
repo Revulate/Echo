@@ -167,6 +167,8 @@ pub(super) async fn process_whisper_message(msg: twitch_irc::message::WhisperMes
     crate::state::ui_invalidation::request(
         crate::state::ui_invalidation::UiInvalidation::TopBarState,
     );
-    SOUND_STORE.play_sound(SoundEventType::Whisper);
+    if SOUND_STORE.highlight_sounds_allowed_now() {
+        SOUND_STORE.play_sound(SoundEventType::Whisper);
+    }
     notify_whisper(&chat_msg.display_name, &chat_msg.content);
 }

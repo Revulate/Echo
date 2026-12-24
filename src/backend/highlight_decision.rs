@@ -766,7 +766,8 @@ fn silent_reason(decision: &PrivmsgHighlightDecision) -> &'static str {
 }
 
 /// Why the sound store would not play `event` right now, in the order its
-/// play paths check. `is_mention` marks a sound that streamer mode treats as a
+/// play paths check, or that it waits for Echo to lose focus. The tester has
+/// focus itself, so that is worded as a condition. `is_mention` marks a sound that streamer mode treats as a
 /// mention sound.
 fn sound_blocked_reason(event: SoundEventType, is_mention: bool, channel: &str) -> Option<String> {
     let store = &super::sounds::SOUND_STORE;
@@ -776,15 +777,18 @@ fn sound_blocked_reason(event: SoundEventType, is_mention: bool, channel: &str) 
     if is_mention && super::streamer_mode::should_mute_mentions_cached() {
         return Some("Muted: streamer mode is silencing mention sounds right now.".to_string());
     }
-    if !store.settings().global_enabled {
+    let settings = store.settings();
+    if !settings.global_enabled {
         return Some("Muted: sounds are turned off in Sounds.".to_string());
     }
-    (!store.is_event_enabled(event)).then(|| {
-        format!(
+    if !store.is_event_enabled(event) {
+        return Some(format!(
             "Muted: the {} sound is turned off in Sounds.",
             event.display_name()
-        )
-    })
+        ));
+    }
+    (!settings.play_sounds_while_focused)
+        .then(|| "Plays only while Echo isn't focused.".to_string())
 }
 
 fn describe_alert(
