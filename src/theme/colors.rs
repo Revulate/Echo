@@ -895,13 +895,14 @@ pub fn bg_alternate_row() -> Hsla {
 
 /// Dark's solid hover fill stays one step above its `bg_elevated`.
 const DARK_HOVER: Hsla = hsla(0.0, 0.0, 0.17, 1.0);
+const MIDNIGHT_HOVER: Hsla = hsla(240.0 / 360.0, 0.10, 0.12, 1.0);
 
 /// Hover state background
 pub fn bg_hover() -> Hsla {
     theme_color(
         DARK_HOVER,
         hsla(0.0, 0.0, 0.95, 1.0),
-        hsla(240.0 / 360.0, 0.10, 0.12, 1.0),
+        MIDNIGHT_HOVER,
         Some(PaletteSlot::BgHover),
     )
 }
@@ -1398,22 +1399,19 @@ pub fn accent() -> Hsla {
 
 /// Accent for text and glyphs drawn directly on the app surfaces.
 ///
-/// The accent is picked for dark themes and is only about 3.1:1 on white, so on
-/// a light surface its lightness is walked down until it clears WCAG AA against
-/// `bg_hover`, the darkest light surface text commonly sits on. Dark surfaces
-/// use the accent unchanged.
+/// Accents range from near black to pastel (the default is only about 3.1:1 on
+/// white, a deep purple about 3:1 on Dark), so the accent's lightness is walked
+/// away from the surface until it clears WCAG AA against `bg_hover`, the
+/// surface text sits on that is closest to it. An accent that already clears it,
+/// as the default does on Dark and Midnight, is returned unchanged.
 pub fn accent_text() -> Hsla {
-    if is_light_surface() {
-        contrast_token(
-            ContrastRole::AccentText,
-            bg_hover(),
-            accent(),
-            CONTRAST_TEXT_MIN,
-            qualify_by_lightness,
-        )
-    } else {
-        accent()
-    }
+    contrast_token(
+        ContrastRole::AccentText,
+        bg_hover(),
+        accent(),
+        CONTRAST_TEXT_MIN,
+        qualify_by_lightness,
+    )
 }
 
 /// Accent hover state - lighter than accent
@@ -2938,6 +2936,31 @@ mod palette_tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn accent_text_reads_on_dark_themes_and_leaves_the_default_accent_alone() {
+        let resolve = |accent, hover| qualify_by_lightness(accent, hover, CONTRAST_TEXT_MIN);
+        let default = hex_to_hsla(settings::DEFAULT_ACCENT_COLOR).expect("default accent");
+        for hover in [DARK_HOVER, MIDNIGHT_HOVER] {
+            assert_eq!(resolve(default, hover), default);
+            assert_eq!(resolve(DEFAULT_ACCENT, hover), DEFAULT_ACCENT);
+            // The quick accents, then a navy only a custom accent can be.
+            for hex in [
+                "#ff0066", "#9146ff", "#3b82f6", "#10b981", "#f59e0b", "#06b6d4", "#ec4899",
+                "#1e3a8a",
+            ] {
+                let accent = hex_to_hsla(hex).expect("accent preset");
+                let text = resolve(accent, hover);
+                let ratio = contrast_ratio(text, hover);
+                assert!(ratio >= CONTRAST_TEXT_MIN, "{hex} on {hover:?} is {ratio}");
+                assert_eq!(
+                    (text.h, text.s),
+                    (accent.h, accent.s),
+                    "{hex} keeps its hue"
+                );
             }
         }
     }
