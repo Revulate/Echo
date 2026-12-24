@@ -245,6 +245,38 @@ fn remember_main_window_handle(window: &Window) {
     }
 }
 
+/// Show the main window if the tray has hidden it. The tray sees the window
+/// appear and drops its own hidden flag. Windows calls into the window while it
+/// is being shown, so never call this from inside a GPUI update.
+#[cfg(target_os = "windows")]
+pub(crate) fn show_hidden_main_window() {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, ShowWindow,
+    };
+
+    let raw = MAIN_WINDOW_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    // SAFETY: these calls accept any HWND, including a stale one, and this runs on the window's UI thread.
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            let command = if IsIconic(hwnd).as_bool() {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
+            let _ = ShowWindow(hwnd, command);
+        }
+    }
+}
+
+/// Only the Windows tray hides the main window.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn show_hidden_main_window() {}
+
 /// Keep `window` above other windows, or release it. Returns whether the
 /// platform applied the change.
 #[cfg(target_os = "windows")]

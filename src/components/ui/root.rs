@@ -5,8 +5,9 @@
 //! statistics on every main-window draw.
 
 use gpui::{
-    AnyView, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
-    KeyDownEvent, ParentElement as _, Render, Styled, Window, actions, div,
+    AnyView, AnyWindowHandle, App, Context, FocusHandle, Global, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Render, Styled, Window, actions,
+    div,
 };
 
 actions!(echo_root, [Tab, TabPrev]);
@@ -21,19 +22,25 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
-/// Raise the main window, for a dialog it draws on behalf of another window.
-/// Deferred, because activating a window from inside an update could re-enter
-/// it.
+/// The window [`Root`] was built in. Every native window has the same root
+/// type, so the main one cannot be told apart by it.
+struct MainWindow(AnyWindowHandle);
+
+impl Global for MainWindow {}
+
+/// Raise the main window, for a dialog it draws on behalf of another window,
+/// also when the tray has hidden it. Runs as its own task, because showing or
+/// activating a window sends it messages that would re-enter an update.
 pub fn bring_main_window_forward(cx: &mut App) {
-    cx.defer(|cx| {
-        let main_window = cx
-            .windows()
-            .into_iter()
-            .find_map(|window| window.downcast::<Root>());
-        if let Some(main_window) = main_window {
-            let _ = main_window.update(cx, |_, window, _| window.activate_window());
-        }
-    });
+    let Some(main_window) = cx.try_global::<MainWindow>().map(|main| main.0) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        // Activation leaves a hidden window hidden.
+        crate::utils::show_hidden_main_window();
+        let _ = main_window.update(cx, |_, window, _| window.activate_window());
+    })
+    .detach();
 }
 
 /// Tab and Shift+Tab for a popout, whose window has no `EchoRoot` binding. Call
@@ -98,7 +105,8 @@ pub struct Root {
 
 impl Root {
     /// Create a new Root wrapping the given view.
-    pub fn new(view: impl Into<AnyView>, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
+    pub fn new(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.set_global(MainWindow(window.window_handle()));
         Self { view: view.into() }
     }
 

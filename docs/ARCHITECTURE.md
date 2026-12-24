@@ -323,7 +323,8 @@ needs in its own window: the global tooltip, and a `ContextMenu` opened when
 inserts carry that `SplitId`; `pending_ui_work.rs` tries the tabs first and
 then hands them to the popup's own input. Threads, link prompts and other
 dialogs draw in the main window, so whatever opens one from a popout also calls
-`components::ui::bring_main_window_forward`.
+`components::ui::bring_main_window_forward`, which also shows a main window
+that is in the tray.
 
 The media inspector (the "Image preview" window opened from a link card's
 image) does not use the URI image cache: it shows the card's image at full
