@@ -804,7 +804,7 @@ impl EmotePicker {
         );
 
         use std::hash::{Hash, Hasher};
-        let time_ms = crate::cache::frame_layer::current_animation_time_ms();
+        let time_ms = crate::cache::frame_layer::animation_playback_time_ms();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let mut count = 0usize;
 

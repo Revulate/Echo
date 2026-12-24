@@ -2149,6 +2149,8 @@ pub struct AppSettings {
 
     /// Animate animated emotes in chat and related previews.
     pub animate_emotes: bool,
+    /// Hold animations on their current frame while no Echo window is focused.
+    pub animate_only_when_focused: bool,
     /// Render non-content interface motion statically. This intentionally does
     /// not change the user's animated-emote or picker playback policy.
     pub reduce_decorative_motion: bool,
@@ -2910,6 +2912,7 @@ impl Default for AppSettings {
             emote_display_rules: Vec::new(),
             reduce_decorative_motion: false,
             animate_emotes: true,
+            animate_only_when_focused: false,
             smooth_scroll_enabled: true,
             paced_chat_reveal: true,
             scroll_animation_duration_ms: 150,
@@ -6569,6 +6572,22 @@ pub fn set_animate_emotes(enabled: bool) {
         return;
     }
     crate::emote_renderer::set_animation_enabled(enabled);
+    save_settings();
+    broadcast_settings_event(SettingsEvent::AnimationPerformanceChanged);
+}
+
+pub fn get_animate_only_when_focused() -> bool {
+    SETTINGS.lock_or_recover().animate_only_when_focused
+}
+
+pub fn set_animate_only_when_focused(enabled: bool) {
+    {
+        let mut settings = SETTINGS.lock_or_recover();
+        if settings.animate_only_when_focused == enabled {
+            return;
+        }
+        settings.animate_only_when_focused = enabled;
+    }
     save_settings();
     broadcast_settings_event(SettingsEvent::AnimationPerformanceChanged);
 }

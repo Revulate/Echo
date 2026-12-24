@@ -638,7 +638,7 @@ impl CanvasMessageList {
     ) -> VisibleAnimationFrame {
         use std::hash::Hash;
 
-        let time_ms = crate::cache::frame_layer::current_animation_time_ms();
+        let time_ms = crate::cache::frame_layer::animation_playback_time_ms();
         let mut scan = AnimationFrameScan::default();
         let mut visit = |scan: &mut AnimationFrameScan, url: &str| {
             let metadata = image_cache::get_animation_metadata(url);

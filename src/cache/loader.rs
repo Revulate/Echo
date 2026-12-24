@@ -5080,7 +5080,7 @@ fn install_decoded_animation(
     let frame_durations: Vec<u32> = decoded.frames.iter().map(|frame| frame.delay_ms).collect();
     let metadata = super::frame_layer::AnimationMetadata::new(frame_durations);
     let total_duration_ms = metadata.total_duration_ms;
-    let current_frame = metadata.frame_index_at(super::frame_layer::current_animation_time_ms());
+    let current_frame = metadata.frame_index_at(super::frame_layer::animation_playback_time_ms());
     let source_key = static_source_key(identity);
     let residency =
         if initial_frame_window == full_frame_window && full_frame_window > sliding_frame_window {

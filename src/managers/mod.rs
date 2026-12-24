@@ -10,9 +10,11 @@
 //!   renderer: drag reorder, overflow, context menu) and **InputManager**
 //!   (inside the chat input renderer: per-split drafts and input history).
 //! - Free-function modules: **frame_rate_controller** (render mode and wakeups),
-//!   **dynamic_tick_scheduler** (animation tick cadence) and **render_hooks**
+//!   **dynamic_tick_scheduler** (animation tick cadence), **animation_focus**
+//!   (holds playback while Echo is out of focus) and **render_hooks**
 //!   (side effects queued from render).
 
+pub mod animation_focus;
 pub mod dynamic_tick_scheduler;
 pub mod frame_rate_controller;
 pub mod input_manager;

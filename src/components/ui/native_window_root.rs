@@ -69,30 +69,30 @@ fn frame_demand_gating_enabled() -> bool {
 /// A cache-owning native-window root that renders an arbitrary Echo view.
 pub struct NativeWindowRoot {
     view: AnyView,
-    window_id: WindowId,
     _activation: Subscription,
+    _release: Subscription,
 }
 
 impl NativeWindowRoot {
     fn new(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let window_id = window.window_handle().window_id();
-        crate::utils::record_window_activation(window_id, window.is_window_active());
-        let activation = cx.observe_window_activation(window, move |_, window, _| {
-            crate::utils::record_window_activation(window_id, window.is_window_active());
+        report_window_activation(window_id, window.is_window_active(), cx);
+        let activation = cx.observe_window_activation(window, move |_, window, cx| {
+            report_window_activation(window_id, window.is_window_active(), cx);
         });
+        // A window closed while active never reports its deactivation.
+        let release = cx.on_release(move |_, cx| report_window_activation(window_id, false, cx));
         Self {
             view: view.into(),
-            window_id,
             _activation: activation,
+            _release: release,
         }
     }
 }
 
-impl Drop for NativeWindowRoot {
-    fn drop(&mut self) {
-        // A window closed while active never reports its deactivation.
-        crate::utils::record_window_activation(self.window_id, false);
-    }
+fn report_window_activation(window_id: WindowId, active: bool, cx: &mut App) {
+    crate::utils::record_window_activation(window_id, active);
+    crate::managers::animation_focus::sync(cx);
 }
 
 impl Render for NativeWindowRoot {

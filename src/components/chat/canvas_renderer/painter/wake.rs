@@ -186,7 +186,10 @@ impl CanvasMessageList {
         if !self.is_tab_visible || self.wake_state.window_hidden {
             return;
         }
-        if !self.wake_state.has_visible_animations_last_frame {
+        // The refresh that follows a hold starts the loop again.
+        if crate::cache::frame_layer::animation_playback_held()
+            || !self.wake_state.has_visible_animations_last_frame
+        {
             return;
         }
         self.wake_state.animation_waker_generation =
@@ -226,7 +229,9 @@ impl CanvasMessageList {
                         return WakerStep::Stop;
                     }
 
-                    if !crate::emote_renderer::animation_enabled() {
+                    if !crate::emote_renderer::animation_enabled()
+                        || crate::cache::frame_layer::animation_playback_held()
+                    {
                         this.release_animation_waker();
                         return WakerStep::Stop;
                     }

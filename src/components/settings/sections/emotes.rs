@@ -87,6 +87,13 @@ const ANIMATE_EMOTES: SettingDescriptor = SettingDescriptor {
     control_id: "animate-emotes",
     disclosures: &[],
 };
+const ANIMATE_ONLY_WHEN_FOCUSED: SettingDescriptor = SettingDescriptor {
+    id: "emotes.animate-only-when-focused",
+    label: "Animate only while Echo is focused",
+    aliases: &["pause emotes", "unfocused", "background", "battery", "gif"],
+    control_id: "animate-only-when-focused",
+    disclosures: &[EMOTES_DISCLOSURE],
+};
 const SEVENTV_EMOTES: SettingDescriptor = SettingDescriptor {
     id: "emotes.seventv",
     label: "7TV emotes",
@@ -316,6 +323,7 @@ const TWITCH_BADGE_TOGGLES: [(SettingDescriptor, TwitchBadgeGroup, &str); 5] = [
 pub const CHAT_EMOTES_PRIMARY_SETTINGS: &[SettingDescriptor] = &[ANIMATE_EMOTES];
 pub const CHAT_EMOTE_RULES_SETTINGS: &[SettingDescriptor] = &[EMOTE_DISPLAY_RULES];
 pub const CHAT_EMOTES_MORE_SETTINGS: &[SettingDescriptor] = &[
+    ANIMATE_ONLY_WHEN_FOCUSED,
     EMOJI_STYLE,
     EMOTE_SPACING,
     ZERO_WIDTH_EMOTES,
@@ -356,6 +364,7 @@ pub const EMOTES_DISPLAY_SETTINGS: &[SettingDescriptor] = &[
     TWITCH_GIF_SCALE,
     EMOTE_MODIFIERS,
     ANIMATE_EMOTES,
+    ANIMATE_ONLY_WHEN_FOCUSED,
 ];
 pub const EMOTES_PROVIDERS_SETTINGS: &[SettingDescriptor] =
     &[SEVENTV_EMOTES, BTTV_EMOTES, FFZ_EMOTES, ACCOUNT_EMOTES];
@@ -491,7 +500,9 @@ pub fn render_chat_emotes_more<T: 'static>(
         + usize::from(current.show_ffz_bot_badges != defaults.show_ffz_bot_badges);
     let paints_modified = current.show_seventv_name_paints != defaults.show_seventv_name_paints
         || current.show_seventv_paint_shadows != defaults.show_seventv_paint_shadows;
+    let animate_only_when_focused = settings::get_animate_only_when_focused();
     let modified_count = modified_count
+        + usize::from(animate_only_when_focused != defaults.animate_only_when_focused)
         + usize::from(paints_modified)
         + TWITCH_BADGE_TOGGLES
             .iter()
@@ -524,6 +535,15 @@ pub fn render_chat_emotes_more<T: 'static>(
                 .flex_col()
                 .gap(px(Spacing::MD))
                 .child(settings_subheading("Emotes"))
+                .child(crate::components::settings::widgets::setting_toggle_row(
+                    ANIMATE_ONLY_WHEN_FOCUSED,
+                    animate_only_when_focused,
+                    defaults.animate_only_when_focused,
+                    "Hold animated emotes on their current frame while another app has focus",
+                    stacked,
+                    cx,
+                    settings::set_animate_only_when_focused,
+                ))
                 .child(setting_target(
                     EMOJI_STYLE,
                     setting_row(

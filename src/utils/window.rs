@@ -363,6 +363,12 @@ pub fn echo_window_is_foreground() -> Option<bool> {
     Some(!ACTIVE_WINDOWS.lock_or_recover().is_empty())
 }
 
+/// Whether the user is working in Echo: one of its windows is active, or a
+/// native dialog of its process is in front.
+pub(crate) fn echo_is_focused() -> bool {
+    !ACTIVE_WINDOWS.lock_or_recover().is_empty() || echo_window_is_foreground() == Some(true)
+}
+
 /// Flash the main window's taskbar button until Echo is focused again.
 #[cfg(target_os = "windows")]
 pub fn flash_main_window_taskbar() {

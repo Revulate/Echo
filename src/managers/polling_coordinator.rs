@@ -1305,6 +1305,7 @@ fn apply_settings_events(
     if settings_events.needs_reduce_motion_sync {
         cx.update(|cx| {
             cx.set_reduce_motion(backend::settings::get_reduce_decorative_motion());
+            crate::managers::animation_focus::sync(cx);
         });
     }
     if settings_events.needs_invalidation {

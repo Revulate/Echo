@@ -112,9 +112,10 @@ pub fn register_visible_metadata(metadata: Arc<AnimationMetadata>) {
 ///
 /// Ignores lists older than two animation frames. This enables
 /// TrueIdle mode when no painting occurs (e.g., window minimized, all
-/// animations scrolled off-screen, or no visible content).
+/// animations scrolled off-screen, or no visible content). Held animations
+/// need no frames either, so they do not count.
 pub fn visible_metadata_count() -> usize {
-    if !animation_enabled() {
+    if !animation_enabled() || crate::cache::frame_layer::animation_playback_held() {
         return 0;
     }
     let current_frame = current_animation_frame();
@@ -208,7 +209,8 @@ pub fn displayed_animation_signature<'a>(urls: impl IntoIterator<Item = &'a str>
     use crate::cache::loader as image_cache;
     use std::hash::{Hash, Hasher};
 
-    let time_ms = crate::cache::frame_layer::current_animation_time_ms();
+    let time_ms = crate::cache::frame_layer::animation_playback_time_ms();
+    let now_ms = crate::cache::frame_layer::current_animation_time_ms();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for url in urls {
         url.hash(&mut hasher);
@@ -218,7 +220,7 @@ pub fn displayed_animation_signature<'a>(urls: impl IntoIterator<Item = &'a str>
                 image_cache::AnimatedCacheState::Failed => FAILED_REPAINT_INTERVAL_MS,
                 _ => LOADING_REPAINT_INTERVAL_MS,
             };
-            (time_ms / interval_ms).hash(&mut hasher);
+            (now_ms / interval_ms).hash(&mut hasher);
             continue;
         };
         let frame_idx = metadata.frame_index_at(time_ms);

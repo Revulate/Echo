@@ -288,10 +288,80 @@ pub fn benchmark_final_texture_cache_snapshot() -> BenchmarkTextureCacheSnapshot
     }
 }
 
-/// Get current animation time in milliseconds since app start
+/// Milliseconds since app start. Never stops; which frame an animation shows
+/// comes from [`animation_playback_time_ms`].
 #[inline]
 pub fn current_animation_time_ms() -> u64 {
     ANIMATION_START.elapsed().as_millis() as u64
+}
+
+/// Where animation playback stands: the clock above minus the time playback
+/// was held.
+struct PlaybackClock {
+    held_total_ms: AtomicU64,
+    /// The position playback is held at, or [`Self::RUNNING`].
+    held_at_ms: AtomicU64,
+}
+
+impl PlaybackClock {
+    const RUNNING: u64 = u64::MAX;
+
+    const fn new() -> Self {
+        Self {
+            held_total_ms: AtomicU64::new(0),
+            held_at_ms: AtomicU64::new(Self::RUNNING),
+        }
+    }
+
+    fn is_held(&self) -> bool {
+        self.held_at_ms.load(Ordering::Acquire) != Self::RUNNING
+    }
+
+    fn position(&self, now_ms: u64) -> u64 {
+        match self.held_at_ms.load(Ordering::Acquire) {
+            Self::RUNNING => now_ms.saturating_sub(self.held_total_ms.load(Ordering::Acquire)),
+            held_at_ms => held_at_ms,
+        }
+    }
+
+    /// Returns whether this changed anything. Only the UI thread calls it.
+    fn set_held(&self, now_ms: u64, held: bool) -> bool {
+        if self.is_held() == held {
+            return false;
+        }
+        let position = self.position(now_ms);
+        if held {
+            self.held_at_ms.store(position, Ordering::Release);
+        } else {
+            // The total goes first, so a reader that sees playback running
+            // continues from the held position.
+            self.held_total_ms
+                .store(now_ms.saturating_sub(position), Ordering::Release);
+            self.held_at_ms.store(Self::RUNNING, Ordering::Release);
+        }
+        true
+    }
+}
+
+static PLAYBACK_CLOCK: PlaybackClock = PlaybackClock::new();
+
+/// Playback position in milliseconds: the time every animation picks its
+/// frame from. It stands still while playback is held.
+#[inline]
+pub fn animation_playback_time_ms() -> u64 {
+    PLAYBACK_CLOCK.position(current_animation_time_ms())
+}
+
+/// Whether playback is held on its current frames.
+#[inline]
+pub fn animation_playback_held() -> bool {
+    PLAYBACK_CLOCK.is_held()
+}
+
+/// Hold every animation on its current frame, or let them run on from there.
+/// Returns whether this changed anything.
+pub fn set_animation_playback_held(held: bool) -> bool {
+    PLAYBACK_CLOCK.set_held(current_animation_time_ms(), held)
 }
 
 /// Cached frame entry
@@ -880,7 +950,7 @@ impl FrameLayer {
             return false;
         };
 
-        let current_frame = metadata.frame_index_at(current_animation_time_ms());
+        let current_frame = metadata.frame_index_at(animation_playback_time_ms());
         if self
             .frames
             .contains_key(&FrameKey::new(hash, current_frame))
@@ -1190,7 +1260,7 @@ impl FrameLayer {
             .map(|entry| Arc::clone(entry.value()))?;
 
         // Calculate current frame index
-        let time_ms = current_animation_time_ms();
+        let time_ms = animation_playback_time_ms();
         let frame_idx = metadata_arc.frame_index_at(time_ms);
 
         // Try hot cache
@@ -1238,7 +1308,7 @@ impl FrameLayer {
             .metadata
             .get(&hash)
             .map(|entry| Arc::clone(entry.value()))?;
-        let frame_idx = metadata.frame_index_at(current_animation_time_ms());
+        let frame_idx = metadata.frame_index_at(animation_playback_time_ms());
         let key = FrameKey::new(hash, frame_idx);
         if let Some(entry) = self.frames.get(&key) {
             entry
@@ -1499,7 +1569,7 @@ impl FrameLayer {
             return 0;
         };
         let frame_count = u32::from(metadata.frame_count.max(1));
-        let current = u32::from(metadata.frame_index_at(current_animation_time_ms()));
+        let current = u32::from(metadata.frame_index_at(animation_playback_time_ms()));
         let limit = self.resident_frame_limit(hash, self.picker_animation_hash_is_visible(hash));
         let displayed = self.fallback_frame_indices.get(&hash).map(|entry| *entry);
         let runway = limit.saturating_sub(usize::from(displayed.is_some())) as u32;
@@ -1565,7 +1635,7 @@ impl FrameLayer {
         // speculative lookahead must not evict it and become visible early.
         candidate.or_else(|| {
             let due = self.metadata.get(&hash).is_some_and(|metadata| {
-                metadata.frame_index_at(current_animation_time_ms()) == excluded.frame_idx
+                metadata.frame_index_at(animation_playback_time_ms()) == excluded.frame_idx
             });
             if !due {
                 return None;
@@ -2276,6 +2346,25 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
         let t2 = current_animation_time_ms();
         assert!(t2 > t1);
+    }
+
+    #[test]
+    fn held_playback_stands_still_and_continues_from_there() {
+        let clock = PlaybackClock::new();
+        assert_eq!(clock.position(1_000), 1_000);
+
+        assert!(clock.set_held(1_000, true));
+        assert!(!clock.set_held(1_500, true));
+        assert_eq!(clock.position(5_000), 1_000);
+
+        assert!(clock.set_held(5_000, false));
+        assert_eq!(clock.position(5_000), 1_000);
+        assert_eq!(clock.position(5_250), 1_250);
+
+        // A second hold adds to the first.
+        assert!(clock.set_held(6_000, true));
+        assert!(clock.set_held(7_000, false));
+        assert_eq!(clock.position(7_100), 2_100);
     }
 
     #[test]

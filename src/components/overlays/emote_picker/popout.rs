@@ -638,7 +638,7 @@ impl EmotePickerPopout {
     /// an unchanged loading state on every retry.
     fn visible_animation_frame_signature(&self) -> Option<u64> {
         use std::hash::{Hash, Hasher};
-        let time_ms = crate::cache::frame_layer::current_animation_time_ms();
+        let time_ms = crate::cache::frame_layer::animation_playback_time_ms();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for cell in &self.visible_animation_cells {
             let frame_idx = cell.metadata.frame_index_at(time_ms);

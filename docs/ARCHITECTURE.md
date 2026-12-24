@@ -227,6 +227,10 @@ flowchart TD
   `window.request_animation_frame()` instead: each smooth-scroll step, and
   a settle frame after a render that rebuilt visible rows or moved the
   scroll target (capped at `MAX_CONSECUTIVE_SETTLE_FRAMES` in a row).
+  "Animate only while Echo is focused" (`src/managers/animation_focus.rs`)
+  holds the playback clock every animation picks its frame from
+  (`animation_playback_time_ms`) and ends the animation wakers; the refresh
+  on refocus starts them again. Cache ages use the clock that never stops.
 - **Animation patching.** An animation tick patches the new emote or
   name-paint frame into the already presented scene
   (`Window::patch_animated_image` in the fork) instead of redrawing the

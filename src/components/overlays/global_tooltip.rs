@@ -469,7 +469,7 @@ fn animated_tooltip_frame_signature(owner_window: AnyWindowHandle) -> Option<Opt
         return None;
     }
 
-    let time_ms = crate::cache::frame_layer::current_animation_time_ms();
+    let time_ms = crate::cache::frame_layer::animation_playback_time_ms();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let provable = match state.kind.as_ref()? {
         GlobalTooltipKind::CanvasHitbox(HitboxKind::Emote { url, meta, .. }) => {

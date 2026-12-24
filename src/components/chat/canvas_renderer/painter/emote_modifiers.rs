@@ -156,7 +156,7 @@ fn current_phase(flags: u32) -> Option<u8> {
     modifier_is_animated(flags).then(|| {
         phase_and_next_change(
             flags,
-            crate::cache::frame_layer::current_animation_time_ms(),
+            crate::cache::frame_layer::animation_playback_time_ms(),
         )
         .0
     })
