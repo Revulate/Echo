@@ -14,6 +14,7 @@ mod components {
             StreamOffline,
             Ban,
             AutomodMessageHold,
+            AutomodMessageUpdate,
             PollBegin,
             PredictionEnd,
             HypeTrainBegin,
@@ -52,6 +53,7 @@ mod sounds {
         ChannelPointRedeem,
         StreamOnline,
         StreamOffline,
+        AutoMod,
     }
 }
 
@@ -80,6 +82,7 @@ fn sound_name(sound: Option<SoundEventType>) -> &'static str {
         Some(SoundEventType::ChannelPointRedeem) => "channel-point-redeem",
         Some(SoundEventType::StreamOnline) => "stream-online",
         Some(SoundEventType::StreamOffline) => "stream-offline",
+        Some(SoundEventType::AutoMod) => "automod",
         None => "none",
     }
 }
@@ -247,8 +250,13 @@ fn main() {
     );
     assert_event_case("eventsub_ban_no_sound", TwitchEventType::Ban, "none");
     assert_event_case(
-        "eventsub_automod_no_sound",
+        "eventsub_automod_hold",
         TwitchEventType::AutomodMessageHold,
+        "automod",
+    );
+    assert_event_case(
+        "eventsub_automod_update_no_sound",
+        TwitchEventType::AutomodMessageUpdate,
         "none",
     );
     assert_event_case("eventsub_poll_no_sound", TwitchEventType::PollBegin, "none");
@@ -292,6 +300,7 @@ fn main() {
         SoundEventType::ReturningChatter,
         SoundEventType::BitsBadge,
         SoundEventType::Announcement,
+        SoundEventType::AutoMod,
     ] {
         assert!(!supports_desktop_notification(event_type));
     }

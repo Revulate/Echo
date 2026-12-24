@@ -41,6 +41,7 @@ pub fn sound_for_twitch_event_type(event_type: &TwitchEventType) -> Option<Sound
         TwitchEventType::ChannelPointRedemption => Some(SoundEventType::ChannelPointRedeem),
         TwitchEventType::StreamOnline => Some(SoundEventType::StreamOnline),
         TwitchEventType::StreamOffline => Some(SoundEventType::StreamOffline),
+        TwitchEventType::AutomodMessageHold => Some(SoundEventType::AutoMod),
         _ => None,
     }
 }

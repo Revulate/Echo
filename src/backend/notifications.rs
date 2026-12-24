@@ -294,9 +294,19 @@ pub fn notify_whisper(from: &str, message: &str) {
     send_notification(&title, &body);
 }
 
+/// The sound event whose switch also turns an event's desktop notification on
+/// or off. AutoMod holds notify whatever their sound is set to.
+fn desktop_switch_for_twitch_event(event_type: &TwitchEventType) -> Option<SoundEventType> {
+    match event_type {
+        TwitchEventType::AutomodMessageHold => None,
+        event_type => sound_for_twitch_event_type(event_type),
+    }
+}
+
 /// Send a desktop notification for a surfaced Twitch EventSub event.
 pub fn notify_twitch_event(event: &TwitchEvent) {
-    if !desktop_notifications_enabled_for_event(sound_for_twitch_event_type(&event.event_type)) {
+    if !desktop_notifications_enabled_for_event(desktop_switch_for_twitch_event(&event.event_type))
+    {
         return;
     }
 
@@ -679,5 +689,23 @@ fn platform_notification_provider_label() -> &'static str {
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         "an unsupported desktop notification provider"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn automod_holds_notify_whatever_their_sound_is_set_to() {
+        assert_eq!(
+            desktop_switch_for_twitch_event(&TwitchEventType::AutomodMessageHold),
+            None
+        );
+        assert_eq!(
+            desktop_switch_for_twitch_event(&TwitchEventType::Raid),
+            Some(SoundEventType::Raid)
+        );
     }
 }

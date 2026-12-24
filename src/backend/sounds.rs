@@ -336,6 +336,7 @@ pub enum SoundEventType {
     ChannelPointRedeem,
     StreamOnline,
     StreamOffline,
+    AutoMod,
 }
 
 impl SoundEventType {
@@ -355,6 +356,7 @@ impl SoundEventType {
             SoundEventType::ChannelPointRedeem,
             SoundEventType::StreamOnline,
             SoundEventType::StreamOffline,
+            SoundEventType::AutoMod,
         ]
     }
 
@@ -374,6 +376,7 @@ impl SoundEventType {
             SoundEventType::ChannelPointRedeem => "Channel Point Redeem",
             SoundEventType::StreamOnline => "Stream Online",
             SoundEventType::StreamOffline => "Stream Offline",
+            SoundEventType::AutoMod => "AutoMod Hold",
         }
     }
 
@@ -391,7 +394,8 @@ impl SoundEventType {
                 SoundEventType::Mention
                 | SoundEventType::Whisper
                 | SoundEventType::HighlightedMessage
-                | SoundEventType::Phrase => 1.0,
+                | SoundEventType::Phrase
+                | SoundEventType::AutoMod => 1.0,
             },
             custom_sound_path: None,
         }
@@ -549,6 +553,15 @@ impl Default for SoundSettings {
             SoundEventSettings {
                 enabled: false,
                 volume: 0.5,
+                custom_sound_path: None,
+            },
+        );
+
+        events.insert(
+            SoundEventType::AutoMod,
+            SoundEventSettings {
+                enabled: false,
+                volume: 1.0,
                 custom_sound_path: None,
             },
         );
@@ -1202,6 +1215,16 @@ mod tests {
         assert_eq!(earliest(Some(later), None), Some(later));
         assert_eq!(earliest(None, Some(soon)), Some(soon));
         assert_eq!(earliest(Some(later), Some(soon)), Some(soon));
+    }
+
+    #[test]
+    fn a_saved_file_from_before_the_automod_sound_gains_it_turned_off() {
+        let mut saved = serde_json::to_value(SoundSettings::default()).unwrap();
+        saved["events"].as_object_mut().unwrap().remove("auto_mod");
+        let settings = normalize_sound_settings(serde_json::from_value(saved).unwrap());
+        let event = &settings.events[&SoundEventType::AutoMod];
+        assert!(!event.enabled);
+        assert_eq!(event.volume, 1.0);
     }
 
     #[test]

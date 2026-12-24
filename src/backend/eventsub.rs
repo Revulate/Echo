@@ -1548,6 +1548,11 @@ impl EventSubClient {
         if notification::should_surface_event(&event) {
             push_event(event.clone());
             notification::play_event_sound(&event);
+            if event.event_type == TwitchEventType::AutomodMessageHold
+                && crate::backend::settings::get_flash_on_automod_hold()
+            {
+                super::notifications::flash_taskbar_for_attention();
+            }
             super::notifications::notify_twitch_event(&event);
             if notification::should_insert_event_message(&event) {
                 crate::backend::bridge::insert_event_message(&event);

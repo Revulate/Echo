@@ -123,6 +123,7 @@ sound_event_descriptors!(
     CHANNEL_POINT_REDEEM_SOUND_ENABLED, CHANNEL_POINT_REDEEM_SOUND_VOLUME, CHANNEL_POINT_REDEEM_SOUND_PREVIEW, ChannelPointRedeem, "channel-point-redeem", "Channel point redeem", "Channel Point Redeem";
     STREAM_ONLINE_SOUND_ENABLED, STREAM_ONLINE_SOUND_VOLUME, STREAM_ONLINE_SOUND_PREVIEW, StreamOnline, "stream-online", "Stream online", "Stream Online";
     STREAM_OFFLINE_SOUND_ENABLED, STREAM_OFFLINE_SOUND_VOLUME, STREAM_OFFLINE_SOUND_PREVIEW, StreamOffline, "stream-offline", "Stream offline", "Stream Offline";
+    AUTOMOD_SOUND_ENABLED, AUTOMOD_SOUND_VOLUME, AUTOMOD_SOUND_PREVIEW, AutoMod, "automod-hold", "AutoMod hold", "Held message";
 );
 
 /// Notifications › Sounds.
@@ -170,6 +171,9 @@ pub const NOTIFICATIONS_SOUNDS_SETTINGS: &[SettingDescriptor] = &[
     STREAM_OFFLINE_SOUND_ENABLED,
     STREAM_OFFLINE_SOUND_VOLUME,
     STREAM_OFFLINE_SOUND_PREVIEW,
+    AUTOMOD_SOUND_ENABLED,
+    AUTOMOD_SOUND_VOLUME,
+    AUTOMOD_SOUND_PREVIEW,
 ];
 
 const DESKTOP_NOTIFICATIONS: SettingDescriptor = SettingDescriptor {
@@ -247,6 +251,7 @@ fn sound_event_display_name(event_type: backend::SoundEventType) -> &'static str
         backend::SoundEventType::ChannelPointRedeem => "Channel point redeem",
         backend::SoundEventType::StreamOnline => "Stream online",
         backend::SoundEventType::StreamOffline => "Stream offline",
+        backend::SoundEventType::AutoMod => "AutoMod hold",
     }
 }
 
@@ -1174,6 +1179,15 @@ fn sound_event_status_text(
 
     if !global_enabled {
         return "Muted by the master sound setting.".to_string();
+    }
+
+    // Held messages notify whether or not their sound is on.
+    if event.event_type == backend::SoundEventType::AutoMod && desktop_notifications_enabled {
+        return if event.enabled {
+            "Sound and desktop notification.".to_string()
+        } else {
+            "Muted; desktop notifications stay on.".to_string()
+        };
     }
 
     if event.enabled {

@@ -2065,6 +2065,7 @@ pub struct AppSettings {
     pub thread_highlight_color: String,
 
     pub flash_on_mention: bool,
+    pub flash_on_automod_hold: bool,
     pub show_mention_in_title: bool,
     pub thread_highlight_enabled: bool,
     pub thread_highlight_sound_enabled: bool,
@@ -2904,6 +2905,7 @@ impl Default for AppSettings {
             first_message_color: DEFAULT_FIRST_MESSAGE_COLOR.to_string(),
             thread_highlight_color: DEFAULT_THREAD_HIGHLIGHT_COLOR.to_string(),
             flash_on_mention: true,
+            flash_on_automod_hold: false,
             show_mention_in_title: true,
             thread_highlight_enabled: true,
             thread_highlight_sound_enabled: true,
@@ -5442,6 +5444,15 @@ pub fn get_flash_on_mention() -> bool {
 
 pub fn set_flash_on_mention(enabled: bool) {
     SETTINGS.lock_or_recover().flash_on_mention = enabled;
+    save_settings();
+}
+
+pub fn get_flash_on_automod_hold() -> bool {
+    SETTINGS.lock_or_recover().flash_on_automod_hold
+}
+
+pub fn set_flash_on_automod_hold(enabled: bool) {
+    SETTINGS.lock_or_recover().flash_on_automod_hold = enabled;
     save_settings();
 }
 

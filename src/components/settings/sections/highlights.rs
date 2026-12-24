@@ -241,6 +241,14 @@ const FLASH_ON_MENTION: SettingDescriptor = SettingDescriptor {
     disclosures: &[],
 };
 
+const FLASH_ON_AUTOMOD_HOLD: SettingDescriptor = SettingDescriptor {
+    id: "highlights.flash-on-automod-hold",
+    label: "Flash window for AutoMod holds",
+    aliases: &["taskbar", "flash", "attention", "held message", "moderator"],
+    control_id: "flash-automod-hold",
+    disclosures: &[],
+};
+
 const MENTION_IN_TITLE: SettingDescriptor = SettingDescriptor {
     id: "highlights.mention-in-title",
     label: "Show mention in title",
@@ -252,6 +260,7 @@ const MENTION_IN_TITLE: SettingDescriptor = SettingDescriptor {
 /// Highlights › Behavior.
 pub const HIGHLIGHTS_BEHAVIOR_SETTINGS: &[SettingDescriptor] = &[
     FLASH_ON_MENTION,
+    FLASH_ON_AUTOMOD_HOLD,
     MENTION_IN_TITLE,
     THREAD_HIGHLIGHT,
     SELF_MESSAGE_HIGHLIGHT,
@@ -454,6 +463,7 @@ fn get_highlight_settings() -> HighlightSettings {
         ),
         enable_elevated_highlight: crate::backend::settings::get_enable_elevated_highlight(),
         flash_on_mention: local.flash_on_mention,
+        flash_on_automod_hold: crate::backend::settings::get_flash_on_automod_hold(),
         show_mention_in_title: local.show_mention_in_title,
         thread_highlight_enabled: local.thread_highlight_enabled,
         thread_highlight_sound_enabled: local.thread_highlight_sound_enabled,
@@ -468,6 +478,7 @@ struct HighlightSettings {
     enable_self_message_highlight: bool,
     enable_elevated_highlight: bool,
     flash_on_mention: bool,
+    flash_on_automod_hold: bool,
     show_mention_in_title: bool,
     thread_highlight_enabled: bool,
     thread_highlight_sound_enabled: bool,
@@ -481,6 +492,7 @@ impl Default for HighlightSettings {
             enable_self_message_highlight: settings_defaults().enable_self_message_highlight,
             enable_elevated_highlight: settings_defaults().enable_elevated_highlight,
             flash_on_mention: settings_defaults().flash_on_mention,
+            flash_on_automod_hold: settings_defaults().flash_on_automod_hold,
             show_mention_in_title: settings_defaults().show_mention_in_title,
             thread_highlight_enabled: settings_defaults().thread_highlight_enabled,
             thread_highlight_sound_enabled: settings_defaults().thread_highlight_sound_enabled,
@@ -712,6 +724,15 @@ fn render_highlights_attention<T: 'static>(
                     ui.stacked,
                     cx,
                     backend::set_flash_on_mention,
+                ))
+                .child(crate::components::settings::widgets::setting_toggle_row(
+                    FLASH_ON_AUTOMOD_HOLD,
+                    settings.flash_on_automod_hold,
+                    defaults.flash_on_automod_hold,
+                    "Flash the taskbar when AutoMod holds a message in a channel you moderate.",
+                    ui.stacked,
+                    cx,
+                    crate::backend::settings::set_flash_on_automod_hold,
                 ))
                 .child(crate::components::settings::widgets::setting_toggle_row(
                     MENTION_IN_TITLE,
