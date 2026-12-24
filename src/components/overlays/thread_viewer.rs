@@ -674,6 +674,8 @@ impl ThreadViewer {
         cx.notify();
     }
 
+    /// Upload one image and put its link in the reply, unless another thread is
+    /// on screen by then. The task ends when the upload does.
     fn upload_thread_image_bytes(
         &mut self,
         filename: String,
@@ -681,12 +683,13 @@ impl ThreadViewer {
         bytes: Vec<u8>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Task<()> {
         let config = backend::settings::get_image_uploader_config();
         if !config.enabled {
             push_thread_send_blocked_toast("Image uploader is disabled in Settings.");
-            return;
+            return Task::ready(());
         }
+        let target = self.open_target();
         let channel = self.state.channel.clone().unwrap_or_default();
         let history_filename = filename.clone();
         let history_mime = mime_type.clone();
@@ -711,7 +714,9 @@ impl ThreadViewer {
                         &channel,
                     );
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.append_uploaded_url(&uploaded.image_link, window, cx);
+                        if target.is_some() && this.open_target() == target {
+                            this.append_uploaded_url(&uploaded.image_link, window, cx);
+                        }
                     });
                 }
                 Err(err) => {
@@ -719,7 +724,6 @@ impl ThreadViewer {
                 }
             }
         })
-        .detach();
     }
 
     /// Channel and message of the thread on screen. Work that finishes later
@@ -756,7 +760,8 @@ impl ThreadViewer {
         if images.is_empty() || target.is_none() {
             return;
         }
-        // One file at a time, so a large drop is never held in memory whole.
+        // One file at a time, read and uploaded, so a large drop is never held
+        // in memory whole and the links arrive in the order of the files.
         cx.spawn_in(window, async move |this, cx| {
             for (path, mime_type) in images {
                 let filename = path
@@ -774,22 +779,21 @@ impl ThreadViewer {
                     ));
                     continue;
                 };
-                let still_open = this.update_in(cx, |this, window, cx| {
-                    if this.open_target() != target {
-                        return false;
-                    }
-                    this.upload_thread_image_bytes(
-                        filename,
-                        mime_type.to_string(),
-                        bytes,
-                        window,
-                        cx,
-                    );
-                    true
+                let upload = this.update_in(cx, |this, window, cx| {
+                    (this.open_target() == target).then(|| {
+                        this.upload_thread_image_bytes(
+                            filename,
+                            mime_type.to_string(),
+                            bytes,
+                            window,
+                            cx,
+                        )
+                    })
                 });
-                if !still_open.unwrap_or(false) {
+                let Ok(Some(upload)) = upload else {
                     return;
-                }
+                };
+                upload.await;
             }
         })
         .detach();
@@ -847,7 +851,8 @@ impl ThreadViewer {
                             png_bytes,
                             window,
                             cx,
-                        );
+                        )
+                        .detach();
                     });
                 }
                 Ok(Some(Err(err))) => push_thread_send_blocked_toast(&err),
