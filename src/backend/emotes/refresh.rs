@@ -2,7 +2,8 @@
 //!
 //! This module provides a background task that periodically refreshes emotes:
 //! - Retries failed channel loads from the FAILED_CHANNELS queue
-//! - Refreshes stale channel emotes (for BTTV/FFZ which have no real-time API)
+//! - Refreshes stale channel emotes (FFZ has no real-time API, and BTTV's
+//!   socket can miss changes)
 //! - Refreshes global emotes if stale
 //!
 //! Note: 7TV has its own EventAPI for real-time updates, so 7TV emotes don't need
@@ -166,7 +167,8 @@ async fn refresh_global_if_stale() -> bool {
 /// Refresh stale channel emotes for all cached channels
 ///
 /// This checks each cached channel and refreshes if the TTL has expired.
-/// Only BTTV/FFZ emotes need this - 7TV updates via EventAPI.
+/// FFZ emotes need this, and BTTV's for what its live socket missed; 7TV
+/// updates via EventAPI.
 ///
 /// Returns the number of channels that were refreshed.
 async fn refresh_stale_channels() -> usize {

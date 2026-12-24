@@ -566,6 +566,7 @@ pub fn shutdown() {
 
     let eventapi_start = Instant::now();
     crate::backend::emotes::seventv_eventapi::shutdown();
+    crate::backend::emotes::bttv_live::note_need_changed();
     crate::log_ui!(
         info,
         elapsed_ms = eventapi_start.elapsed().as_millis(),

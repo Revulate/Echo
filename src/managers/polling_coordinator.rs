@@ -239,6 +239,7 @@ fn handle_settings_event_side_effects(event: &crate::backend::settings::Settings
         SettingsEvent::ProxyChanged => {
             backend::eventsub::reconnect_for_proxy_change();
             backend::emotes::seventv_eventapi::restart_for_proxy_change();
+            backend::emotes::bttv_live::restart();
             backend::irc::reconnect_with_current_auth();
         }
         _ => {}

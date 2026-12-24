@@ -68,9 +68,10 @@ flowchart TD
     `sounds.json`, because older builds refuse a file whose `events` names one
     they do not know.
   - `emotes/`: the providers (`twitch.rs`, `bttv.rs`, `ffz.rs`, and 7TV REST
-    in `seventv.rs`), the 7TV EventAPI (`seventv_eventapi.rs`), personal
-    emotes (`personal.rs`), refresh scheduling (`refresh.rs`), the disk
-    codec (`cache_codec.rs`), the per-channel lookup-map publication
+    in `seventv.rs`), the 7TV EventAPI (`seventv_eventapi.rs`), the BTTV
+    socket for live channel emotes (`bttv_live.rs`), personal emotes
+    (`personal.rs`), refresh scheduling (`refresh.rs`), the disk codec
+    (`cache_codec.rs`), the per-channel lookup-map publication
     (`publication.rs`) and the lock-free lookups chat ingestion reads
     (`lookup.rs`).
   - History: `history.rs` (the recent-messages API) and the per-channel disk
@@ -667,9 +668,9 @@ touching the area it guards; those with a self-test take `-SelfTest`
 - `crates/echo-*`: extracted crates. Most are GPUI-free domain and policy
   crates: `echo-core` (messages, the message buffer and chat snapshot,
   deduplication, channel observers and lifecycle, tab and workspace layout
-  state, filter expressions, rule patterns, hotkeys, OAuth token sanitizing, custom-command
-  triggers, notification truncation, the slot resolver, and the `ECHO_*`
-  switch parsing in `echo_core::env`), `echo-text-core`,
+  state, filter expressions, rule patterns, hotkeys, OAuth token sanitizing,
+  custom-command triggers, notification truncation, the slot resolver, and the
+  `ECHO_*` switch parsing in `echo_core::env`), `echo-text-core`,
   `echo-emote-core`, `echo-cosmetics-core`, `echo-link-core` (link types and
   the image-uploader policy), `echo-autocomplete-core`, `echo-cache-policy`
   (budgets, stats, preload plans, the loaded-URL dedup registry) and

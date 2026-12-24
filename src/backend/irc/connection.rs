@@ -1646,6 +1646,10 @@ async fn connect_and_listen_inner(
                     &msg.channel_login,
                     &msg.channel_id,
                 );
+                crate::backend::emotes::bttv_live::note_channel_joined(
+                    &msg.channel_login,
+                    &msg.channel_id,
+                );
                 crate::backend::irc::room_state::process_room_state(msg);
             }
             ServerMessage::Notice(msg) => {

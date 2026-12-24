@@ -56,6 +56,7 @@ pub fn handle_system_wake() {
         );
         crate::backend::eventsub::reconnect_after_system_wake();
         crate::backend::emotes::seventv_eventapi::restart_after_system_wake();
+        crate::backend::emotes::bttv_live::restart();
         crate::backend::irc::reconnect_after_system_wake();
     });
 }

@@ -39,6 +39,7 @@ pub mod refresh;
 pub mod seventv_eventapi;
 
 mod bttv;
+pub mod bttv_live;
 mod ffz;
 mod lookup;
 mod publication;
@@ -3867,6 +3868,9 @@ impl EmoteCache {
                 },
             },
         );
+        // The BTTV list may have been fetched before a change that the live
+        // socket already reported.
+        bttv_live::reapply_recent(&cache_key).await;
         let channel_loaded_count = self
             .channels
             .get(&cache_key)
@@ -5093,6 +5097,7 @@ fn increment_channel_catalog_version(channel_login: &str) {
 /// latest-generation transaction. Normal provider publication never reparses
 /// resident rows; this explicit user setting is the intentional exception.
 pub fn schedule_provider_visibility_refresh() {
+    bttv_live::note_need_changed();
     let generation = begin_provider_visibility_generation();
     crate::backend::bridge::RUNTIME.spawn(async move {
         let _apply = PROVIDER_VISIBILITY_APPLY_LOCK.lock().await;

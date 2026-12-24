@@ -79,6 +79,17 @@ pub(super) async fn fetch_bttv_channel(
     Ok(emotes)
 }
 
+/// The emote in a live update, which has the fields of a listed emote except
+/// that an animated one may be told only by its image type.
+pub(super) fn parse_live_emote(value: &serde_json::Value) -> Option<Emote> {
+    let mut emote = BTTVEmote::deserialize(value).ok()?;
+    if emote.code.is_empty() {
+        return None;
+    }
+    emote.animated |= value.get("imageType").and_then(serde_json::Value::as_str) == Some("gif");
+    convert_bttv_emotes(vec![emote], None).pop()
+}
+
 /// Build BTTV emote CDN URL for a given scale (1x, 2x, 3x).
 #[inline]
 fn bttv_emote_url(id: &str, scale: &str) -> String {

@@ -478,6 +478,7 @@ impl ChatBackend {
         if !crate::backend::whispers::is_whispers_channel(&channel_lower) {
             crate::backend::irc::leave_channel_immediately(&channel_lower);
             crate::backend::emotes::seventv_eventapi::unsubscribe_channel(&channel_lower);
+            crate::backend::emotes::bttv_live::note_channel_closed(&channel_lower);
             crate::backend::eventsub::release_open_channel(&channel_lower);
             crate::backend::emotes::remove_channel_emotes(&channel_lower);
         }
