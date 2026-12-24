@@ -176,9 +176,12 @@ impl CompiledHighlightRules {
                     continue;
                 }
                 let merged = effects.get_or_insert_with(HighlightRuleEffects::default);
-                if !merged.play_sound && rule.play_sound {
-                    merged.play_sound = true;
-                    merged.sound_path = rule.sound_path.clone();
+                merged.play_sound |= rule.play_sound;
+                if rule.play_sound && merged.sound_path.is_none() {
+                    merged.sound_path = rule
+                        .sound_path
+                        .clone()
+                        .filter(|path| !path.trim().is_empty());
                 }
                 merged.alert |= rule.alert;
                 merged.show_in_mentions |= rule.show_in_mentions;
@@ -633,6 +636,40 @@ mod tests {
         assert!(effects.play_sound);
         assert!(effects.show_in_mentions);
         assert_eq!(effects.sound_path.as_deref(), Some("ding.wav"));
+    }
+
+    #[test]
+    fn a_rule_without_a_sound_file_leaves_a_later_rules_file() {
+        let mut phrase = rule(HighlightRuleTarget::Phrase, "hello");
+        phrase.play_sound = true;
+        let mut silent = rule(HighlightRuleTarget::User, "friend");
+        silent.sound_path = Some("silent.wav".to_owned());
+        let mut friend = rule(HighlightRuleTarget::User, "friend");
+        friend.play_sound = true;
+        friend.sound_path = Some("friend.wav".to_owned());
+        let mut later = friend.clone();
+        later.sound_path = Some("later.wav".to_owned());
+
+        let effects = |rules: &[HighlightRule]| {
+            CompiledHighlightRules::from_rules(rules)
+                .effects(
+                    "hello",
+                    "friend",
+                    &[],
+                    &[HighlightRuleTarget::Phrase, HighlightRuleTarget::User],
+                    false,
+                    None,
+                )
+                .expect("a rule matches")
+        };
+        let merged = effects(&[phrase.clone(), silent.clone(), friend, later]);
+        assert!(merged.play_sound);
+        assert_eq!(merged.sound_path.as_deref(), Some("friend.wav"));
+
+        // A file on a rule with Play Sound off is never used.
+        let merged = effects(&[phrase, silent]);
+        assert!(merged.play_sound);
+        assert_eq!(merged.sound_path, None);
     }
 
     #[test]

@@ -5844,11 +5844,12 @@ pub struct HighlightRuleEffects {
 }
 
 /// Effect union across ALL matching highlight rules, in the same target/rule
-/// order as [`match_highlight_rule_for_targets`]. The first matching rule that
-/// enables `play_sound` supplies the sound (including its custom path);
-/// `alert` and `show_in_mentions` are set by any matching rule that sets them,
-/// so a colored higher-priority rule never silences a sounding lower-priority
-/// rule or keeps its row out of Activity Mentions.
+/// order as [`match_highlight_rule_for_targets`]. `play_sound`, `alert` and
+/// `show_in_mentions` are set by any matching rule that sets them, and
+/// `sound_path` comes from the first matching rule that enables `play_sound`
+/// and has a file, so a higher-priority rule never silences a sounding
+/// lower-priority rule, drops its file or keeps its row out of Activity
+/// Mentions.
 /// Returns `None` when no rule matches at all.
 pub fn match_highlight_rule_effects_for_targets(
     message: &str,
