@@ -4,12 +4,14 @@
 //! Message updates stay split-local through each `ChatView`'s `ChatState` subscription.
 
 use crate::backend;
+use crate::backend::ChatMessage;
 use crate::backend::observers::ChannelEvent;
 use crate::state::{
-    ChatState, ChatStateEvent, ChatStateObserver, VersionRegistry,
+    ChatState, ChatStateEvent, ChatStateObserver, RowRemoval, VersionRegistry,
     chat_observer_recovery::{ObserverDrainAction, observer_drain_action},
 };
 use echo_core::channel_identity::{is_feed_channel, is_mentions_channel};
+use echo_core::filtered_rows::RemovedRows;
 use gpui::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -47,6 +49,95 @@ struct ObserverProcessResult {
     changed: bool,
     refreshed_from_backend: bool,
     oldest_wait: Option<std::time::Duration>,
+}
+
+/// The removals of one drain. Views hear of them once every row of the drain is
+/// in the channel's list, so a removal does not split the appends around it.
+#[derive(Default)]
+struct PendingRemovals(Vec<RowRemoval>);
+
+impl PendingRemovals {
+    fn push(&mut self, removed: RemovedRows) {
+        self.0.push(RowRemoval {
+            removed,
+            later: Default::default(),
+        });
+    }
+
+    /// `message` arrived after the removals so far, so none of them covers it.
+    fn note_arrival(&mut self, message: &ChatMessage) {
+        for removal in &mut self.0 {
+            if removal.removed.includes(message) {
+                removal.later.insert(Arc::clone(&message.id));
+            }
+        }
+    }
+
+    fn emit(self, cx: &mut Context<ChatState>) {
+        for removal in self.0 {
+            cx.emit(ChatStateEvent::RowsRemoved(removal));
+        }
+    }
+}
+
+/// One change a drained batch of observer events makes to a channel's state.
+enum DrainStep {
+    Append(Vec<ChatMessage>),
+    MergeHistory(Arc<Vec<ChatMessage>>),
+    RefreshFromBackend,
+    UserDecorationsChanged {
+        user_login: Arc<str>,
+        user_id: Option<Arc<str>>,
+    },
+    BadgeDecorationsChanged,
+    RoomStateChanged,
+}
+
+/// The changes `events` make, in order, with each run of new messages in one
+/// append and one refresh for all retokenizations, and the removals to announce
+/// after them.
+fn plan_drain(events: Vec<ChannelEvent>) -> (Vec<DrainStep>, PendingRemovals) {
+    fn flush(appended: &mut Vec<ChatMessage>, steps: &mut Vec<DrainStep>) {
+        if !appended.is_empty() {
+            steps.push(DrainStep::Append(std::mem::take(appended)));
+        }
+    }
+
+    let mut steps = Vec::new();
+    let mut removals = PendingRemovals::default();
+    let mut appended = Vec::new();
+    let mut refreshed = false;
+    for event in events {
+        match event {
+            ChannelEvent::NewMessage(message) => {
+                removals.note_arrival(&message);
+                appended.push(message);
+            }
+            ChannelEvent::HistoryLoaded(messages) => {
+                flush(&mut appended, &mut steps);
+                steps.push(DrainStep::MergeHistory(messages));
+            }
+            ChannelEvent::MessagesRetokenized => {
+                flush(&mut appended, &mut steps);
+                if !refreshed {
+                    steps.push(DrainStep::RefreshFromBackend);
+                    refreshed = true;
+                }
+            }
+            ChannelEvent::RowsRemoved(removed) => removals.push(removed),
+            ChannelEvent::UserDecorationsChanged {
+                user_login,
+                user_id,
+            } => steps.push(DrainStep::UserDecorationsChanged {
+                user_login,
+                user_id,
+            }),
+            ChannelEvent::BadgeDecorationsChanged => steps.push(DrainStep::BadgeDecorationsChanged),
+            ChannelEvent::RoomStateChanged => steps.push(DrainStep::RoomStateChanged),
+        }
+    }
+    flush(&mut appended, &mut steps);
+    (steps, removals)
 }
 
 impl ChatBackend {
@@ -344,7 +435,7 @@ impl ChatBackend {
 
     /// Process observer events using the reactive methods, which emit
     /// [`crate::state::ChatStateEvent`]s; appended rows are announced by event
-    /// only. Batches consecutive NewMessage events into one append.
+    /// only. [`plan_drain`] decides how the events are batched.
     fn process_observer_events_reactive(
         state: &mut ChatState,
         observer: &ChatStateObserver,
@@ -375,15 +466,15 @@ impl ChatBackend {
             // dropped event was a decoration change, invalidate badges so no
             // split keeps layouts shaped with stale badges or paints.
             let mut badges_invalidated = false;
+            let mut removals = PendingRemovals::default();
             for event in drained.events {
                 match event {
+                    ChannelEvent::NewMessage(message) => removals.note_arrival(&message),
+                    ChannelEvent::RowsRemoved(removed) => removals.push(removed),
                     ChannelEvent::UserDecorationsChanged {
                         user_login,
                         user_id,
                     } => state.user_decorations_changed(user_login, user_id, cx),
-                    ChannelEvent::RowsRemoved(removed) => {
-                        cx.emit(ChatStateEvent::RowsRemoved(removed));
-                    }
                     ChannelEvent::BadgeDecorationsChanged if !badges_invalidated => {
                         state.badge_decorations_changed(cx);
                         badges_invalidated = true;
@@ -395,61 +486,41 @@ impl ChatBackend {
                     _ => {}
                 }
             }
+            removals.emit(cx);
             if drained.dropped_decoration_event && !badges_invalidated {
                 state.badge_decorations_changed(cx);
             }
             return result;
         }
 
-        let mut pending_messages: Vec<crate::backend::ChatMessage> = Vec::new();
-        let mut retokenized_refresh_applied = false;
-
-        for event in drained.events {
-            match event {
-                ChannelEvent::NewMessage(msg) => {
-                    pending_messages.push(msg);
+        let (steps, removals) = plan_drain(drained.events);
+        for step in steps {
+            match step {
+                DrainStep::Append(messages) => {
+                    result.changed |= state.update_messages_reactive(messages, cx);
                 }
-                ChannelEvent::HistoryLoaded(msgs) => {
-                    if !pending_messages.is_empty() {
-                        result.changed |= state
-                            .update_messages_reactive(std::mem::take(&mut pending_messages), cx);
-                    }
-                    result.changed |= state.replace_messages_reactive(&msgs, cx);
+                DrainStep::MergeHistory(messages) => {
+                    result.changed |= state.replace_messages_reactive(&messages, cx);
                 }
-                ChannelEvent::MessagesRetokenized => {
+                DrainStep::RefreshFromBackend => {
                     crate::log_emotes!(
                         info,
                         "Processing MessagesRetokenized event for channel '{}'",
                         state.channel
                     );
-                    if !pending_messages.is_empty() {
-                        result.changed |= state
-                            .update_messages_reactive(std::mem::take(&mut pending_messages), cx);
-                    }
-                    if !retokenized_refresh_applied {
-                        result.changed |= state.refresh_from_backend_reactive(cx);
-                        retokenized_refresh_applied = true;
-                        result.refreshed_from_backend = true;
-                    }
+                    result.changed |= state.refresh_from_backend_reactive(cx);
+                    result.refreshed_from_backend = true;
                 }
-                ChannelEvent::RowsRemoved(removed) => {
-                    // The removal is about the rows that came before it.
-                    if !pending_messages.is_empty() {
-                        result.changed |= state
-                            .update_messages_reactive(std::mem::take(&mut pending_messages), cx);
-                    }
-                    cx.emit(ChatStateEvent::RowsRemoved(removed));
-                }
-                ChannelEvent::UserDecorationsChanged {
+                DrainStep::UserDecorationsChanged {
                     user_login,
                     user_id,
                 } => {
                     state.user_decorations_changed(user_login, user_id, cx);
                 }
-                ChannelEvent::BadgeDecorationsChanged => {
+                DrainStep::BadgeDecorationsChanged => {
                     state.badge_decorations_changed(cx);
                 }
-                ChannelEvent::RoomStateChanged => {
+                DrainStep::RoomStateChanged => {
                     crate::log_irc!(
                         debug,
                         "Processing RoomStateChanged event for channel '{}'",
@@ -460,10 +531,7 @@ impl ChatBackend {
                 }
             }
         }
-
-        if !pending_messages.is_empty() {
-            result.changed |= state.update_messages_reactive(pending_messages, cx);
-        }
+        removals.emit(cx);
 
         result
     }
@@ -593,5 +661,65 @@ impl ChatBackend {
 impl Default for ChatBackend {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn row(id: &str, sender: &str) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            sender: sender.into(),
+            ..Default::default()
+        }
+    }
+
+    fn notice(id: &str) -> ChatMessage {
+        let mut notice = row(id, "");
+        notice.flags.is_system = true;
+        notice
+    }
+
+    #[test]
+    fn a_wave_of_bans_is_one_append() {
+        let events = (0..50)
+            .flat_map(|index| {
+                [
+                    ChannelEvent::NewMessage(notice(&format!("ban-{index}"))),
+                    ChannelEvent::RowsRemoved(RemovedRows::Sender(format!("bot{index}").into())),
+                ]
+            })
+            .collect();
+        let (steps, removals) = plan_drain(events);
+        assert!(matches!(steps.as_slice(), [DrainStep::Append(rows)] if rows.len() == 50));
+        assert_eq!(removals.0.len(), 50);
+        assert!(removals.0.iter().all(|removal| removal.later.is_empty()));
+    }
+
+    #[test]
+    fn a_removal_leaves_out_the_rows_that_followed_it() {
+        let (steps, removals) = plan_drain(vec![
+            ChannelEvent::NewMessage(row("before", "alice")),
+            ChannelEvent::RowsRemoved(RemovedRows::Sender("alice".into())),
+            ChannelEvent::MessagesRetokenized,
+            ChannelEvent::NewMessage(row("bob", "bob")),
+            ChannelEvent::NewMessage(row("after", "Alice")),
+            ChannelEvent::MessagesRetokenized,
+        ]);
+        assert!(matches!(
+            steps.as_slice(),
+            [
+                DrainStep::Append(_),
+                DrainStep::RefreshFromBackend,
+                DrainStep::Append(later),
+            ] if later.len() == 2
+        ));
+        let [removal] = removals.0.as_slice() else {
+            panic!("one removal");
+        };
+        assert_eq!(removal.later.iter().collect::<Vec<_>>(), [&"after".into()]);
     }
 }

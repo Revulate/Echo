@@ -4,6 +4,7 @@ use crate::backend::ChatMessage;
 use echo_core::chat_snapshot::ChatSnapshot;
 use echo_core::filtered_rows::RemovedRows;
 use gpui::*;
+use rustc_hash::FxHashSet;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -14,12 +15,21 @@ pub enum ChatStateEvent {
     Retokenized,
     /// Rows a moderator removed, for views that show or quote messages the
     /// channel's list does not hold.
-    RowsRemoved(RemovedRows),
+    RowsRemoved(RowRemoval),
     UserDecorationsChanged {
         user_login: Arc<str>,
         user_id: Option<Arc<str>>,
     },
     BadgeDecorationsChanged,
+}
+
+/// Rows a moderator removed, as announced once the drain they came in has been
+/// applied: the channel's list may already hold rows that followed.
+#[derive(Clone, Debug)]
+pub struct RowRemoval {
+    pub removed: RemovedRows,
+    /// Ids of rows `removed` describes that arrived after the removal.
+    pub later: FxHashSet<Arc<str>>,
 }
 
 #[derive(Clone)]

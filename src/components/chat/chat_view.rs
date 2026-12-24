@@ -7,7 +7,7 @@ use crate::components::chat::canvas_renderer::CanvasMessageList;
 use crate::components::chat::scroll_map::{
     SCROLL_MAP_GUTTER_WIDTH, ScrollMapViewport, ScrollMarkerCache, render_scroll_map_from_markers,
 };
-use crate::state::{AppState, ChatState, ChatStateEvent, SplitId};
+use crate::state::{AppState, ChatState, ChatStateEvent, RowRemoval, SplitId};
 use echo_core::filtered_rows::{FilteredRows, RemovedRows};
 use echo_core::reveal_pacer::RevealPacer;
 use gpui::prelude::FluentBuilder;
@@ -267,12 +267,12 @@ impl ChatView {
                         cx.notify();
                     }
                 }
-                ChatStateEvent::RowsRemoved(removed) => {
+                ChatStateEvent::RowsRemoved(RowRemoval { removed, later }) => {
                     this.drop_removed_quotes(removed, &entity, cx);
                     let marked = this
                         .split_filter
                         .as_mut()
-                        .is_some_and(|split| split.rows.mark_removed(removed));
+                        .is_some_and(|split| split.rows.mark_removed(removed, later));
                     if marked
                         && this.canvas_list.read(cx).is_tab_visible()
                         && this.sync_latest_messages(&entity, cx)

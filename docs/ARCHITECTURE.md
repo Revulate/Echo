@@ -279,7 +279,8 @@ flowchart TD
   the snapshot through untouched. A filtered split keeps matching rows after
   the channel's buffer has dropped them, up to the same number of rows, and
   marks or drops those itself when a moderator removes them
-  (`ChannelEvent::RowsRemoved`) or their sender is blocked. It does not mark
+  (`ChannelEvent::RowsRemoved`, announced after the drain's last append with the
+  rows that followed the removal) or their sender is blocked. It does not mark
   its channel's mentions read, a tab that shows a channel only through filters
   is marked unread only for rows they match, the docked search bar and picking a
   reply target with the keyboard go through the rows the split shows (the search

@@ -146,11 +146,12 @@ impl FilteredRows {
 
     /// Mark the rows a moderator removed. Those the channel's buffer holds
     /// arrive marked with its next list; the others, which may still be in the
-    /// list this split has, never do.
-    pub fn mark_removed(&mut self, removed: &RemovedRows) -> bool {
+    /// list this split has, never do. `later` are the ids of rows that arrived
+    /// after the removal, which it does not cover.
+    pub fn mark_removed(&mut self, removed: &RemovedRows, later: &FxHashSet<Arc<str>>) -> bool {
         let mut changed = false;
         for row in self.kept.iter_mut().chain(self.shown.iter_mut().flatten()) {
-            if !row.flags.is_deleted && removed.includes(row) {
+            if !row.flags.is_deleted && removed.includes(row) && !later.contains(&row.id) {
                 Arc::make_mut(row).flags.is_deleted = true;
                 changed = true;
             }
@@ -581,18 +582,13 @@ mod tests {
                 .map(|row| row.flags.is_deleted)
                 .collect::<Vec<_>>()
         };
-        assert!(split.rows.mark_removed(&RemovedRows::Message("+a".into())));
+        let mark = |split: &mut Split, removed: RemovedRows| {
+            split.rows.mark_removed(&removed, &FxHashSet::default())
+        };
+        assert!(mark(&mut split, RemovedRows::Message("+a".into())));
         assert_eq!(marked(&mut split), [true, false]);
-        assert!(
-            !split
-                .rows
-                .mark_removed(&RemovedRows::Sender("other".into()))
-        );
-        assert!(
-            split
-                .rows
-                .mark_removed(&RemovedRows::Sender("Viewer".into()))
-        );
+        assert!(!mark(&mut split, RemovedRows::Sender("other".into())));
+        assert!(mark(&mut split, RemovedRows::Sender("Viewer".into())));
         assert_eq!(marked(&mut split), [true, true]);
 
         split.rows.retain_kept(&mut |row| row.id.as_ref() != "+a");
@@ -601,10 +597,24 @@ mod tests {
         // Still in the split's list when the notice comes, gone from the
         // channel's by the next one.
         split.receive(&["+e"]);
-        assert!(split.rows.mark_removed(&RemovedRows::Message("+e".into())));
+        assert!(mark(&mut split, RemovedRows::Message("+e".into())));
         let shown = split.receive(&["f", "g"]);
         assert_eq!(ids(&shown), ["+b", "+e"]);
         assert!(shown[1].flags.is_deleted);
+    }
+
+    #[test]
+    fn rows_that_came_after_a_removal_are_not_marked() {
+        let mut split = Split::new(4);
+        split.receive(&["+a", "+b"]);
+        let later = FxHashSet::from_iter(["+b".into()]);
+        assert!(split.rows.mark_removed(&RemovedRows::All, &later));
+        let marked: Vec<bool> = split
+            .show()
+            .iter()
+            .map(|row| row.flags.is_deleted)
+            .collect();
+        assert_eq!(marked, [true, false]);
     }
 
     #[test]
