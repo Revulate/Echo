@@ -749,7 +749,7 @@ fn render_recent_messages_url_group<T: 'static>(
     settings_group(
         "advanced-recent-messages-api",
         "Recent messages history API",
-        false,
+        true,
         div()
             .w_full()
             .flex()

@@ -193,7 +193,6 @@ pub fn render_privacy_section<T: 'static>(
     let (is_detected, detection_message) = get_cached_detection_status();
     let protection_state = ui.disclosure("general-protection-details", cx);
     let protection_modified = protection_modified_count(&settings, &defaults);
-    let mode_select = ui.select("streamer-mode-select", cx);
     let stacked = ui.stacked;
 
     SettingsPage::new(SettingsSectionId::Privacy).subsection(
@@ -219,7 +218,7 @@ pub fn render_privacy_section<T: 'static>(
                             is_active,
                             is_detected,
                             detection_message,
-                            &mode_select,
+                            stacked,
                             cx,
                         ),
                         settings.enabled != defaults.enabled,
@@ -264,7 +263,7 @@ fn render_streamer_mode_control<T: 'static>(
     is_active: bool,
     is_detected: bool,
     detection_message: Option<String>,
-    _select: &crate::components::settings::widgets::SettingsSelectState,
+    stacked: bool,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
     let selected = streamer_mode_status_value(current);
@@ -282,25 +281,35 @@ fn render_streamer_mode_control<T: 'static>(
         .flex()
         .flex_col()
         .gap_2()
-        .child(crate::components::settings::widgets::select_buttons(
-            "streamer-mode-select",
-            &options,
-            selected,
-            cx,
-            |value, cx| {
-                let status = match value.as_str() {
-                    "always-on" => StreamerModeStatus::AlwaysOn,
-                    "disabled" => StreamerModeStatus::Disabled,
-                    _ => StreamerModeStatus::Auto,
-                };
-                set_streamer_mode_status(status);
-                cx.notify();
-            },
-        ))
+        .child(
+            // The segmented control aligns itself to the start of a column, so
+            // a row is what can place it at the trailing edge.
+            div()
+                .w_full()
+                .flex()
+                .when(!stacked, |row| row.justify_end())
+                .child(crate::components::settings::widgets::select_buttons(
+                    "streamer-mode-select",
+                    &options,
+                    selected,
+                    cx,
+                    |value, cx| {
+                        let status = match value.as_str() {
+                            "always-on" => StreamerModeStatus::AlwaysOn,
+                            "disabled" => StreamerModeStatus::Disabled,
+                            _ => StreamerModeStatus::Auto,
+                        };
+                        set_streamer_mode_status(status);
+                        cx.notify();
+                    },
+                )),
+        )
         .child(
             div()
+                .w_full()
                 .flex()
                 .flex_wrap()
+                .when(!stacked, |row| row.justify_end())
                 .items_center()
                 .gap_2()
                 .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(if is_active {
