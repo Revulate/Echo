@@ -61,7 +61,7 @@ use state::{SplitNode, SplitOrientation, TabState, TabVisibility};
 fn main() {
     println!("{FIXTURE_HEADER}");
 
-    let layout = SplitNode::split(
+    let mut layout = SplitNode::split(
         SplitOrientation::Horizontal,
         vec![
             SplitNode::leaf("alpha".to_string()),
@@ -76,6 +76,8 @@ fn main() {
         ],
         vec![0.45, 0.55],
     );
+
+    assert!(layout.set_filters_at_path(&[1, 1], vec!["mods-only".to_string()]));
 
     let mut tab = TabState::with_layout(layout);
     tab.id = "tab-layout-smoke".to_string();
@@ -107,6 +109,15 @@ fn main() {
             .channel_at_path(&descriptor.active_split_path)
             .unwrap_or_default(),
         "charlie",
+    );
+    let stored = serde_json::to_string(&descriptor.layout).expect("layout serializes");
+    let reloaded: SplitNode = serde_json::from_str(&stored).expect("layout reloads");
+    assert_fixture(
+        "layout_split_filters_persisted",
+        reloaded
+            .filters_at_path(&descriptor.active_split_path)
+            .join("|"),
+        "mods-only",
     );
     assert_fixture(
         "layout_visibility_persisted",

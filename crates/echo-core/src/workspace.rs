@@ -149,6 +149,11 @@ pub enum SplitNode {
         /// `header_collapsed`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deleted_mode: Option<DeletedMessageMode>,
+        /// Ids of the split filters this pane shows messages through; it shows
+        /// every message without any. Lives on the leaf for the same reasons
+        /// as `header_collapsed`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        filters: Vec<String>,
     },
     Split {
         /// Stable unique identifier for this container node
@@ -172,7 +177,7 @@ impl SplitNode {
                 if is_placeholder(existing) {
                     *existing = channel;
                 } else {
-                    let existing_node = SplitNode::leaf(existing.clone());
+                    let existing_node = self.clone();
                     let new_node = SplitNode::leaf(channel);
                     *self = SplitNode::split(
                         SplitOrientation::Horizontal,
@@ -198,6 +203,7 @@ impl SplitNode {
             channel,
             header_collapsed: false,
             deleted_mode: None,
+            filters: Vec::new(),
         }
     }
 
@@ -477,6 +483,48 @@ impl SplitNode {
         true
     }
 
+    /// Ids of the split filters attached to the leaf at `path`.
+    pub fn filters_at_path(&self, path: &[usize]) -> &[String] {
+        match self.node_at_path(path) {
+            Some(SplitNode::Leaf { filters, .. }) => filters,
+            _ => &[],
+        }
+    }
+
+    /// Persist the split filters attached to exactly one leaf.
+    pub fn set_filters_at_path(&mut self, path: &[usize], ids: Vec<String>) -> bool {
+        let Some(SplitNode::Leaf { filters, .. }) = self.node_at_path_mut(path) else {
+            return false;
+        };
+        if *filters == ids {
+            return false;
+        }
+        *filters = ids;
+        true
+    }
+
+    /// Whether every filter attached in this tree is one `known` accepts.
+    pub fn filters_all(&self, known: &dyn Fn(&str) -> bool) -> bool {
+        match self {
+            SplitNode::Leaf { filters, .. } => filters.iter().all(|id| known(id)),
+            SplitNode::Split { children, .. } => {
+                children.iter().all(|child| child.filters_all(known))
+            }
+        }
+    }
+
+    /// Detach the filters `known` does not accept from every leaf.
+    pub fn retain_filters(&mut self, known: &dyn Fn(&str) -> bool) {
+        match self {
+            SplitNode::Leaf { filters, .. } => filters.retain(|id| known(id)),
+            SplitNode::Split { children, .. } => {
+                for child in children {
+                    child.retain_filters(known);
+                }
+            }
+        }
+    }
+
     /// Remove a node at the provided path. Collapses single-child splits.
     pub fn remove_at_path(self, path: &[usize]) -> Option<SplitNode> {
         if path.is_empty() {
@@ -538,6 +586,7 @@ impl SplitNode {
                 channel,
                 header_collapsed,
                 deleted_mode,
+                filters,
             } => {
                 if channel == target {
                     None
@@ -547,6 +596,7 @@ impl SplitNode {
                         channel,
                         header_collapsed,
                         deleted_mode,
+                        filters,
                     })
                 }
             }
@@ -1476,6 +1526,70 @@ mod tests {
         assert_eq!(*orientation, SplitOrientation::Horizontal);
         assert_eq!(ratios, &[0.5, 0.5]);
         assert_eq!(layout.channels(), vec!["alpha", "bravo"]);
+    }
+
+    fn attach(layout: &mut SplitNode, path: &[usize], ids: &[&str]) -> bool {
+        layout.set_filters_at_path(path, ids.iter().map(|id| id.to_string()).collect())
+    }
+
+    #[test]
+    fn split_filters_round_trip_and_older_layouts_load_without_any() {
+        let mut layout = SplitNode::split(
+            SplitOrientation::Vertical,
+            vec![leaf("alpha"), leaf("alpha")],
+            vec![0.5, 0.5],
+        );
+        let plain = serde_json::to_string(&layout).unwrap();
+        assert!(
+            !plain.contains("filters"),
+            "unfiltered panes save as before"
+        );
+        let loaded: SplitNode = serde_json::from_str(&plain).unwrap();
+        assert!(loaded.filters_at_path(&[1]).is_empty());
+
+        assert!(attach(&mut layout, &[1], &["mods", "subs"]));
+        assert!(!attach(&mut layout, &[1], &["mods", "subs"]));
+        assert!(!attach(&mut layout, &[], &["mods"]), "not a pane");
+        let saved = serde_json::to_string(&layout).unwrap();
+        let loaded: SplitNode = serde_json::from_str(&saved).unwrap();
+        assert!(loaded.filters_at_path(&[0]).is_empty());
+        assert_eq!(loaded.filters_at_path(&[1]), ["mods", "subs"]);
+    }
+
+    #[test]
+    fn a_pane_keeps_its_filters_when_the_layout_around_it_changes() {
+        let mut layout = leaf("alpha");
+        attach(&mut layout, &[], &["mods"]);
+
+        layout.add_channel_to_layout("bravo".to_string());
+        assert_eq!(layout.filters_at_path(&[0]), ["mods"]);
+        assert!(layout.filters_at_path(&[1]).is_empty());
+
+        layout.replace_channel_at_path(&[0], "charlie".to_string());
+        assert_eq!(layout.filters_at_path(&[0]), ["mods"]);
+        let copy = layout.with_fresh_split_ids();
+        assert_eq!(copy.filters_at_path(&[0]), ["mods"]);
+
+        let rest = layout.remove_leaf("bravo").expect("a pane remains");
+        assert_eq!(rest.filters_at_path(&[]), ["mods"]);
+    }
+
+    #[test]
+    fn deleted_filters_are_detached_from_every_pane() {
+        let mut layout = SplitNode::split(
+            SplitOrientation::Vertical,
+            vec![leaf("alpha"), leaf("bravo")],
+            vec![0.5, 0.5],
+        );
+        attach(&mut layout, &[0], &["gone", "mods"]);
+        attach(&mut layout, &[1], &["gone"]);
+        let known = |id: &str| id == "mods";
+        assert!(!layout.filters_all(&known));
+
+        layout.retain_filters(&known);
+        assert_eq!(layout.filters_at_path(&[0]), ["mods"]);
+        assert!(layout.filters_at_path(&[1]).is_empty());
+        assert!(layout.filters_all(&known));
     }
 
     #[test]
