@@ -29,6 +29,8 @@ const COLLAPSED_WIDTH_PX: f32 = 44.0;
 /// Dragging the edge past the middle of the two widths collapses the column.
 const COLLAPSE_BELOW_PX: f32 = (MIN_WIDTH_PX + COLLAPSED_WIDTH_PX) / 2.0;
 const KEYBOARD_STEP_PX: f32 = 16.0;
+/// Pointer movement that still counts as a click on the edge, not a drag.
+const RESIZE_SLOP_PX: f32 = 2.0;
 const ROW_HEIGHT_PX: f32 = config::TAB_BAR_HEIGHT_PX;
 const RESIZE_HANDLE_WIDTH_PX: f32 = 5.0;
 /// Room for the live mark ahead of every title, so titles line up whether or
@@ -117,7 +119,7 @@ impl ColumnLayout {
             width: if collapsed {
                 COLLAPSED_WIDTH_PX
             } else {
-                self.width.clamp(MIN_WIDTH_PX, widest.max(MIN_WIDTH_PX))
+                self.expanded_width(widest)
             },
             height,
             collapsed,
@@ -125,8 +127,14 @@ impl ColumnLayout {
         }
     }
 
+    /// The saved width as far as the window has room for it.
+    fn expanded_width(self, widest: f32) -> f32 {
+        self.width.clamp(MIN_WIDTH_PX, widest.max(MIN_WIDTH_PX))
+    }
+
     /// The layout after its edge is dragged to `width`. Collapsing keeps the
-    /// expanded width for the next time the column opens.
+    /// expanded width for the next time the column opens, and so does a drag
+    /// that ends at the width a narrow window already squeezes it to.
     fn dragged_to(self, width: f32, widest: f32) -> Self {
         if widest < MIN_WIDTH_PX {
             return self;
@@ -137,8 +145,13 @@ impl ColumnLayout {
                 ..self
             };
         }
+        let width = width.clamp(MIN_WIDTH_PX, widest);
         Self {
-            width: width.clamp(MIN_WIDTH_PX, widest),
+            width: if width == self.expanded_width(widest) {
+                self.width
+            } else {
+                width
+            },
             collapsed: false,
         }
     }
@@ -152,8 +165,9 @@ impl ColumnLayout {
                 ..self
             };
         }
-        let width = self.width.min(widest) + delta;
-        if width < MIN_WIDTH_PX && self.width <= MIN_WIDTH_PX {
+        let shown = self.expanded_width(widest);
+        let width = shown + delta;
+        if width < MIN_WIDTH_PX && shown <= MIN_WIDTH_PX {
             return self.toggled();
         }
         self.dragged_to(width.max(MIN_WIDTH_PX), widest)
@@ -337,7 +351,11 @@ impl TabBarRenderer {
         let (Some(column), Some(resize)) = (self.column, self.column_resize.as_mut()) else {
             return false;
         };
-        let width = resize.start_width + column.side.width_delta(x - resize.start_x);
+        let moved = x - resize.start_x;
+        if resize.layout == resize.before && moved.abs() <= RESIZE_SLOP_PX {
+            return false;
+        }
+        let width = resize.start_width + column.side.width_delta(moved);
         let layout = resize.before.dragged_to(width, column.widest);
         if resize.layout == layout {
             return false;
@@ -858,6 +876,28 @@ mod tests {
         assert!(!layout.collapsed);
         assert_eq!(layout.width, MIN_WIDTH_PX);
         assert_eq!(SAVED.stepped(KEYBOARD_STEP_PX, 205.0).width, 205.0);
+    }
+
+    #[test]
+    fn a_squeezed_column_keeps_its_saved_width_until_it_visibly_changes() {
+        let wide = ColumnLayout {
+            width: 300.0,
+            ..SAVED
+        };
+        let widest = 160.0;
+        assert_eq!(wide.stepped(KEYBOARD_STEP_PX, widest), wide);
+        assert_eq!(wide.dragged_to(widest, widest), wide);
+        assert_eq!(wide.dragged_to(170.0, widest), wide);
+        // Opening the collapsed column to all the room there is.
+        assert_eq!(wide.toggled().dragged_to(200.0, widest), wide);
+        // A narrower width is the user's choice.
+        assert_eq!(wide.stepped(-KEYBOARD_STEP_PX, widest).width, 144.0);
+        assert_eq!(wide.dragged_to(150.0, widest).width, 150.0);
+        // Squeezed to the minimum, the next step in still collapses.
+        assert_eq!(
+            wide.stepped(-KEYBOARD_STEP_PX, MIN_WIDTH_PX),
+            wide.toggled()
+        );
     }
 
     #[test]
