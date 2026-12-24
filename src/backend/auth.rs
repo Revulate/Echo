@@ -701,6 +701,13 @@ pub(crate) fn credential_generation() -> u64 {
     AUTH_CREDENTIAL_GENERATION.load(Ordering::Acquire)
 }
 
+/// Changes on a login or account switch but not on a token refresh, so it also
+/// identifies the scopes the active login granted.
+#[inline]
+pub(crate) fn account_generation() -> u64 {
+    AUTH_ACCOUNT_GENERATION.load(Ordering::Acquire)
+}
+
 #[inline]
 fn advance_credential_generation() -> u64 {
     AUTH_ACCOUNT_GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -768,7 +775,7 @@ pub(crate) fn capture_irc_credential_fence(access_token: &str) -> Option<IrcCred
     let _commit_guard = AUTH_CREDENTIAL_COMMIT_LOCK.lock_or_recover();
     active_access_token_matches(access_token).then(|| IrcCredentialFence {
         generation: credential_generation(),
-        account_generation: AUTH_ACCOUNT_GENERATION.load(Ordering::Acquire),
+        account_generation: account_generation(),
         normalized_access_token: normalize_oauth_token(access_token).to_string(),
     })
 }
@@ -779,7 +786,7 @@ impl IrcCredentialFence {
     /// socket stays usable, and later logins ask for `current_account_token`.
     #[inline]
     pub(crate) fn account_is_current(&self) -> bool {
-        AUTH_ACCOUNT_GENERATION.load(Ordering::Acquire) == self.account_generation
+        account_generation() == self.account_generation
     }
 
     /// The active account's token as of now, without the `oauth:` prefix, or

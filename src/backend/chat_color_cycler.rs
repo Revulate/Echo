@@ -62,8 +62,8 @@ static LAST_CYCLE_MS: AtomicU64 = AtomicU64::new(0);
 static NEXT_INDEX: AtomicUsize = AtomicUsize::new(0);
 static RAINBOW_STEP: AtomicUsize = AtomicUsize::new(0);
 
-/// The credential generation Twitch refused the color scope for. Requests stop
-/// until a login or account switch replaces it.
+/// The account generation Twitch refused the color scope for. Requests stop
+/// until a login or account switch replaces it; a token refresh adds no scope.
 static SCOPE_REJECTED_GENERATION: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn next_color(mode: ChatColorCycleMode, custom_palette: &[String]) -> String {
@@ -128,8 +128,8 @@ pub fn on_chat_message_sent() {
     {
         return;
     }
-    let credential_generation = crate::backend::auth::credential_generation();
-    if SCOPE_REJECTED_GENERATION.load(Ordering::Relaxed) == credential_generation {
+    let account_generation = crate::backend::auth::account_generation();
+    if SCOPE_REJECTED_GENERATION.load(Ordering::Relaxed) == account_generation {
         return;
     }
 
@@ -180,7 +180,7 @@ pub fn on_chat_message_sent() {
                 let status = response.status();
                 let text = crate::backend::http::error_body(response).await;
                 match crate::backend::auth::missing_scope_advice(status.as_u16(), &text) {
-                    Some(advice) => stop_until_next_login(credential_generation, advice),
+                    Some(advice) => stop_until_next_login(account_generation, advice),
                     None => {
                         crate::log_net!(debug, "Name color cycling was rejected ({})", status)
                     }
@@ -196,10 +196,8 @@ pub fn on_chat_message_sent() {
 }
 
 /// Stop cycling for the login that lacks the scope, telling the user once.
-fn stop_until_next_login(credential_generation: u64, advice: &str) {
-    if SCOPE_REJECTED_GENERATION.swap(credential_generation, Ordering::Relaxed)
-        == credential_generation
-    {
+fn stop_until_next_login(account_generation: u64, advice: &str) {
+    if SCOPE_REJECTED_GENERATION.swap(account_generation, Ordering::Relaxed) == account_generation {
         return;
     }
     crate::log_net!(
