@@ -1,6 +1,7 @@
 //! Echo's command line, and what a second launch asks the running Echo to do.
 
 use crate::utils::channel_input::{is_valid_twitch_login, normalize_channel_input};
+use std::ffi::OsString;
 
 pub const HELP: &str = "\
 Usage: echo [options]
@@ -48,6 +49,25 @@ pub fn parse_options(args: &[String]) -> LaunchOptions {
         }
     }
     LaunchOptions::Run { activate }
+}
+
+/// The arguments for an Echo that takes over from this one: all of `args`
+/// except those that were about this start only, which are the channel to
+/// open and that Windows made it after a crash.
+pub fn arguments_for_relaunch(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut kept = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(argument) = args.next() {
+        match argument.to_str() {
+            Some("-a" | "--activate") => {
+                args.next();
+            }
+            Some(crate::backend::crash_restart::RECOVERY_FLAG) => {}
+            Some(text) if text.starts_with("--activate=") => {}
+            _ => kept.push(argument),
+        }
+    }
+    kept
 }
 
 /// A channel as typed (`name`, `#name`, `t:name` or its web address), or
@@ -182,6 +202,23 @@ mod tests {
         assert_eq!(parse(&["--safe-mode", "--demo", "xqc"]), run(None));
         assert_eq!(parse(&["--help"]), LaunchOptions::Help);
         assert_eq!(parse(&["-a", "xqc", "-h"]), LaunchOptions::Help);
+    }
+
+    #[test]
+    fn a_relaunch_keeps_only_what_was_not_about_one_start() {
+        for (args, kept) in [
+            (&[][..], &[][..]),
+            (&["--crash-recovery"], &[]),
+            (&["--crash-recovery", "--safe-mode"], &["--safe-mode"]),
+            (
+                &["--safe-mode", "-a", "xqc", "--demo"],
+                &["--safe-mode", "--demo"],
+            ),
+            (&["--activate", "xqc", "--activate=xqc"], &[]),
+        ] {
+            let args = args.iter().map(OsString::from);
+            assert_eq!(arguments_for_relaunch(args), kept);
+        }
     }
 
     #[test]

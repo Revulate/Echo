@@ -279,7 +279,9 @@ pub async fn cmd_debug_relaunch_with_logfile(args: &str) -> CommandResult {
     };
 
     let mut command = Command::new(exe);
-    command.args(std::env::args_os().skip(1));
+    command.args(crate::launch::arguments_for_relaunch(
+        std::env::args_os().skip(1),
+    ));
     command.env(ECHO_LOG_FILE_ENV, "1");
     command.env(ECHO_LOG_FILE_PATH_ENV, &log_file_path);
     let forced_rust_log = std::env::var_os("RUST_LOG").is_none();
@@ -305,6 +307,12 @@ pub async fn cmd_debug_relaunch_with_logfile(args: &str) -> CommandResult {
         }
         Err(error) => CommandResult::Error(format!("Failed to start process: {error}")),
     }
+}
+
+/// Whether `/debug-relaunch-with-logfile` started this process. The Echo it
+/// takes over from may still be exiting.
+pub fn is_logfile_relaunch() -> bool {
+    echo_core::env::os_value(ECHO_LOGFILE_RELAUNCH_ENV).is_some()
 }
 
 /// Drop the logging environment a `/debug-relaunch-with-logfile` session set for

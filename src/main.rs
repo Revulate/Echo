@@ -152,7 +152,8 @@ fn main() {
     if !echo_gpui::bench::ui_fixture::single_instance_bypass_enabled()
         && !windows_activation::acquire_single_instance(
             &activation,
-            backend::crash_restart::is_recovery_start(&args),
+            backend::crash_restart::is_recovery_start(&args)
+                || backend::commands::is_logfile_relaunch(),
         )
     {
         return;

@@ -65,8 +65,8 @@ impl CommandResult {
 
 pub use custom::{CommandMessage, expand_command_on_message, expand_custom_command};
 pub use local::{
-    StreamPlayer, launch_stream_player, launch_streamlink_with_toast, strip_logfile_relaunch_env,
-    validate_streamlink_extra_args,
+    StreamPlayer, is_logfile_relaunch, launch_stream_player, launch_streamlink_with_toast,
+    strip_logfile_relaunch_env, validate_streamlink_extra_args,
 };
 
 pub use echo_autocomplete_core::{

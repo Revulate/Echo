@@ -36,19 +36,20 @@ const REQUEST_ID: usize = 0x4543_4831;
 /// How long a second launch waits for a busy Echo to take its request.
 const REQUEST_TIMEOUT_MS: u32 = 5_000;
 
-/// How long a start after a crash waits for the crashed Echo to be gone; its
-/// browser helper can hold the lock open for a moment longer.
-const RECOVERY_WAIT: Duration = Duration::from_secs(10);
+/// How long an Echo that takes over from another waits for that one to be gone;
+/// after a crash its browser helper can hold the lock open for a moment longer.
+const TAKEOVER_WAIT: Duration = Duration::from_secs(10);
 
 /// Returns `false` when another Echo runs, after passing it `request`. A start
-/// that Windows made after a crash (`recovering`) waits for the lock instead,
-/// and leaves an Echo the user started meanwhile alone.
-pub fn acquire_single_instance(request: &ActivationRequest, recovering: bool) -> bool {
+/// that takes over from an Echo that crashed or relaunched itself
+/// (`taking_over`) waits for the lock instead, and leaves an Echo the user
+/// started meanwhile alone.
+pub fn acquire_single_instance(request: &ActivationRequest, taking_over: bool) -> bool {
     let mutex_name = std::ffi::OsStr::new(backend::browser_watching::GUI_INSTANCE_MUTEX_NAME)
         .encode_wide()
         .chain(Some(0))
         .collect::<Vec<_>>();
-    let deadline = Instant::now() + RECOVERY_WAIT;
+    let deadline = Instant::now() + TAKEOVER_WAIT;
     // SAFETY: the name is terminated and the owning handle is retained for process lifetime.
     unsafe {
         loop {
@@ -59,7 +60,7 @@ pub fn acquire_single_instance(request: &ActivationRequest, recovering: bool) ->
                 return true;
             }
             let _ = CloseHandle(handle);
-            if recovering {
+            if taking_over {
                 if Instant::now() >= deadline {
                     return false;
                 }
