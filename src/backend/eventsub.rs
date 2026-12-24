@@ -43,6 +43,7 @@ use super::components::event_notification::{
     TwitchEventType, push_event, update_active_prediction,
 };
 
+mod moderate;
 mod notification;
 
 /// EventSub WebSocket URL with extended keepalive timeout
@@ -315,20 +316,31 @@ const BROADCASTER_EVENTSUB_SPECS: &[SubscriptionSpec] = &[
     },
 ];
 
+/// First, so that a refusal is known before the topics it covers are tried.
+/// Its scopes are checked by [`moderate::is_authorized`].
+const CHANNEL_MODERATE_SPEC: SubscriptionSpec = SubscriptionSpec {
+    sub_type: moderate::CHANNEL_MODERATE,
+    version: "2",
+    condition: SubscriptionCondition::Moderator,
+    scopes: &[],
+    relation: SubscriptionRelation::ModeratorOrBroadcaster,
+};
+
 const MODERATOR_EVENTSUB_SPECS: &[SubscriptionSpec] = &[
+    // Twitch accepts these two only from the broadcaster.
     SubscriptionSpec {
         sub_type: "channel.ban",
         version: "1",
         condition: SubscriptionCondition::Broadcaster,
         scopes: &["channel:moderate"],
-        relation: SubscriptionRelation::ModeratorOrBroadcaster,
+        relation: SubscriptionRelation::Broadcaster,
     },
     SubscriptionSpec {
         sub_type: "channel.unban",
         version: "1",
         condition: SubscriptionCondition::Broadcaster,
         scopes: &["channel:moderate"],
-        relation: SubscriptionRelation::ModeratorOrBroadcaster,
+        relation: SubscriptionRelation::Broadcaster,
     },
     SubscriptionSpec {
         sub_type: "automod.message.hold",
@@ -388,6 +400,34 @@ const MODERATOR_EVENTSUB_SPECS: &[SubscriptionSpec] = &[
     },
 ];
 
+/// The subscriptions an account can use in a channel, in the order to request
+/// them.
+fn selected_specs(
+    is_broadcaster: bool,
+    is_moderator: bool,
+    has_any_scope: impl Fn(&[&str]) -> bool,
+) -> Vec<SubscriptionSpec> {
+    std::iter::once(&CHANNEL_MODERATE_SPEC)
+        .chain(PUBLIC_EVENTSUB_SPECS)
+        .chain(BROADCASTER_EVENTSUB_SPECS)
+        .chain(MODERATOR_EVENTSUB_SPECS)
+        .copied()
+        .filter(|spec| {
+            let relation_allowed = match spec.relation {
+                SubscriptionRelation::Any => true,
+                SubscriptionRelation::Broadcaster => is_broadcaster,
+                SubscriptionRelation::ModeratorOrBroadcaster => is_broadcaster || is_moderator,
+            };
+            relation_allowed
+                && if spec.sub_type == moderate::CHANNEL_MODERATE {
+                    moderate::is_authorized(&has_any_scope)
+                } else {
+                    has_any_scope(spec.scopes)
+                }
+        })
+        .collect()
+}
+
 /// Used to suppress stream-live notifications during the configured startup grace period.
 static EVENTSUB_NOTIFICATION_START_MS: LazyLock<u64> = LazyLock::new(crate::utils::unix_now_ms);
 
@@ -412,6 +452,8 @@ struct EventSubMessage {
 struct Metadata {
     message_id: String,
     message_type: String,
+    #[serde(default)]
+    message_timestamp: String,
 }
 
 /// Session welcome payload
@@ -1227,7 +1269,8 @@ impl EventSubClient {
                 let payload: NotificationPayload = serde_json::from_value(msg.payload)
                     .map_err(|e| format!("Failed to parse notification: {}", e))?;
 
-                self.handle_notification(&payload).await?;
+                self.handle_notification(&payload, &msg.metadata.message_timestamp)
+                    .await?;
             }
 
             message_type::SESSION_RECONNECT => {
@@ -1438,22 +1481,43 @@ impl EventSubClient {
     }
 
     /// Handle notification event
-    async fn handle_notification(&self, payload: &NotificationPayload) -> Result<(), String> {
+    async fn handle_notification(
+        &self,
+        payload: &NotificationPayload,
+        sent_at: &str,
+    ) -> Result<(), String> {
         if self.handle_channel_status_notification(payload) {
             return Ok(());
         }
 
-        let Some(event) =
-            notification::parse_notification(&payload.subscription.sub_type, &payload.event)
-        else {
-            crate::log_net!(
-                debug,
-                "Unhandled event type: {}",
-                payload.subscription.sub_type
-            );
-            return Ok(());
+        let event = if payload.subscription.sub_type == moderate::CHANNEL_MODERATE {
+            match moderate::parse(&payload.event, sent_at)? {
+                Some(moderate::ModerateNotification::Event(event)) => event,
+                Some(moderate::ModerateNotification::Report(report)) => {
+                    if subscription_is_desired(&report.channel, None) {
+                        crate::log_net!(info, "Event: {:?} in #{}", report.kind, report.channel);
+                        notification::surface_moderation_report(&report);
+                    }
+                    return Ok(());
+                }
+                None => {
+                    crate::log_net!(debug, "Unhandled moderation action");
+                    return Ok(());
+                }
+            }
+        } else {
+            let Some(event) =
+                notification::parse_notification(&payload.subscription.sub_type, &payload.event)
+            else {
+                crate::log_net!(
+                    debug,
+                    "Unhandled event type: {}",
+                    payload.subscription.sub_type
+                );
+                return Ok(());
+            };
+            event?
         };
-        let event = event?;
 
         if !subscription_is_desired(&event.channel, None) {
             crate::log_net!(
@@ -1465,11 +1529,8 @@ impl EventSubClient {
         }
 
         if matches!(event.event_type, TwitchEventType::Unban)
-            && let Some(user_id) = payload
-                .event
-                .get("user_id")
-                .and_then(|value| value.as_str())
-                .filter(|id| !id.is_empty())
+            && event.source_channel.is_none()
+            && let Some(user_id) = event.user_id.as_deref()
         {
             crate::backend::irc::room_state::clear_send_restriction_for_user(
                 &event.channel,
@@ -1661,20 +1722,13 @@ impl EventSubClient {
             return Ok(SubscriptionAttemptOutcome::Complete);
         }
 
-        let subscription_types: Vec<_> = PUBLIC_EVENTSUB_SPECS
+        let subscription_types = selected_specs(is_broadcaster, is_moderator, |scopes| {
+            authorization.has_any_scope(scopes)
+        });
+        let moderate_selected = subscription_types
             .iter()
-            .chain(BROADCASTER_EVENTSUB_SPECS)
-            .chain(MODERATOR_EVENTSUB_SPECS)
-            .copied()
-            .filter(|spec| {
-                let relation_allowed = match spec.relation {
-                    SubscriptionRelation::Any => true,
-                    SubscriptionRelation::Broadcaster => is_broadcaster,
-                    SubscriptionRelation::ModeratorOrBroadcaster => is_broadcaster || is_moderator,
-                };
-                relation_allowed && authorization.has_any_scope(spec.scopes)
-            })
-            .collect();
+            .any(|spec| spec.sub_type == moderate::CHANNEL_MODERATE);
+        let moderate_key = format!("{broadcaster_user_id}:{}", moderate::CHANNEL_MODERATE);
 
         crate::log_net!(
             debug,
@@ -1716,7 +1770,10 @@ impl EventSubClient {
 
             {
                 let forbidden = self.forbidden_subs.read_or_recover();
-                if forbidden.contains(&sub_key) {
+                let covered = moderate_selected
+                    && moderate::covers(sub_type)
+                    && !forbidden.contains(&moderate_key);
+                if covered || forbidden.contains(&sub_key) {
                     continue;
                 }
             }
@@ -2881,5 +2938,95 @@ fn requeue_desired_subscriptions() {
             added,
             pending.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    /// The scopes moderation needs that a login from an older release has.
+    const OLDER_SCOPES: &[&str] = &[
+        "channel:moderate",
+        "moderation:read",
+        "channel:read:vips",
+        "moderator:manage:automod",
+        "moderator:manage:banned_users",
+        "moderator:manage:chat_messages",
+        "moderator:manage:chat_settings",
+        "moderator:manage:shield_mode",
+        "moderator:manage:warnings",
+        "moderator:read:suspicious_users",
+    ];
+    const ADDED_SCOPES: &[&str] = &[
+        "moderator:read:blocked_terms",
+        "moderator:read:moderators",
+        "moderator:read:unban_requests",
+        "moderator:read:vips",
+    ];
+
+    fn selected(
+        is_broadcaster: bool,
+        is_moderator: bool,
+        granted: &[&[&str]],
+    ) -> Vec<&'static str> {
+        selected_specs(is_broadcaster, is_moderator, |scopes| {
+            scopes.is_empty()
+                || scopes
+                    .iter()
+                    .any(|scope| granted.iter().any(|set| set.contains(scope)))
+        })
+        .into_iter()
+        .map(|spec| spec.sub_type)
+        .collect()
+    }
+
+    #[test]
+    fn channel_moderate_needs_mod_rights_and_every_scope_group() {
+        let has = |types: &[&str], sub_type: &str| types.contains(&sub_type);
+        let full = [OLDER_SCOPES, ADDED_SCOPES];
+
+        for (broadcaster, moderator) in [(true, false), (false, true)] {
+            let types = selected(broadcaster, moderator, &full);
+            assert_eq!(types[0], "channel.moderate");
+            let older = selected(broadcaster, moderator, &full[..1]);
+            assert!(!has(&older, "channel.moderate"));
+            assert!(has(&older, "channel.warning.send"));
+            // Twitch refuses these to anyone but the broadcaster.
+            for sub_type in ["channel.ban", "channel.unban"] {
+                assert_eq!(has(&older, sub_type), broadcaster);
+            }
+        }
+        for missing in 0..ADDED_SCOPES.len() {
+            let mut some = ADDED_SCOPES.to_vec();
+            some.remove(missing);
+            assert!(!has(
+                &selected(false, true, &[OLDER_SCOPES, &some]),
+                "channel.moderate"
+            ));
+        }
+
+        let viewer = selected(false, false, &full);
+        assert_eq!(viewer.len(), PUBLIC_EVENTSUB_SPECS.len());
+    }
+
+    #[test]
+    fn channel_moderate_replaces_only_the_topics_it_reports() {
+        let types = selected(true, false, &[OLDER_SCOPES, ADDED_SCOPES]);
+        let covered: Vec<_> = types
+            .iter()
+            .copied()
+            .filter(|sub_type| moderate::covers(sub_type))
+            .collect();
+        assert_eq!(covered.len(), 7);
+        for kept in [
+            "channel.warning.acknowledge",
+            "channel.shield_mode.begin",
+            "automod.message.hold",
+            "channel.suspicious_user.message",
+        ] {
+            assert!(types.contains(&kept) && !moderate::covers(kept), "{kept}");
+        }
     }
 }

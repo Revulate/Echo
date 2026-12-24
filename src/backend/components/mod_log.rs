@@ -93,6 +93,15 @@ impl ModAction {
         self
     }
 
+    /// Show the Shared Chat partner channel the action happened in, while
+    /// still matching other reports made for this channel.
+    pub fn in_source_channel(mut self, source_channel: Option<&str>) -> Self {
+        if let Some(source_channel) = source_channel {
+            self.channel = source_channel.to_string();
+        }
+        self
+    }
+
     pub fn with_timeout_secs(mut self, timeout_secs: Option<u64>) -> Self {
         self.timeout_secs = timeout_secs;
         self

@@ -43,13 +43,18 @@ flowchart TD
     anonymous mode, history loading, emote loading, retokenizing, self state,
     system rows, chatters, activity and blocked-user visibility.
     `message_rules.rs` there evaluates filters and highlight rules for live
-    chat, history and `/fakemsg` alike. `format.rs` holds the
+    chat, history and `/fakemsg` alike. `moderation_rows.rs` there keeps one
+    row per moderation action: IRC and EventSub both report bans, timeouts,
+    clears and deletions, in either order, and only EventSub names the
+    moderator. `format.rs` holds the
     text helpers shared by ingestion, history and chat replay;
     `join_scheduler.rs` paces JOINs process-wide; `room_state.rs` and
     `user_colors.rs` keep per-channel and per-user state.
   - `twitch_api.rs` (Helix) with typed failures in `api_error.rs`;
     `eventsub.rs` (the EventSub WebSocket client) with payload decoding and
-    the surfacing policy in `eventsub/notification.rs`.
+    the surfacing policy in `eventsub/notification.rs`. `eventsub/moderate.rs`
+    decodes `channel.moderate`, which needs scopes older logins lack; without
+    them the narrower topics it covers are requested instead.
     `live_alerts.rs` polls Helix for the channels on the go-live alert list,
     open or not, only while that list has entries.
     `notifications.rs` shows desktop notifications from its own thread. On

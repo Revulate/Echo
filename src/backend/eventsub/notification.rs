@@ -5,11 +5,13 @@ use serde::Deserialize;
 
 use super::EVENTSUB_NOTIFICATION_START_MS;
 use crate::backend::components::event_notification::{
-    PredictionOutcomeSnapshot, TwitchEvent, TwitchEventType,
+    PredictionOutcomeSnapshot, TwitchEvent, TwitchEventType, push_event,
 };
 use crate::backend::components::mod_log::{
     ModAction, ModActionSource, ModActionType, add_mod_action,
 };
+use crate::backend::event_text::{TwitchEventTextPrivacy, format_twitch_event_text};
+use crate::backend::irc::{ModerationKind, ModerationReport};
 use crate::backend::sound_events::sound_for_twitch_event_type;
 use crate::backend::sounds::SOUND_STORE;
 
@@ -182,6 +184,8 @@ struct BanEvent {
 /// Unban event
 #[derive(Debug, Deserialize)]
 struct UnbanEvent {
+    #[serde(default)]
+    user_id: String,
     user_name: String,
     #[serde(default)]
     user_login: String,
@@ -654,6 +658,7 @@ fn parse_unban_event(event: &serde_json::Value) -> Result<TwitchEvent, String> {
     Ok(TwitchEvent {
         event_type: TwitchEventType::Unban,
         channel: e.broadcaster_user_login,
+        user_id: (!e.user_id.is_empty()).then_some(e.user_id),
         user_name: Some(e.user_name),
         user_login: (!e.user_login.is_empty()).then_some(e.user_login),
         moderator_name: Some(e.moderator_user_name),
@@ -934,7 +939,9 @@ pub(super) fn should_surface_event(event: &TwitchEvent) -> bool {
 /// ban/timeout CLEARCHATs reach all chatters, while the matching EventSub families
 /// only reach moderators and broadcasters, so inserting them would show elevated
 /// users a second copy of every ban and timeout. Unban has no CLEARCHAT counterpart,
-/// so EventSub still owns that row (the moderator attribution survives in the mod log).
+/// so EventSub still owns that row. A login that can use `channel.moderate` gets its
+/// bans and timeouts through [`surface_moderation_report`] instead, which adds the
+/// moderator to the IRC row.
 pub(super) fn should_insert_event_message(event: &TwitchEvent) -> bool {
     matches!(
         event.event_type,
@@ -967,10 +974,35 @@ pub(super) fn should_insert_event_message(event: &TwitchEvent) -> bool {
     )
 }
 
+/// Show and log an action that IRC announces as well. Activity lists bans only
+/// for the user's own channel: a busy moderated channel would push the AutoMod
+/// holds waiting there out of its history.
+pub(super) fn surface_moderation_report(report: &ModerationReport) {
+    let is_permanent = report.kind == ModerationKind::Ban;
+    if (is_permanent || report.kind == ModerationKind::Timeout)
+        && crate::backend::settings::get_username_lowercase().eq_ignore_ascii_case(&report.channel)
+    {
+        push_event(TwitchEvent {
+            event_type: TwitchEventType::Ban,
+            channel: report.channel.clone(),
+            user_name: Some(report.target_login.clone()),
+            user_login: Some(report.target_login.clone()),
+            moderator_name: Some(report.moderator_name.clone()),
+            reason: Some(report.reason.clone()),
+            is_permanent,
+            source_channel: report.source_channel.clone(),
+            ..Default::default()
+        });
+    }
+    crate::backend::irc::apply_eventsub_moderation(report);
+}
+
 pub(super) fn record_mod_log_event(event: &TwitchEvent) {
-    let Some((action_type, details)) = event_mod_log_details(event) else {
+    let Some(action_type) = mod_log_type(event) else {
         return;
     };
+    // The log masks its own entries in streamer mode.
+    let details = format_twitch_event_text(event, TwitchEventTextPrivacy::default());
 
     add_mod_action(
         ModAction::new(
@@ -983,74 +1015,33 @@ pub(super) fn record_mod_log_event(event: &TwitchEvent) {
             event.channel.as_str(),
             details,
             crate::utils::unix_now_ms() as i64,
-        ),
+        )
+        .in_source_channel(event.source_channel.as_deref()),
         ModActionSource::EventSub,
     );
 }
 
-fn event_mod_log_details(event: &TwitchEvent) -> Option<(ModActionType, String)> {
-    let username = event.user_name.as_deref().unwrap_or("unknown user");
-    let moderator = event.moderator_name.as_deref().unwrap_or("A moderator");
-    let reason = event
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|reason| !reason.is_empty())
-        .map(|reason| format!(": {reason}"))
-        .unwrap_or_default();
-
-    match event.event_type {
-        TwitchEventType::Ban if event.is_permanent => Some((
-            ModActionType::Ban,
-            format!("{username} was banned by {moderator}{reason}"),
-        )),
-        TwitchEventType::Ban => Some((
-            ModActionType::Timeout,
-            format!("{username} was timed out by {moderator}{reason}"),
-        )),
-        TwitchEventType::Unban => Some((
-            ModActionType::Unban,
-            format!("{username} was unbanned by {moderator}"),
-        )),
-        TwitchEventType::VipAdd => {
-            Some((ModActionType::Vip, format!("{username} was made a VIP.")))
+fn mod_log_type(event: &TwitchEvent) -> Option<ModActionType> {
+    Some(match event.event_type {
+        TwitchEventType::Ban if event.is_permanent => ModActionType::Ban,
+        TwitchEventType::Ban => ModActionType::Timeout,
+        TwitchEventType::Unban => ModActionType::Unban,
+        TwitchEventType::VipAdd => ModActionType::Vip,
+        TwitchEventType::VipRemove => ModActionType::Unvip,
+        TwitchEventType::ModeratorAdd => ModActionType::Mod,
+        TwitchEventType::ModeratorRemove => ModActionType::Unmod,
+        TwitchEventType::WarningAcknowledge | TwitchEventType::WarningSend => {
+            ModActionType::Warning
         }
-        TwitchEventType::VipRemove => Some((
-            ModActionType::Unvip,
-            format!("{username} is no longer a VIP."),
-        )),
-        TwitchEventType::ModeratorAdd => Some((
-            ModActionType::Mod,
-            format!("{username} was added as a moderator."),
-        )),
-        TwitchEventType::ModeratorRemove => Some((
-            ModActionType::Unmod,
-            format!("{username} is no longer a moderator."),
-        )),
-        TwitchEventType::WarningAcknowledge => Some((
-            ModActionType::Warning,
-            format!("{username} acknowledged a warning."),
-        )),
-        TwitchEventType::WarningSend => Some((
-            ModActionType::Warning,
-            format!("{username} was warned by {moderator}{reason}"),
-        )),
-        TwitchEventType::ShieldModeBegin => Some((
-            ModActionType::ShieldEnable,
-            format!("Shield Mode was activated by {moderator}."),
-        )),
-        TwitchEventType::ShieldModeEnd => Some((
-            ModActionType::ShieldDisable,
-            format!("Shield Mode was deactivated by {moderator}."),
-        )),
-        _ => None,
-    }
+        TwitchEventType::ShieldModeBegin => ModActionType::ShieldEnable,
+        TwitchEventType::ShieldModeEnd => ModActionType::ShieldDisable,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::event_text::{TwitchEventTextPrivacy, format_twitch_event_text};
     use core::prelude::v1::test;
 
     fn automod_event(sub_type: &str, details: serde_json::Value) -> TwitchEvent {

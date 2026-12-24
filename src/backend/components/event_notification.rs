@@ -82,6 +82,8 @@ pub struct TwitchEvent {
     pub user_input: Option<String>,
     pub message_id: Option<String>,
     pub moderator_name: Option<String>,
+    /// The Shared Chat partner channel a moderation action happened in.
+    pub source_channel: Option<String>,
     pub reason: Option<String>,
     pub status: Option<String>,
     pub event_title: Option<String>,
@@ -119,6 +121,7 @@ impl Default for TwitchEvent {
             user_input: None,
             message_id: None,
             moderator_name: None,
+            source_channel: None,
             reason: None,
             status: None,
             event_title: None,

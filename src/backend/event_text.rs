@@ -122,7 +122,17 @@ pub fn format_twitch_event_text(event: &TwitchEvent, privacy: TwitchEventTextPri
             }
 
             let mod_name = event.moderator_name.as_deref().unwrap_or("A moderator");
-            format!("{} was unbanned by {}", user, mod_name)
+            let place = event
+                .source_channel
+                .as_deref()
+                .map(|channel| format!(" in #{channel}"))
+                .unwrap_or_default();
+            // One event type covers both ways a user may chat again.
+            if event.status.as_deref() == Some("untimeout") {
+                format!("{user} had their timeout removed by {mod_name}{place}")
+            } else {
+                format!("{user} was unbanned by {mod_name}{place}")
+            }
         }
         TwitchEventType::AutomodMessageHold => {
             if privacy.hide_automod_terms {
@@ -187,11 +197,7 @@ pub fn format_twitch_event_text(event: &TwitchEvent, privacy: TwitchEventTextPri
                 .as_deref()
                 .map(humanize_status)
                 .unwrap_or_else(|| "updated".to_string());
-            let moderator = event
-                .moderator_name
-                .as_deref()
-                .map(|moderator| format!(" by {moderator}"))
-                .unwrap_or_default();
+            let moderator = moderator_suffix(event);
             format!(
                 "{} suspicious-user status changed to {}{}",
                 user, status, moderator
@@ -270,28 +276,31 @@ pub fn format_twitch_event_text(event: &TwitchEvent, privacy: TwitchEventTextPri
             if privacy.hide_mod_actions {
                 "A user was added as a VIP.".to_string()
             } else {
-                format!("{} was made a VIP.", user)
+                format!("{user} was made a VIP{}.", moderator_suffix(event))
             }
         }
         TwitchEventType::VipRemove => {
             if privacy.hide_mod_actions {
                 "A user was removed as a VIP.".to_string()
             } else {
-                format!("{} is no longer a VIP.", user)
+                format!("{user} is no longer a VIP{}.", removal_suffix(event))
             }
         }
         TwitchEventType::ModeratorAdd => {
             if privacy.hide_mod_actions {
                 "A user was added as a moderator.".to_string()
             } else {
-                format!("{} was added as a moderator.", user)
+                format!(
+                    "{user} was added as a moderator{}.",
+                    moderator_suffix(event)
+                )
             }
         }
         TwitchEventType::ModeratorRemove => {
             if privacy.hide_mod_actions {
                 "A user was removed as a moderator.".to_string()
             } else {
-                format!("{} is no longer a moderator.", user)
+                format!("{user} is no longer a moderator{}.", removal_suffix(event))
             }
         }
         TwitchEventType::WarningAcknowledge => {
@@ -306,11 +315,7 @@ pub fn format_twitch_event_text(event: &TwitchEvent, privacy: TwitchEventTextPri
                 return "A user was warned.".to_string();
             }
 
-            let moderator = event
-                .moderator_name
-                .as_deref()
-                .map(|moderator| format!(" by {moderator}"))
-                .unwrap_or_default();
+            let moderator = moderator_suffix(event);
             let reason = reason_suffix(event.reason.as_deref());
             format!("{} was warned{}{}", user, moderator, reason)
         }
@@ -318,11 +323,7 @@ pub fn format_twitch_event_text(event: &TwitchEvent, privacy: TwitchEventTextPri
             if privacy.hide_mod_actions {
                 "Shield Mode was activated.".to_string()
             } else {
-                let moderator = event
-                    .moderator_name
-                    .as_deref()
-                    .map(|moderator| format!(" by {moderator}"))
-                    .unwrap_or_default();
+                let moderator = moderator_suffix(event);
                 format!("Shield Mode was activated{}.", moderator)
             }
         }
@@ -330,11 +331,7 @@ pub fn format_twitch_event_text(event: &TwitchEvent, privacy: TwitchEventTextPri
             if privacy.hide_mod_actions {
                 "Shield Mode was deactivated.".to_string()
             } else {
-                let moderator = event
-                    .moderator_name
-                    .as_deref()
-                    .map(|moderator| format!(" by {moderator}"))
-                    .unwrap_or_default();
+                let moderator = moderator_suffix(event);
                 format!("Shield Mode was deactivated{}.", moderator)
             }
         }
@@ -355,6 +352,24 @@ pub(super) fn append_event_detail(mut text: String, detail: Option<&str>) -> Str
         text.push_str(detail);
     }
     text
+}
+
+/// Who took the action, when the event says so.
+fn moderator_suffix(event: &TwitchEvent) -> String {
+    event
+        .moderator_name
+        .as_deref()
+        .map(|moderator| format!(" by {moderator}"))
+        .unwrap_or_default()
+}
+
+/// [`moderator_suffix`] for a sentence about what the user no longer is.
+fn removal_suffix(event: &TwitchEvent) -> String {
+    event
+        .moderator_name
+        .as_deref()
+        .map(|moderator| format!(" (removed by {moderator})"))
+        .unwrap_or_default()
 }
 
 fn trimmed(value: Option<&str>) -> Option<&str> {

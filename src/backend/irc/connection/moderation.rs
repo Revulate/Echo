@@ -37,28 +37,21 @@ pub(super) fn process_clearchat_message(msg: twitch_irc::message::ClearChatMessa
     let display_text = moderation_system_message_text(&text, &streamer_text);
 
     crate::log_irc!(info, "Mod: {}: {}", msg.channel_login, text);
-    if let ClearChatAction::UserTimedOut {
-        user_login,
-        timeout_length,
-        ..
-    } = &msg.action
-    {
-        add_timeout_system_message(
-            &msg.channel_login,
-            user_login,
-            timeout_length.as_secs(),
-            &streamer_text,
-        );
-    } else {
-        add_moderation_system_message(
-            &msg.channel_login,
-            &display_text,
-            &target_user,
-            moderation_action_filter_label(&msg.action),
-            "",
-            "",
-        );
-    }
+    let (kind, timeout_secs) = match &msg.action {
+        ClearChatAction::UserBanned { .. } => (ModerationKind::Ban, None),
+        ClearChatAction::UserTimedOut { timeout_length, .. } => {
+            (ModerationKind::Timeout, Some(timeout_length.as_secs()))
+        }
+        ClearChatAction::ChatCleared => (ModerationKind::Clear, None),
+    };
+    report_moderation_action(
+        &ModerationReport {
+            target_login: deleted_sender.unwrap_or_default().to_string(),
+            timeout_secs,
+            ..ModerationReport::new(kind, msg.channel_login.as_str())
+        },
+        ModActionSource::Irc,
+    );
 
     if let Some(target_user_id) = msg.source.tags.0.get("target-user-id") {
         match &msg.action {
@@ -91,16 +84,9 @@ pub(super) fn process_clearchat_message(msg: twitch_irc::message::ClearChatMessa
         }
     }
 
-    let (action_type, timeout_secs) = match &msg.action {
-        ClearChatAction::UserBanned { .. } => (ModActionType::Ban, None),
-        ClearChatAction::UserTimedOut { timeout_length, .. } => {
-            (ModActionType::Timeout, Some(timeout_length.as_secs()))
-        }
-        ClearChatAction::ChatCleared => (ModActionType::Clear, None),
-    };
     add_mod_action(
         ModAction::new(
-            action_type,
+            kind.mod_log_type(),
             target_user,
             msg.channel_login.as_str(),
             display_text,
@@ -134,13 +120,17 @@ pub(super) fn process_clearmsg_message(msg: twitch_irc::message::ClearMsgMessage
         text,
         msg.message_id
     );
-    add_moderation_system_message(
-        &msg.channel_login,
-        &display_text,
-        &msg.sender_login,
-        "delete",
-        "",
-        "",
+    report_moderation_action(
+        &ModerationReport {
+            target_login: msg.sender_login.clone(),
+            message_id: msg.message_id.clone(),
+            deleted_text: original_message
+                .as_ref()
+                .map(|original| original.content.to_string())
+                .unwrap_or_default(),
+            ..ModerationReport::new(ModerationKind::Delete, msg.channel_login.as_str())
+        },
+        ModActionSource::Irc,
     );
 
     add_mod_action(
@@ -199,16 +189,6 @@ pub(super) fn moderation_system_message_text(text: &str, streamer_text: &str) ->
     }
 }
 
-pub(super) fn moderation_action_filter_label(
-    action: &twitch_irc::message::ClearChatAction,
-) -> &'static str {
-    match action {
-        twitch_irc::message::ClearChatAction::UserBanned { .. } => "ban",
-        twitch_irc::message::ClearChatAction::UserTimedOut { .. } => "timeout",
-        twitch_irc::message::ClearChatAction::ChatCleared => "clear",
-    }
-}
-
 /// Compact duration: "10m", "1d", "1h 30m".
 pub(super) fn format_timeout_duration(total_seconds: u64) -> String {
     const UNITS: [(u64, &str); 4] = [(86_400, "d"), (3_600, "h"), (60, "m"), (1, "s")];
@@ -226,169 +206,6 @@ pub(super) fn format_timeout_duration(total_seconds: u64) -> String {
     } else {
         parts.join(" ")
     }
-}
-
-pub(super) fn timeout_row_text(
-    user_login: &str,
-    seconds: u64,
-    streamer_text: &str,
-    count: u32,
-) -> String {
-    let text = format!(
-        "{} timed out for {}",
-        user_login,
-        format_timeout_duration(seconds)
-    );
-    let text = moderation_system_message_text(&text, streamer_text);
-    if count > 1 {
-        format!("{text} ({count} times)")
-    } else {
-        text
-    }
-}
-
-/// Repeated timeouts of one user within this window and row distance merge
-/// into one row.
-pub(super) const TIMEOUT_STACK_WINDOW_MS: i64 = 5_000;
-pub(super) const TIMEOUT_STACK_RECENT_ROWS: usize = 20;
-
-pub(super) struct RecentTimeoutRow {
-    pub(super) row_id: String,
-    pub(super) count: u32,
-    pub(super) at_ms: i64,
-}
-
-pub(super) static RECENT_TIMEOUT_ROWS: LazyLock<
-    Mutex<HashMap<(String, String), RecentTimeoutRow>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub(super) fn add_timeout_system_message(
-    channel: &str,
-    user_login: &str,
-    seconds: u64,
-    streamer_text: &str,
-) {
-    let channel_key = channel.to_lowercase();
-    let now_ms = Utc::now().timestamp_millis();
-    let key = (channel_key.clone(), user_login.to_lowercase());
-
-    let mut recent = RECENT_TIMEOUT_ROWS.lock();
-    recent.retain(|_, row| now_ms.saturating_sub(row.at_ms) <= TIMEOUT_STACK_WINDOW_MS);
-    if crate::backend::settings::get_stack_timeout_notices()
-        && let Some(row) = recent.get_mut(&key)
-    {
-        let count = row.count.saturating_add(1);
-        let text = timeout_row_text(user_login, seconds, streamer_text, count);
-        let verdict = moderation_row_filter_verdict(channel, &text, user_login, "timeout", "", "");
-        let visibility_commit = crate::backend::blocked_users::visibility_commit_guard();
-        let updated = CHAT_MESSAGES
-            .get_mut(&channel_key)
-            .is_some_and(|mut buffer| {
-                if !buffer
-                    .iter_recent(TIMEOUT_STACK_RECENT_ROWS)
-                    .any(|message| message.id.as_ref() == row.row_id)
-                {
-                    return false;
-                }
-                match &verdict {
-                    None => buffer.remove_by_id(&row.row_id),
-                    Some(highlight_type) => buffer.update_by_id(&row.row_id, |message| {
-                        let slots = vec![MessageSlot::text(text.as_str())];
-                        message.structure_hash = compute_structure_hash(&slots);
-                        message.slots = slots.into();
-                        message.content = Arc::from(text.as_str());
-                        message.flags.highlight_type = highlight_type.clone();
-                    }),
-                }
-            });
-        drop(visibility_commit);
-        if updated {
-            row.count = count;
-            row.at_ms = now_ms;
-            let row_id: Arc<str> = Arc::from(row.row_id.as_str());
-            if verdict.is_none() {
-                recent.remove(&key);
-            }
-            drop(recent);
-            crate::components::chat::canvas_renderer::global_layout_cache::clear_layouts_for_messages(
-                &HashSet::from([row_id]),
-            );
-            crate::backend::history_cache::schedule_visible_channel_history_persist(&channel_key);
-            bump_chat_version();
-            crate::backend::observers::get_observer_registry().notify(
-                &channel_key,
-                crate::backend::observers::ChannelEvent::MessagesRetokenized,
-            );
-            return;
-        }
-    }
-
-    let row_id = Uuid::new_v4().to_string();
-    recent.insert(
-        key,
-        RecentTimeoutRow {
-            row_id: row_id.clone(),
-            count: 1,
-            at_ms: now_ms,
-        },
-    );
-    drop(recent);
-    add_moderation_system_message_with_id(
-        channel,
-        &timeout_row_text(user_login, seconds, streamer_text, 1),
-        user_login,
-        "timeout",
-        "",
-        "",
-        Some(row_id),
-    );
-}
-
-pub(super) fn add_moderation_system_message(
-    channel: &str,
-    text: &str,
-    author_login: &str,
-    event_action: &str,
-    moderator_login: &str,
-    event_reason: &str,
-) {
-    add_moderation_system_message_with_id(
-        channel,
-        text,
-        author_login,
-        event_action,
-        moderator_login,
-        event_reason,
-        None,
-    );
-}
-
-pub(super) fn add_moderation_system_message_with_id(
-    channel: &str,
-    text: &str,
-    author_login: &str,
-    event_action: &str,
-    moderator_login: &str,
-    event_reason: &str,
-    row_id: Option<String>,
-) {
-    let Some(highlight_type) = moderation_row_filter_verdict(
-        channel,
-        text,
-        author_login,
-        event_action,
-        moderator_login,
-        event_reason,
-    ) else {
-        crate::log_irc!(debug, "Filter: Hiding moderation system row in {}", channel);
-        return;
-    };
-    add_system_row(SystemRow {
-        highlight: highlight_type,
-        id: row_id,
-        target_user: (!author_login.trim().is_empty()).then_some(author_login),
-        ..SystemRow::new(channel, text, SystemMessageType::Info)
-    });
 }
 
 /// Whether the user's settings leave out the row for `event_action`.

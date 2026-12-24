@@ -65,6 +65,7 @@ mod types {
         pub reward_cost: Option<u32>,
         pub user_input: Option<String>,
         pub moderator_name: Option<String>,
+        pub source_channel: Option<String>,
         pub reason: Option<String>,
         pub status: Option<String>,
         pub event_title: Option<String>,
@@ -87,6 +88,7 @@ mod types {
                 reward_cost: None,
                 user_input: None,
                 moderator_name: None,
+                source_channel: None,
                 reason: None,
                 status: None,
                 event_title: None,
@@ -328,6 +330,30 @@ fn main() {
         },
         "Moderator",
         "FormerMod is no longer a moderator.",
+    );
+    assert_case(
+        "moderator_remove_named",
+        TwitchEvent {
+            event_type: TwitchEventType::ModeratorRemove,
+            user_name: Some("FormerMod".to_string()),
+            moderator_name: Some("HeadMod".to_string()),
+            ..Default::default()
+        },
+        "Moderator",
+        "FormerMod is no longer a moderator (removed by HeadMod).",
+    );
+    assert_case(
+        "untimeout_in_shared_chat",
+        TwitchEvent {
+            event_type: TwitchEventType::Unban,
+            user_name: Some("Viewer".to_string()),
+            moderator_name: Some("ModUser".to_string()),
+            source_channel: Some("partner".to_string()),
+            status: Some("untimeout".to_string()),
+            ..Default::default()
+        },
+        "Moderation",
+        "Viewer had their timeout removed by ModUser in #partner",
     );
     assert_case(
         "warning_send",
