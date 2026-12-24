@@ -917,6 +917,15 @@ impl AuthenticatedUserResource {
     pub(crate) fn commit_if_current<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
         self.fence.commit_if_current(commit)
     }
+
+    /// The active credentials when they still belong to this user, so that a
+    /// token renewed since the capture is not taken for an account change.
+    /// After a real account change this is `self`, which is no longer current.
+    pub(crate) fn renewed(&self) -> Self {
+        capture_authenticated_user_resource()
+            .filter(|active| active.user_id == self.user_id)
+            .unwrap_or_else(|| self.clone())
+    }
 }
 
 /// Polling stops: the attempt was superseded, or failed and its error was

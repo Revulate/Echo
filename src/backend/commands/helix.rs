@@ -3609,7 +3609,8 @@ enum PinChange {
 }
 
 /// PUT, PATCH or DELETE /helix/chat/pins, then reload the channel's pin.
-/// Requires moderator:manage:chat_messages.
+/// Requires moderator:manage:chat_messages. A request made just before this one
+/// can have renewed the token `auth` holds, so the active one is used.
 async fn send_pin_request(
     change: PinChange,
     channel: &str,
@@ -3621,7 +3622,7 @@ async fn send_pin_request(
         broadcaster_id,
         user_id: moderator_id,
         token,
-    } = match helix_moderation_context_with_auth(channel, auth).await {
+    } = match helix_moderation_context_with_auth(channel, &auth.renewed()).await {
         Ok(context) => context,
         Err(error) => return CommandResult::Error(error),
     };
@@ -3647,7 +3648,7 @@ async fn send_pin_request(
         && response
             .as_ref()
             .is_ok_and(|resp| resp.status() == reqwest::StatusCode::CONFLICT);
-    if already_pinned && auth.is_current() {
+    if already_pinned && auth.renewed().is_current() {
         response = send(PinChange::Update).await;
     }
 

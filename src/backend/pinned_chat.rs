@@ -6,8 +6,8 @@
 //! moderator scope. `commands/helix.rs` sends pin changes and then calls
 //! [`reload`].
 
-use crate::backend::constants::CLIENT_ID;
 use crate::backend::lock_utils::MutexExt;
+use crate::backend::twitch_api::{HelixAuthExt, TWITCH_HTTP_CLIENT, send_helix_idempotent};
 use dashmap::DashMap;
 use serde::Deserialize;
 use std::collections::{HashSet, VecDeque};
@@ -212,22 +212,40 @@ pub fn reload(channel: &str) {
     crate::backend::bridge::RUNTIME.spawn(load_and_publish(channel, resource));
 }
 
-/// Ask Twitch for the channel's pin, bypassing the cache.
+/// Ask Twitch for the channel's pin, bypassing the cache. An expired session is
+/// renewed, which makes `resource` stale: see `AuthenticatedUserResource::renewed`.
 pub(crate) async fn fetch_current(
     channel: &str,
     resource: &crate::backend::auth::AuthenticatedUserResource,
 ) -> Result<Option<PinnedChatMessage>, String> {
     let channel = normalize_channel(channel).ok_or("No channel is selected.")?;
-    fetch_channel_pin(&channel, resource)
-        .await
-        .map_err(|error| match error {
-            PinnedChatFetchError::Unauthorized => {
-                "Only the broadcaster and moderators can see the pinned message.".to_string()
-            }
-            PinnedChatFetchError::Transient(error) => {
-                format!("Could not load the pinned message: {error}")
-            }
+    let pinned = async {
+        let broadcaster_id = broadcaster_id(&channel, resource).await?;
+        let response = send_helix_idempotent(&resource.access_token, |token| {
+            pin_request(&broadcaster_id, &resource.user_id, token)
         })
+        .await;
+        read_pin(response).await
+    };
+    pinned.await.map_err(current_pin_error)
+}
+
+/// Why the user's own request for the current pin failed.
+fn current_pin_error(error: PinnedChatFetchError) -> String {
+    let reason = match error {
+        PinnedChatFetchError::Rejected {
+            status: reqwest::StatusCode::FORBIDDEN,
+            ..
+        } => return "Only the broadcaster and moderators can see the pinned message.".to_string(),
+        PinnedChatFetchError::Rejected { status, body } => {
+            match crate::backend::auth::missing_scope_advice(status.as_u16(), &body) {
+                Some(advice) => advice.to_string(),
+                None => format!("Twitch did not accept this login ({status}): {body}"),
+            }
+        }
+        PinnedChatFetchError::Transient(error) => error,
+    };
+    format!("Could not load the pinned message: {reason}")
 }
 
 fn spawn_refresh(channel: String, resource: crate::backend::auth::AuthenticatedUserResource) {
@@ -238,23 +256,33 @@ fn spawn_refresh(channel: String, resource: crate::backend::auth::AuthenticatedU
     });
 }
 
+async fn broadcaster_id(
+    channel: &str,
+    resource: &crate::backend::auth::AuthenticatedUserResource,
+) -> Result<String, PinnedChatFetchError> {
+    if let Some(id) = crate::backend::twitch_api::get_cached_channel_id(channel) {
+        return Ok(id);
+    }
+    let id = crate::backend::twitch_api::get_user_id_helix(channel, &resource.access_token)
+        .await
+        .map_err(|error| {
+            PinnedChatFetchError::Transient(format!("channel lookup failed: {error}"))
+        })?;
+    crate::backend::twitch_api::cache_channel_id(channel, &id);
+    Ok(id)
+}
+
+/// The background load. It is sent once and without the request log: most
+/// viewers are not moderators, so a rejection is the ordinary answer here.
 async fn fetch_channel_pin(
     channel: &str,
     resource: &crate::backend::auth::AuthenticatedUserResource,
 ) -> Result<Option<PinnedChatMessage>, PinnedChatFetchError> {
-    let broadcaster_id = match crate::backend::twitch_api::get_cached_channel_id(channel) {
-        Some(id) => id,
-        None => {
-            let id = crate::backend::twitch_api::get_user_id_helix(channel, &resource.access_token)
-                .await
-                .map_err(|error| {
-                    PinnedChatFetchError::Transient(format!("channel lookup failed: {error}"))
-                })?;
-            crate::backend::twitch_api::cache_channel_id(channel, &id);
-            id
-        }
-    };
-    fetch_pinned_chat(&broadcaster_id, &resource.user_id, &resource.access_token).await
+    let broadcaster_id = broadcaster_id(channel, resource).await?;
+    let response = pin_request(&broadcaster_id, &resource.user_id, &resource.access_token)
+        .send()
+        .await;
+    read_pin(response).await
 }
 
 async fn load_and_publish(
@@ -269,7 +297,7 @@ async fn load_and_publish(
     let outcome = fetch_channel_pin(&channel, &resource).await;
     let backoff = match &outcome {
         Ok(_) => SUCCESS_TTL,
-        Err(PinnedChatFetchError::Unauthorized) => FAILURE_BACKOFF,
+        Err(PinnedChatFetchError::Rejected { .. }) => FAILURE_BACKOFF,
         Err(PinnedChatFetchError::Transient(error)) => {
             crate::log_net!(debug, "Pinned chat refresh failed for {channel}: {error}");
             TRANSIENT_BACKOFF
@@ -290,7 +318,7 @@ async fn load_and_publish(
         let previous = cached.as_ref().and_then(|entry| entry.message.clone());
         let message = match outcome {
             Ok(message) => message.map(Arc::new),
-            Err(PinnedChatFetchError::Unauthorized) => None,
+            Err(PinnedChatFetchError::Rejected { .. }) => None,
             Err(PinnedChatFetchError::Transient(_)) => previous,
         };
         let changed = cached.is_none_or(|entry| entry.message != message);
@@ -357,37 +385,48 @@ fn trim_cache() {
 }
 
 enum PinnedChatFetchError {
-    Unauthorized,
+    /// A 401 or 403, with Twitch's explanation.
+    Rejected {
+        status: reqwest::StatusCode,
+        body: String,
+    },
     Transient(String),
 }
 
-async fn fetch_pinned_chat(
+fn pin_request(
     broadcaster_id: &str,
     moderator_id: &str,
     access_token: &str,
-) -> Result<Option<PinnedChatMessage>, PinnedChatFetchError> {
-    let response = crate::backend::twitch_api::TWITCH_HTTP_CLIENT
+) -> reqwest::RequestBuilder {
+    TWITCH_HTTP_CLIENT
         .get(format!(
             "https://api.twitch.tv/helix/chat/pins?broadcaster_id={}&moderator_id={}",
             urlencoding::encode(broadcaster_id),
             urlencoding::encode(moderator_id),
         ))
-        .header("Authorization", format!("Bearer {access_token}"))
-        .header("Client-Id", CLIENT_ID)
-        .send()
-        .await
-        .map_err(|error| PinnedChatFetchError::Transient(format!("request failed: {error}")))?;
+        .helix_auth(access_token)
+}
 
+async fn read_pin(
+    response: reqwest::Result<reqwest::Response>,
+) -> Result<Option<PinnedChatMessage>, PinnedChatFetchError> {
+    let response = response.map_err(|error| {
+        PinnedChatFetchError::Transient(format!(
+            "request failed: {}",
+            crate::backend::http::error_kind(&error)
+        ))
+    })?;
+    let status = response.status();
     if matches!(
-        response.status(),
+        status,
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
     ) {
-        return Err(PinnedChatFetchError::Unauthorized);
+        let body = crate::backend::http::error_body(response).await;
+        return Err(PinnedChatFetchError::Rejected { status, body });
     }
-    if !response.status().is_success() {
+    if !status.is_success() {
         return Err(PinnedChatFetchError::Transient(format!(
-            "Twitch returned {}",
-            response.status()
+            "Twitch returned {status}"
         )));
     }
 
@@ -489,5 +528,28 @@ mod tests {
         assert_eq!(pin.text, "read the rules");
         assert_eq!(pin.ends_at, None);
         assert_eq!(pinned(serde_json::Value::Null).text, "");
+    }
+
+    #[test]
+    fn only_a_forbidden_lookup_is_reported_as_missing_moderator_rights() {
+        let rejected = |status, body: &str| {
+            current_pin_error(PinnedChatFetchError::Rejected {
+                status,
+                body: body.to_string(),
+            })
+        };
+        let role = rejected(reqwest::StatusCode::FORBIDDEN, "");
+        assert!(role.contains("moderators"));
+
+        let expired = rejected(reqwest::StatusCode::UNAUTHORIZED, "Invalid OAuth token");
+        assert!(!expired.contains("moderators"));
+        assert!(expired.contains("Invalid OAuth token"));
+
+        let scope = rejected(
+            reqwest::StatusCode::UNAUTHORIZED,
+            "Missing scope: moderator:manage:chat_messages",
+        );
+        assert!(!scope.contains("moderators"));
+        assert!(scope.contains("sign back in"));
     }
 }
