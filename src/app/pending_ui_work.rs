@@ -8,8 +8,8 @@ use super::{
 };
 use crate::backend;
 use crate::backend::lock_utils::MutexExt;
+use crate::components::chat::ChatInputRenderer;
 use crate::components::chat::channel_popup::{ComposerRequest, send_to_popup_input};
-use crate::components::chat::{ChatInputRenderer, ChatView, ChatViewDirtyReason};
 use crate::state::SplitId;
 use gpui::*;
 
@@ -30,20 +30,6 @@ impl EchoApp {
             renderer.reset_composer_affinity(split_id);
             renderer.input_manager.end_history_navigation(split_id);
             renderer.input_manager.draft(split_id).cloned()
-        })
-    }
-
-    /// Scroll a chat view to `message_id`; returns whether the message is laid out.
-    fn jump_chat_view(chat_view: &Entity<ChatView>, message_id: &str, cx: &mut App) -> bool {
-        chat_view.update(cx, |view, cx| {
-            // The split may still be in a hidden tab, behind its snapshot.
-            view.catch_up_hidden_split(cx);
-            let found = view
-                .canvas_list
-                .update(cx, |list, cx| list.scroll_to_message(message_id, cx));
-            view.mark_dirty_for(ChatViewDirtyReason::SearchJump);
-            cx.notify();
-            found
         })
     }
 
@@ -838,7 +824,8 @@ impl EchoApp {
                     .trim_start_matches('#')
                     .eq_ignore_ascii_case(channel.trim_start_matches('#'))
             }) {
-                let found = Self::jump_chat_view(chat_view, &jump.message_id, cx);
+                let found =
+                    chat_view.update(cx, |view, cx| view.jump_to_message(&jump.message_id, cx));
                 if !found {
                     self.report_missing_jump_target(jump.split_id, &channel, &jump.message_id, cx);
                 }
@@ -900,7 +887,8 @@ impl EchoApp {
             };
 
             if let Some(chat_view) = self.chat_views.get(&split_id) {
-                let found = Self::jump_chat_view(chat_view, &jump.message_id, cx);
+                let found =
+                    chat_view.update(cx, |view, cx| view.jump_to_message(&jump.message_id, cx));
                 if !found {
                     self.report_missing_jump_target(split_id, &channel, &jump.message_id, cx);
                 }

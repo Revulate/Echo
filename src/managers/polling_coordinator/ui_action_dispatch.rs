@@ -557,7 +557,11 @@ fn dispatch_ui_action(
                 .with_detail(title.unwrap_or_else(|| "Click to open the chat".to_string()))
                 .with_duration(10)
                 .with_on_click(move || {
-                    backend::ui_actions::push_pending_followed_channel_open(channel.clone(), None);
+                    backend::push_ui_action(backend::UiAction::OpenNotificationTarget(
+                        backend::ui_actions::NotificationTarget::Channel {
+                            channel: channel.clone(),
+                        },
+                    ));
                 });
             push_toast(overlay_manager, toast, cx);
         }
@@ -586,6 +590,8 @@ fn dispatch_ui_action(
     }
 }
 
+/// Open what a notification is about: in the tab that shows the channel, else
+/// in its popup window, else in a new tab.
 fn open_notification_target(
     target: backend::ui_actions::NotificationTarget,
     app_state: &Entity<AppState>,
@@ -593,26 +599,36 @@ fn open_notification_target(
 ) {
     use backend::ui_actions::{NotificationTarget, push_pending_followed_channel_open};
 
-    cx.update(crate::components::ui::bring_main_window_forward);
-    match target {
-        NotificationTarget::App => {}
-        NotificationTarget::Whispers => backend::push_pending_open_whispers_split(),
-        NotificationTarget::Channel { channel } => {
-            push_pending_followed_channel_open(channel, None);
+    let (channel, message_id) = match target {
+        NotificationTarget::App => {
+            cx.update(crate::components::ui::bring_main_window_forward);
+            return;
         }
+        NotificationTarget::Whispers => {
+            cx.update(crate::components::ui::bring_main_window_forward);
+            backend::push_pending_open_whispers_split();
+            return;
+        }
+        NotificationTarget::Channel { channel } => (channel, None),
         NotificationTarget::Message {
             channel,
             message_id,
-        } => {
-            let is_open = app_state.update(cx, |state, _| {
-                crate::app::find_open_tab_channel_target(state, &channel).is_some()
-            });
-            if is_open {
-                backend::push_pending_search_jump(channel, message_id);
-            } else {
-                push_pending_followed_channel_open(channel, None);
-            }
-        }
+        } => (channel, Some(message_id)),
+    };
+    let in_tab = app_state.update(cx, |state, _| {
+        crate::app::find_open_tab_channel_target(state, &channel).is_some()
+    });
+    if !in_tab
+        && cx.update(|cx| {
+            crate::components::chat::show_in_open_popup(&channel, message_id.as_deref(), cx)
+        })
+    {
+        return;
+    }
+    cx.update(crate::components::ui::bring_main_window_forward);
+    match message_id {
+        Some(message_id) if in_tab => backend::push_pending_search_jump(channel, message_id),
+        _ => push_pending_followed_channel_open(channel, None),
     }
 }
 

@@ -579,6 +579,18 @@ impl ChatView {
         self.sync_messages(messages, cx)
     }
 
+    /// Scroll to `message_id`; returns whether this view has the message.
+    pub fn jump_to_message(&mut self, message_id: &str, cx: &mut Context<Self>) -> bool {
+        // The split may still be in a hidden tab, behind its snapshot.
+        self.catch_up_hidden_split(cx);
+        let found = self
+            .canvas_list
+            .update(cx, |list, cx| list.scroll_to_message(message_id, cx));
+        self.mark_dirty_for(ChatViewDirtyReason::SearchJump);
+        cx.notify();
+        found
+    }
+
     /// Rows this split's canvas holds while its tab is hidden, `None` when
     /// the tab is shown.
     pub fn hidden_canvas_rows(&self, cx: &App) -> Option<usize> {

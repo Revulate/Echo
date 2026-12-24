@@ -172,6 +172,29 @@ pub fn send_to_popup_input(
         .is_ok_and(|delivered| delivered.is_ok())
 }
 
+/// Bring the channel's open popup window forward, scrolled to `message_id`
+/// when it still has that message. Returns false when the channel has no popup.
+pub fn show_in_open_popup(channel: &str, message_id: Option<&str>, cx: &mut App) -> bool {
+    let entry = entry_for_request(&POPUP_HANDLES.lock_or_recover(), None, channel).cloned();
+    let Some(entry) = entry else {
+        return false;
+    };
+    entry
+        .handle
+        .update(cx, |_, window, cx| {
+            cx.activate(true);
+            window.activate_window();
+            if let Some(message_id) = message_id {
+                let _ = entry.popup.update(cx, |popup, cx| {
+                    popup
+                        .chat_view
+                        .update(cx, |view, cx| view.jump_to_message(message_id, cx))
+                });
+            }
+        })
+        .is_ok()
+}
+
 fn popup_header_tooltip_source(popup_id: u64) -> String {
     format!("popup-header-stream-info-{popup_id}")
 }

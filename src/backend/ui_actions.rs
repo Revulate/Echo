@@ -103,7 +103,8 @@ pub enum NotificationTarget {
     Channel {
         channel: String,
     },
-    /// The message, or its channel when that is no longer open.
+    /// The message in the tab or channel popup that shows it, or its channel
+    /// in a new tab when neither is open any more.
     Message {
         channel: String,
         message_id: String,
