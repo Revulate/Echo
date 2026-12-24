@@ -708,7 +708,7 @@ impl EchoApp {
 
         let target = {
             let app_state = self.app_state.read(cx);
-            find_open_tab_channel_target(app_state, &channel)
+            find_open_tab_showing(app_state, &channel)
         };
 
         let Some((tab_index, path, _resolved_channel)) = target else {

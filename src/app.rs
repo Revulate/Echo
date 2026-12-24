@@ -166,11 +166,49 @@ fn tab_channel_target(tab: &crate::state::TabState, channel: &str) -> Option<(Ve
     Some((path, resolved_channel))
 }
 
+/// The open split whose own layout value is `channel`. A Watching split does
+/// not count, whatever it follows: opening a channel gives it a split that
+/// stays. What a row or notification does goes to [`find_open_tab_showing`].
 pub(crate) fn find_open_tab_channel_target(
     app_state: &AppState,
     channel: &str,
 ) -> Option<(usize, Vec<usize>, String)> {
-    first_channel_target(&app_state.tabs, app_state.active_tab_idx, channel)
+    first_channel_target(&app_state.tabs, app_state.active_tab_idx, channel, None)
+}
+
+/// The open split that shows `channel` now: one of its own, or a Watching split
+/// that follows it. Names the channel shown.
+pub(crate) fn find_open_tab_showing(
+    app_state: &AppState,
+    channel: &str,
+) -> Option<(usize, Vec<usize>, String)> {
+    first_channel_target(
+        &app_state.tabs,
+        app_state.active_tab_idx,
+        channel,
+        backend::browser_watching::current_channel().as_deref(),
+    )
+}
+
+/// The layout values of the splits that show `channel`, its own first, then
+/// that of a Watching split when it follows the channel (`watched`).
+fn layout_values_showing<'a>(
+    channel: &'a str,
+    watched: Option<&str>,
+) -> impl Iterator<Item = &'a str> + use<'a> {
+    let followed = watched.is_some_and(|watched| watched.eq_ignore_ascii_case(channel));
+    std::iter::once(channel)
+        .chain(followed.then_some(echo_core::channel_identity::WATCHING_CHANNEL))
+}
+
+/// The channel shown by a split that stores `stored` and was found for
+/// `channel`.
+fn shown_channel(stored: String, channel: &str) -> String {
+    if echo_core::channel_identity::is_watching_channel(&stored) {
+        channel.to_string()
+    } else {
+        stored
+    }
 }
 
 /// The tabs with their index, the active one first.
@@ -192,13 +230,16 @@ fn first_channel_target(
     tabs: &[crate::state::TabState],
     active_idx: usize,
     channel: &str,
+    watched: Option<&str>,
 ) -> Option<(usize, Vec<usize>, String)> {
     tabs_active_first(tabs, active_idx).find_map(|(tab_index, tab)| {
-        tab_channel_target(tab, channel).map(|(path, resolved)| (tab_index, path, resolved))
+        let (path, stored) = layout_values_showing(channel, watched)
+            .find_map(|value| tab_channel_target(tab, value))?;
+        Some((tab_index, path, shown_channel(stored, channel)))
     })
 }
 
-/// [`find_open_tab_channel_target`] among the splits whose own filters let
+/// [`find_open_tab_showing`] among the splits whose own filters let
 /// `message_id` through. `None` when every open one hides it.
 pub(crate) fn find_open_split_showing(
     app_state: &AppState,
@@ -226,6 +267,7 @@ pub(crate) fn find_open_split_showing(
         &app_state.tabs,
         app_state.active_tab_idx,
         channel,
+        backend::browser_watching::current_channel().as_deref(),
         filters_show,
     )
 }
@@ -235,21 +277,25 @@ fn first_channel_target_with(
     tabs: &[crate::state::TabState],
     active_idx: usize,
     channel: &str,
+    watched: Option<&str>,
     accepts: impl Fn(&[String]) -> bool,
 ) -> Option<(usize, Vec<usize>, String)> {
-    let preferred = first_channel_target(tabs, active_idx, channel)?;
+    let preferred = first_channel_target(tabs, active_idx, channel, watched)?;
     if accepts(tabs[preferred.0].layout.filters_at_path(&preferred.1)) {
         return Some(preferred);
     }
     tabs_active_first(tabs, active_idx).find_map(|(index, tab)| {
-        let (path, _) = tab.channel_targets().into_iter().find(|(path, _)| {
-            tab.layout
-                .channel_ref_at_path(path)
-                .is_some_and(|stored| stored.eq_ignore_ascii_case(channel))
-                && accepts(tab.layout.filters_at_path(path))
+        let targets = tab.channel_targets();
+        let (path, _) = layout_values_showing(channel, watched).find_map(|value| {
+            targets.iter().find(|(path, _)| {
+                tab.layout
+                    .channel_ref_at_path(path)
+                    .is_some_and(|stored| stored.eq_ignore_ascii_case(value))
+                    && accepts(tab.layout.filters_at_path(path))
+            })
         })?;
-        let resolved = tab.layout.channel_at_path(&path)?;
-        Some((index, path, resolved))
+        let stored = tab.layout.channel_at_path(path)?;
+        Some((index, path.clone(), shown_channel(stored, channel)))
     })
 }
 
@@ -1358,7 +1404,7 @@ impl EchoApp {
                         }
                         Some((tab_index, path, current_channel))
                     } else {
-                        find_open_tab_channel_target(self.app_state.read(cx), &channel)
+                        find_open_tab_showing(self.app_state.read(cx), &channel)
                     };
                     // No split shows the popout's channel any more: drop the pick rather
                     // than writing it into another channel's draft.
@@ -6670,13 +6716,60 @@ mod tests {
         let tabs = vec![TabState::with_layout(SplitNode::leaf(
             echo_core::channel_identity::MENTIONS_CHANNEL.to_string(),
         ))];
-        let target = |channel: &str| first_channel_target_with(&tabs, 0, channel, |_| true);
+        let target = |channel: &str| first_channel_target_with(&tabs, 0, channel, None, |_| true);
         assert_eq!(target("mentions"), None);
         assert!(target(echo_core::channel_identity::MENTIONS_CHANNEL).is_some());
         assert!(!has_split_input(
             echo_core::channel_identity::MENTIONS_CHANNEL
         ));
         assert!(has_split_input("mentions"));
+    }
+
+    #[test]
+    fn a_watching_split_is_a_target_for_the_channel_it_follows() {
+        use echo_core::channel_identity::WATCHING_CHANNEL;
+
+        let tab = |channels: &[&str]| {
+            let leaves: Vec<_> = channels
+                .iter()
+                .map(|channel| SplitNode::leaf(channel.to_string()))
+                .collect();
+            let sizes = vec![1.0 / leaves.len() as f32; leaves.len()];
+            TabState::with_layout(SplitNode::split(
+                SplitOrientation::Horizontal,
+                leaves,
+                sizes,
+            ))
+        };
+        let shown = |tabs: &[TabState], watched: Option<&str>| {
+            let target = first_channel_target(tabs, 0, "luna", watched);
+            let any_filters = first_channel_target_with(tabs, 0, "luna", watched, |_| true);
+            assert_eq!(target, any_filters);
+            target
+        };
+
+        let mut tabs = vec![tab(&["beta", WATCHING_CHANNEL])];
+        assert_eq!(
+            shown(&tabs, Some("luna")),
+            Some((0, vec![1], "luna".to_string())),
+            "named by the channel, not by the layout value"
+        );
+        assert_eq!(shown(&tabs, Some("beta")), None);
+        assert_eq!(shown(&tabs, None), None);
+
+        // A split of the channel's own comes first in the same tab.
+        tabs[0] = tab(&[WATCHING_CHANNEL, "luna"]);
+        assert_eq!(
+            shown(&tabs, Some("luna")),
+            Some((0, vec![1], "luna".to_string()))
+        );
+
+        // When that one's filters hide the message, the Watching split shows it.
+        std::sync::Arc::make_mut(&mut tabs[0].layout)
+            .set_filters_at_path(&[1], vec!["mods".to_string()]);
+        let unfiltered =
+            first_channel_target_with(&tabs, 0, "luna", Some("luna"), <[String]>::is_empty);
+        assert_eq!(unfiltered, Some((0, vec![0], "luna".to_string())));
     }
 
     #[test]
@@ -6688,7 +6781,7 @@ mod tests {
             leaf
         };
         let accepted = |tabs: &[TabState], active: usize| {
-            first_channel_target_with(tabs, active, "alpha", |filters| filters != ["mods"])
+            first_channel_target_with(tabs, active, "alpha", None, |filters| filters != ["mods"])
                 .map(|(tab, path, _)| (tab, path))
         };
 
@@ -6696,7 +6789,7 @@ mod tests {
         // though the channel is open.
         let mut tabs = vec![TabState::with_layout(filtered("alpha", &["mods"]))];
         assert_eq!(accepted(&tabs, 0), None);
-        assert!(first_channel_target(&tabs, 0, "alpha").is_some());
+        assert!(first_channel_target(&tabs, 0, "alpha", None).is_some());
 
         // Another split of the channel is used, in whichever tab it is.
         tabs.push(TabState::with_layout(SplitNode::split(

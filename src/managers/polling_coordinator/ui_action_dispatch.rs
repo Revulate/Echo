@@ -617,11 +617,14 @@ fn open_notification_target(
         } => (channel, Some(message_id)),
     };
     let (in_tab, shown_in_tab) = app_state.update(cx, |state, cx| {
-        let in_tab = crate::app::find_open_tab_channel_target(state, &channel).is_some();
-        let shown = message_id.as_deref().map_or(in_tab, |message_id| {
-            crate::app::find_open_split_showing(state, &channel, message_id, cx).is_some()
-        });
-        (in_tab, shown)
+        let Some(message_id) = message_id.as_deref() else {
+            let in_tab = crate::app::find_open_tab_channel_target(state, &channel).is_some();
+            return (in_tab, in_tab);
+        };
+        (
+            crate::app::find_open_tab_showing(state, &channel).is_some(),
+            crate::app::find_open_split_showing(state, &channel, message_id, cx).is_some(),
+        )
     });
     if !shown_in_tab
         && cx.update(|cx| {

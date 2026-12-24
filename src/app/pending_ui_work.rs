@@ -4,13 +4,13 @@
 
 use super::{
     EchoApp, TabCloseScope, find_open_split_channel_target, find_open_split_showing,
-    find_open_tab_channel_target,
+    find_open_tab_showing,
 };
 use crate::backend;
 use crate::backend::lock_utils::MutexExt;
 use crate::components::chat::channel_popup::{
     ComposerRequest, clear_held_notices_in_popups, popup_draft, popup_with_composer,
-    send_to_popup_input,
+    send_to_popup_input, show_in_open_popup,
 };
 use crate::components::chat::{ChatInputRenderer, ComposerHost};
 use crate::state::SplitId;
@@ -96,7 +96,7 @@ impl EchoApp {
             let target = {
                 let app_state = self.app_state.read(cx);
                 insertion.source_split_id.map_or_else(
-                    || find_open_tab_channel_target(app_state, &insertion.channel),
+                    || find_open_tab_showing(app_state, &insertion.channel),
                     |split_id| {
                         find_open_split_channel_target(app_state, split_id, &insertion.channel)
                     },
@@ -149,8 +149,7 @@ impl EchoApp {
             processed = true;
             let split_id = command.source_split_id.or_else(|| {
                 let app_state = self.app_state.read(cx);
-                let (tab_index, path, _) =
-                    find_open_tab_channel_target(app_state, &command.channel)?;
+                let (tab_index, path, _) = find_open_tab_showing(app_state, &command.channel)?;
                 app_state.tabs[tab_index].layout.split_id_at_path(&path)
             });
             let draft = split_id.and_then(|split_id| {
@@ -288,7 +287,7 @@ impl EchoApp {
             let target = {
                 let app_state = self.app_state.read(cx);
                 mention.source_split_id.map_or_else(
-                    || find_open_tab_channel_target(app_state, &mention.channel),
+                    || find_open_tab_showing(app_state, &mention.channel),
                     |split_id| {
                         find_open_split_channel_target(app_state, split_id, &mention.channel)
                     },
@@ -546,7 +545,7 @@ impl EchoApp {
                 let app_state = self.app_state.read(cx);
                 reply.source_split_id.map_or_else(
                     || {
-                        find_open_tab_channel_target(app_state, &reply.channel)
+                        find_open_tab_showing(app_state, &reply.channel)
                             .map(|(tab_index, path, _)| (tab_index, path))
                     },
                     |split_id| {
@@ -685,22 +684,28 @@ impl EchoApp {
     }
 
     /// Scroll to search results in the first open split for their channel that
-    /// shows them.
+    /// shows them, else in the channel's popup window.
     fn drain_search_jumps(&mut self, cx: &mut Context<Self>) -> bool {
         let mut processed = false;
         for jump in backend::drain_pending_search_jumps() {
             processed = true;
-            let target = {
-                let app_state = self.app_state.read(cx);
-                find_open_split_showing(app_state, &jump.channel, &jump.message_id, cx)
-                    // Hidden everywhere: the split says so.
-                    .or_else(|| find_open_tab_channel_target(app_state, &jump.channel))
-            };
+            let shown = find_open_split_showing(
+                self.app_state.read(cx),
+                &jump.channel,
+                &jump.message_id,
+                cx,
+            );
+            if shown.is_none() && show_in_open_popup(&jump.channel, Some(&jump.message_id), cx) {
+                continue;
+            }
+            // Hidden everywhere: the split says so.
+            let target =
+                shown.or_else(|| find_open_tab_showing(self.app_state.read(cx), &jump.channel));
 
             let Some((tab_index, path, channel)) = target else {
                 crate::log_ui!(
                     warn,
-                    "Search result target channel is not visible in any open tab: {}",
+                    "Search result target channel is not visible in any open tab or popup: {}",
                     jump.channel
                 );
                 self.overlay_manager.update(cx, |overlays, cx| {
