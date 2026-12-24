@@ -327,7 +327,7 @@ impl EchoApp {
                 },
                 SplitMenuRow {
                     action: SplitMenuAction::ModLog,
-                    label: "Mod Log".into(),
+                    label: "Mod log".into(),
                     shortcut: None,
                 },
             ]);
@@ -347,17 +347,17 @@ impl EchoApp {
                 rows.extend([
                     SplitMenuRow {
                         action: SplitMenuAction::EditStreamInfo,
-                        label: "Edit stream info...".into(),
+                        label: "Edit stream info…".into(),
                         shortcut: None,
                     },
                     SplitMenuRow {
                         action: SplitMenuAction::RewardsQueue,
-                        label: "Rewards queue...".into(),
+                        label: "Rewards queue…".into(),
                         shortcut: None,
                     },
                     SplitMenuRow {
                         action: SplitMenuAction::CreatePrediction,
-                        label: "Create prediction...".into(),
+                        label: "Create prediction…".into(),
                         shortcut: None,
                     },
                 ]);
@@ -365,7 +365,7 @@ impl EchoApp {
             if !backend::settings::get_username_lowercase().is_empty() {
                 rows.push(SplitMenuRow {
                     action: SplitMenuAction::CrossBanUser,
-                    label: "Cross-ban user...".into(),
+                    label: "Cross-ban user…".into(),
                     shortcut: None,
                 });
             }

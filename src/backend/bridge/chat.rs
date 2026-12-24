@@ -790,7 +790,7 @@ async fn upload_clipboard_image(
     crate::backend::irc::add_system_message(
         channel,
         &format!(
-            "Uploading pasted image ({}x{}, {})...",
+            "Uploading pasted image ({}x{}, {})…",
             width,
             height,
             crate::backend::image_uploader::format_upload_size(source_size as u64)
@@ -909,7 +909,7 @@ async fn upload_image_file_for_channel(
     crate::backend::irc::add_system_message(
         channel,
         &format!(
-            "Uploading {} ({})...",
+            "Uploading {} ({})…",
             file_label,
             crate::backend::image_uploader::format_upload_size(metadata.len())
         ),

@@ -1309,6 +1309,7 @@ impl ContextMenu {
         let channel = channel.to_string();
 
         let mut extra_copy_items = Vec::with_capacity(2);
+        let mut paint_item = None;
         if !display_name.eq_ignore_ascii_case(&username) {
             extra_copy_items.push(ContextMenuItem::action("Copy display name", {
                 let display_name = display_name.clone();
@@ -1342,7 +1343,7 @@ impl ContextMenu {
                 } else {
                     format!("Hide 7TV paint ({paint_name})")
                 };
-                extra_copy_items.push(ContextMenuItem::action(label, move || {
+                paint_item = Some(ContextMenuItem::action(label, move || {
                     if hidden {
                         backend::settings::unhide_seventv_paint(&paint_id);
                     } else {
@@ -1410,6 +1411,7 @@ impl ContextMenu {
             }));
         }
 
+        items.extend(paint_item);
         if !extra_copy_items.is_empty() {
             items.push(ContextMenuItem::submenu(
                 "More copy options",

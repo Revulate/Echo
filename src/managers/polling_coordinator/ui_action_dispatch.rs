@@ -472,7 +472,7 @@ fn dispatch_ui_action(
             open_confirmation(
                 overlay_manager,
                 cx,
-                "Clear moderation log?".to_string(),
+                "Clear mod log?".to_string(),
                 "All moderation actions recorded this session will be removed from the log."
                     .to_string(),
                 "Clear log",

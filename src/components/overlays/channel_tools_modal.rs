@@ -137,17 +137,17 @@ impl ChannelToolsModal {
                 })
             };
             self.inputs = Some(ModalInputs {
-                title: make("Stream title...", window, cx),
-                category: make("Search category...", window, cx),
-                tags: make("Tags (comma separated)...", window, cx),
+                title: make("Stream title…", window, cx),
+                category: make("Search category…", window, cx),
+                tags: make("Tags (comma separated)…", window, cx),
                 language: make("Language (e.g. en)", window, cx),
-                cross_target: make("Target Twitch username...", window, cx),
-                cross_reason: make("Reason (optional)...", window, cx),
-                cross_filter: make("Filter moderated channels...", window, cx),
-                pred_title: make("Prediction question...", window, cx),
+                cross_target: make("Target Twitch username…", window, cx),
+                cross_reason: make("Reason (optional)…", window, cx),
+                cross_filter: make("Filter moderated channels…", window, cx),
+                pred_title: make("Prediction question…", window, cx),
                 pred_outcomes: vec![
-                    make("Outcome 1...", window, cx),
-                    make("Outcome 2...", window, cx),
+                    make("Outcome 1…", window, cx),
+                    make("Outcome 2…", window, cx),
                 ],
             });
         }
@@ -836,7 +836,7 @@ impl ChannelToolsModal {
                     .child(action_btn(
                         "save-stream-info-btn",
                         if busy && !not_loaded {
-                            "Saving..."
+                            "Saving…"
                         } else {
                             "Save Stream Info"
                         },
@@ -997,7 +997,7 @@ impl ChannelToolsModal {
                                 .text_size(px(FontSize::SM))
                                 .text_color(colors::text_muted())
                                 .child(if busy {
-                                    "Loading moderated channels..."
+                                    "Loading moderated channels…"
                                 } else {
                                     "No moderated channels found."
                                 }),
@@ -1037,7 +1037,7 @@ impl ChannelToolsModal {
             .child(action_btn(
                 "cross-execute-btn",
                 if busy && !self.moderated_channels.is_empty() {
-                    "Running...".to_string()
+                    "Running…".to_string()
                 } else {
                     cross_action_label(unban, &target, selected_count)
                 },
@@ -1074,7 +1074,7 @@ impl ChannelToolsModal {
                     )
                     .child(action_btn(
                         "rewards-refresh",
-                        if busy { "Refreshing..." } else { "Refresh" },
+                        if busy { "Refreshing…" } else { "Refresh" },
                         colors::accent(),
                         busy,
                         cx.listener(|this, _ev, _window, cx| this.load_rewards_queue(cx)),
@@ -1089,7 +1089,7 @@ impl ChannelToolsModal {
                         .text_size(px(FontSize::SM))
                         .text_color(colors::text_muted())
                         .child(if busy {
-                            "Loading unfulfilled redemptions..."
+                            "Loading unfulfilled redemptions…"
                         } else {
                             "No unfulfilled channel point redemptions."
                         }),
@@ -1282,7 +1282,7 @@ impl ChannelToolsModal {
                                     .as_ref()
                                     .map_or(0, |i| i.pred_outcomes.len() + 1);
                                 if next_len > 0 && next_len <= 10 {
-                                    let placeholder = format!("Outcome {next_len}...");
+                                    let placeholder = format!("Outcome {next_len}…");
                                     let next = cx.new(|cx| {
                                         InputState::new(window, cx)
                                             .with_placeholder(placeholder)
@@ -1300,7 +1300,7 @@ impl ChannelToolsModal {
             .child(action_btn(
                 "pred-create-btn",
                 if busy {
-                    "Creating..."
+                    "Creating…"
                 } else {
                     "Start Prediction"
                 },

@@ -238,7 +238,7 @@ pub const HOTKEYS_SEARCH_SETTINGS: &[SettingDescriptor] = hotkey_settings!(
 const HOTKEYS_MODERATION: SettingDescriptor = SettingDescriptor {
     id: "hotkeys.moderation",
     label: "Moderation hotkeys",
-    aliases: &["timeout", "ban", "delete", "mod"],
+    aliases: &["timeout", "ban", "delete", "mod", "moderation log"],
     control_id: "hotkeys-moderation",
     disclosures: &[SHORTCUTS_EDITOR_DISCLOSURE],
 };
@@ -247,7 +247,7 @@ const HOTKEYS_MODERATION: SettingDescriptor = SettingDescriptor {
 pub const HOTKEYS_MODERATION_SETTINGS: &[SettingDescriptor] = hotkey_settings!(
     HOTKEYS_MODERATION;
     (ToggleModMode, "toggleModMode", "Toggle moderation mode"),
-    (ToggleModLog, "toggleModLog", "Toggle moderation log"),
+    (ToggleModLog, "toggleModLog", "Toggle mod log"),
     (QuickTimeout30s, "quickTimeout30s", "Quick timeout 30 seconds"),
     (QuickTimeout10m, "quickTimeout10m", "Quick timeout 10 minutes"),
     (QuickBan, "quickBan", "Quick ban"),

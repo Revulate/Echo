@@ -223,7 +223,7 @@ impl Render for ModLogViewer {
                                     .text_size(px(FontSize::XL))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
-                                    .child("Mod Log"),
+                                    .child("Mod log"),
                             )
                             .child(
                                 div()
