@@ -981,6 +981,7 @@ fn keep_current_sensitive_settings(
     keep!(image_uploader.form_field, "image uploader form field");
     keep!(image_uploader.extra_headers, "image uploader headers");
     keep!(user_card_subage_lookup, "follow and subscription lookup");
+    keep!(web_search_url, "web search address");
     keep!(proxy_enabled, "proxy enabled");
     keep!(proxy_url, "proxy URL");
     skipped
@@ -2414,6 +2415,9 @@ pub struct AppSettings {
     pub recent_messages_url: String,
     /// Skip Echo's external-link confirmation for every HTTP(S) domain.
     pub skip_open_link_confirmation: bool,
+    /// Address that selected chat text is added to for a web search; empty
+    /// hides the menu entry.
+    pub web_search_url: String,
     /// Exact, normalized HTTP(S) hosts that may open without confirmation.
     pub trusted_link_domains: Vec<String>,
     /// Check Echo's signed stable update manifest shortly after startup.
@@ -3147,6 +3151,7 @@ impl Default for AppSettings {
             exclude_stream_links_from_incognito: false,
             recent_messages_url: String::new(),
             skip_open_link_confirmation: false,
+            web_search_url: String::new(),
             trusted_link_domains: Vec::new(),
             auto_check_updates: true,
             browser_path: None,
@@ -9115,6 +9120,16 @@ pub fn get_open_links_incognito() -> bool {
 /// Set incognito mode for link opening
 pub fn set_open_links_incognito(enabled: bool) {
     SETTINGS.lock_or_recover().open_links_incognito = enabled;
+    save_settings();
+}
+
+/// The web search address for selected chat text; empty when off.
+pub fn get_web_search_url() -> String {
+    SETTINGS.lock_or_recover().web_search_url.clone()
+}
+
+pub fn set_web_search_url(address: String) {
+    SETTINGS.lock_or_recover().web_search_url = address;
     save_settings();
 }
 

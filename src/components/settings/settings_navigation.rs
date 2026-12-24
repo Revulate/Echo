@@ -1007,6 +1007,7 @@ const LINKS_MEDIA_SUBSECTIONS: &[SettingsSubsectionDescriptor] = &[
             "incognito",
             "trusted domain",
             "confirmation",
+            "search engine",
         ],
         settings: LINKS_MEDIA_LINKS_SETTINGS,
     },
@@ -4603,8 +4604,13 @@ mod exact_target_tests {
         let targets: Vec<_> = setting_targets()
             .filter(|target| target.location.section == SettingsSectionId::Connections)
             .collect();
-        assert_eq!(targets.len(), 32);
+        assert_eq!(targets.len(), 33);
         for (id, anchor, chain) in [
+            (
+                "links-media.web-search",
+                SettingsSubsectionId::Links,
+                &["links-more"][..],
+            ),
             (
                 "links-media.ask-before-opening-links",
                 SettingsSubsectionId::Links,
@@ -5011,7 +5017,7 @@ mod exact_target_tests {
             38,
         );
         assert_eq!(PAGE_ORDER.len(), 8);
-        let expected_setting_count = 438 + usize::from(cfg!(target_os = "windows")) * 2;
+        let expected_setting_count = 439 + usize::from(cfg!(target_os = "windows")) * 2;
         assert_eq!(setting_targets().count(), expected_setting_count);
     }
 

@@ -10,6 +10,7 @@ mod image_drops;
 pub mod kwin;
 mod open_url;
 pub mod timestamp;
+pub mod web_search;
 mod window;
 
 pub use clipboard::*;

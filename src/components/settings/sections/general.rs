@@ -46,10 +46,12 @@ use timestamp_builder::{
     timestamp_builder_snapshot, timestamp_literal_input,
 };
 mod configuration;
+mod web_search;
 pub(super) use configuration::reset_settings_import_editor_after_settings_replace;
 use configuration::{
     render_configuration_actions, settings_import_editor_snapshot, update_settings_import_editor,
 };
+pub(super) use web_search::reset_web_search_draft_after_settings_replace;
 
 const ACCOUNT_SIGN_IN: SettingDescriptor = SettingDescriptor {
     id: "account.sign-in",
@@ -462,8 +464,12 @@ const BROWSER_PATH: SettingDescriptor = SettingDescriptor {
 };
 
 /// Links & Media › Links.
-pub const LINKS_MEDIA_LINKS_SETTINGS: &[SettingDescriptor] =
-    &[OPEN_LINKS_INCOGNITO, ASK_BEFORE_OPENING_LINKS, BROWSER_PATH];
+pub const LINKS_MEDIA_LINKS_SETTINGS: &[SettingDescriptor] = &[
+    OPEN_LINKS_INCOGNITO,
+    ASK_BEFORE_OPENING_LINKS,
+    BROWSER_PATH,
+    web_search::WEB_SEARCH,
+];
 
 const USE_CUSTOM_PLAYER: SettingDescriptor = SettingDescriptor {
     id: "links-media.use-custom-player",
@@ -1748,6 +1754,7 @@ pub fn render_connections_section<T: 'static>(
     let links_more = ui.disclosure("links-more", cx);
     let players_editor = ui.disclosure("players-editor", cx);
     let browser_mode_select = ui.select("links-browser-mode", cx);
+    let web_search_select = ui.select(web_search::WEB_SEARCH.control_id, cx);
     let streamlink_quality_select = ui.select("players-streamlink-quality", cx);
     let browser_editor_visible = links_more.is_expanded()
         && (editor.draft.browser_path_mode
@@ -1781,6 +1788,7 @@ pub fn render_connections_section<T: 'static>(
                 editor.clone(),
                 &links_more,
                 &browser_mode_select,
+                &web_search_select,
                 ui.stacked,
                 window,
                 cx,
@@ -3070,10 +3078,12 @@ fn render_links_surface<T: 'static>(
     editor: EditorSnapshot<PlayerPathsEditor>,
     more: &crate::components::settings::widgets::SettingsDisclosureState,
     mode_select: &SettingsSelectState,
+    search_select: &SettingsSelectState,
     stacked: bool,
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
+    let search_field = web_search::prepare_web_search_field(more.is_expanded(), window, cx);
     let open_links_incognito = crate::backend::settings::get_open_links_incognito();
     let exclude_stream_links_incognito =
         crate::backend::settings::get_exclude_stream_links_from_incognito();
@@ -3086,7 +3096,7 @@ fn render_links_surface<T: 'static>(
     let more_summary = player_path_editor_summary(
         &editor,
         &[PlayerPathField::BrowserPath],
-        "Private windows, browser, and trusted domains",
+        "Private windows, browser, web search, and trusted domains",
     );
     settings_group(
         "links",
@@ -3137,7 +3147,8 @@ fn render_links_surface<T: 'static>(
                             exclude_stream_links_incognito
                                 != defaults.exclude_stream_links_from_incognito,
                         )
-                        + usize::from(browser_path_modified),
+                        + usize::from(browser_path_modified)
+                        + usize::from(web_search::web_search_modified()),
                     more,
                     cx,
                     move |cx| {
@@ -3257,6 +3268,12 @@ fn render_links_surface<T: 'static>(
                                 })
                                 .child(render_browser_editor(editor.clone(), stacked, window, cx))
                             })
+                            .child(web_search::render_web_search_rows(
+                                search_field,
+                                search_select,
+                                stacked,
+                                cx,
+                            ))
                             .when(trusted_link_domain_count > 0, |body| {
                                 body.child(
                                     setting_row(

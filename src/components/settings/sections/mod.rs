@@ -213,6 +213,7 @@ pub(crate) fn reset_migrated_editor_drafts_after_settings_replace() {
     general::reset_settings_import_editor_after_settings_replace();
     general::reset_player_paths_editor_after_settings_replace();
     general::reset_timestamp_builder_after_settings_replace();
+    general::reset_web_search_draft_after_settings_replace();
     proxy::reset_proxy_editor_after_settings_replace();
     commands::reset_command_editor_after_settings_replace();
     hotkeys::reset_custom_hotkey_editor_after_settings_replace();

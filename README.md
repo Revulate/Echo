@@ -57,8 +57,9 @@ Echo is an independent project and is not affiliated with or endorsed by Twitch.
 
 **Links, uploads and commands**
 
-- Link handling with open, copy and incognito options, and link previews for
-  Twitch clips, VODs, channels and 7TV emotes
+- Link handling with open, copy and incognito options, opening linked channels in
+  Echo, an optional web search for selected text, and link previews for Twitch
+  clips, VODs, channels and 7TV emotes
 - An image uploader with provider presets, custom request settings, paste and
   drag-and-drop uploads, and a local upload history
 - Custom commands with placeholders, from the input box or on a right-clicked

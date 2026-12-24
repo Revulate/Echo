@@ -1,11 +1,12 @@
 //! Context menu overlay for Echo GPUI
 //!
 //! Provides right-click context menus for:
-//! - Messages (copy, reply, message-scoped moderation)
+//! - Messages (copy, reply, custom commands, message-scoped moderation)
 //! - Users (copy identity, mention, whisper, open their chat, ignore their
 //!   highlights, broadcaster role changes, optional user-card access)
 //! - Emotes (copy code, open image/page, copy image/page links, display rules)
-//! - Links (open, copy)
+//! - Links (open, copy, open a linked Twitch channel in Echo or a player)
+//! - Selected text (copy, web search)
 
 use super::traits::Openable;
 use crate::backend;
@@ -1006,11 +1007,15 @@ impl ContextMenu {
     }
 
     fn build_selection_menu(&self, text: &str) -> Vec<ContextMenuItem> {
-        let text = text.to_string();
-
-        vec![ContextMenuItem::action("Copy selection", move || {
-            utils::copy_text(&text);
-        })]
+        let copied = text.to_string();
+        let mut items = vec![ContextMenuItem::action("Copy selection", move || {
+            utils::copy_text(&copied);
+        })];
+        items.extend(web_search_item(
+            &backend::settings::get_web_search_url(),
+            text,
+        ));
+        items
     }
 
     fn build_composer_menu(
@@ -2094,6 +2099,16 @@ fn configured_message_mod_action_items(message: &MessageMenuTarget) -> Vec<Conte
     items
 }
 
+/// "Search with …" for selected text, when a search address is set.
+fn web_search_item(address: &str, text: &str) -> Option<ContextMenuItem> {
+    let name = utils::web_search::search_name(address)?;
+    let url = utils::web_search::search_url(address, text)?;
+    Some(ContextMenuItem::action(
+        format!("Search with {name}"),
+        move || utils::open_url(&url),
+    ))
+}
+
 /// The custom commands the user put in the message menu.
 fn message_command_items(
     message: &MessageMenuTarget,
@@ -2463,9 +2478,26 @@ fn render_menu_item(
 }
 
 #[cfg(test)]
-mod pin_menu_tests {
+mod menu_item_tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn web_search_is_offered_only_with_an_address_and_text() {
+        let label = |address: &str, text: &str| {
+            web_search_item(address, text).map(|item| match item {
+                ContextMenuItem::Action { label, .. } => label,
+                _ => panic!("web search is an action"),
+            })
+        };
+        let address = "https://duckduckgo.com/?q=";
+        assert_eq!(label("", "song"), None);
+        assert_eq!(label(address, "  "), None);
+        assert_eq!(
+            label(address, "song").as_deref(),
+            Some("Search with DuckDuckGo")
+        );
+    }
 
     #[test]
     fn unpin_is_offered_only_on_the_current_pin() {
