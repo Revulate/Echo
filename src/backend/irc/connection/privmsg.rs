@@ -407,12 +407,10 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
 
     // Best effort for filters: the EventSub notice may arrive after this
     // message, and then only the row's flags are updated. Taken before the
-    // filters run so a message they hide leaves no entry behind.
-    let pending_suspicious = take_pending_suspicious_flags(&msg.channel_login, &msg.message_id);
-    let (is_suspicious_user, is_restricted, is_monitored) = match pending_suspicious {
-        Some((restricted, monitored)) => (true, restricted, monitored),
-        None => (false, false, false),
-    };
+    // filters run so a message they hide leaves no entry behind. Chat messages
+    // are only ever flagged as monitored: a restricted user's message is shown
+    // by its EventSub notice row, and only event rows set `flags.restricted`.
+    let is_monitored = take_pending_monitored_notice(&msg.channel_login, &msg.message_id);
 
     let exclude_self_from_filters =
         crate::backend::settings::get_exclude_user_messages_from_filter()
@@ -487,7 +485,6 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             is_reward_message,
             is_elevated_message,
             is_hype_chat,
-            is_restricted,
             is_monitored,
             channel_watching: crate::backend::browser_watching::is_current_channel(
                 &msg.channel_login,
@@ -622,8 +619,7 @@ pub(super) async fn process_privmsg_message(msg: twitch_irc::message::PrivmsgMes
             client_origin,
             is_gigantified_emote,
             is_ffz_giant_emote,
-            is_suspicious_user,
-            is_restricted,
+            is_suspicious_user: is_monitored,
             is_monitored,
             ..Default::default()
         },

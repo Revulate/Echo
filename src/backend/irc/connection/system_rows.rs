@@ -148,20 +148,17 @@ pub fn add_system_row(row: SystemRow<'_>) {
     );
 }
 
-static PENDING_SUSPICIOUS_MESSAGES: LazyLock<
-    dashmap::DashMap<(String, String), (bool, bool, std::time::Instant)>,
+static PENDING_MONITORED_MESSAGES: LazyLock<
+    dashmap::DashMap<(String, String), std::time::Instant>,
 > = LazyLock::new(dashmap::DashMap::new);
 
-/// Mark an already-buffered IRC PRIVMSG with suspicious-user flags (unifying
+/// Mark an already-buffered IRC PRIVMSG as sent by a monitored user (unifying
 /// EventSub `channel.suspicious_user.message` with the live IRC message row).
-/// If the IRC row has not arrived yet, queues the flags briefly so `privmsg.rs`
-/// can attach them on arrival without emitting a duplicate row.
-pub fn unify_suspicious_user_message(
-    channel: &str,
-    message_id: &str,
-    is_restricted: bool,
-    is_monitored: bool,
-) -> bool {
+/// If the IRC row has not arrived yet, queues the notice briefly so
+/// `privmsg.rs` can attach it on arrival without emitting a duplicate row.
+/// Only for monitored users: a restricted user's message keeps the row built
+/// from its EventSub notice. Returns false when an id is missing.
+pub fn unify_monitored_user_message(channel: &str, message_id: &str) -> bool {
     let channel_key = channel.trim().trim_start_matches('#').to_ascii_lowercase();
     let msg_id = message_id.trim();
     if channel_key.is_empty() || msg_id.is_empty() {
@@ -171,8 +168,7 @@ pub fn unify_suspicious_user_message(
     let updated = CHAT_MESSAGES.get_mut(&channel_key).is_some_and(|mut buf| {
         buf.update_by_id(msg_id, |msg| {
             msg.flags.is_suspicious_user = true;
-            msg.flags.is_restricted |= is_restricted;
-            msg.flags.is_monitored |= is_monitored;
+            msg.flags.is_monitored = true;
         })
     });
 
@@ -189,31 +185,20 @@ pub fn unify_suspicious_user_message(
     }
 
     // EventSub can arrive slightly before IRC PRIVMSG for active monitoring.
-    if is_monitored && !is_restricted {
-        let now = std::time::Instant::now();
-        PENDING_SUSPICIOUS_MESSAGES.retain(|_, (_, _, at)| now.duration_since(*at).as_secs() < 15);
-        PENDING_SUSPICIOUS_MESSAGES.insert(
-            (channel_key, msg_id.to_string()),
-            (is_restricted, is_monitored, now),
-        );
-        return true;
-    }
-
-    false
+    let now = std::time::Instant::now();
+    PENDING_MONITORED_MESSAGES.retain(|_, at| now.duration_since(*at).as_secs() < 15);
+    PENDING_MONITORED_MESSAGES.insert((channel_key, msg_id.to_string()), now);
+    true
 }
 
-/// Consume pending EventSub suspicious-user flags for an incoming IRC PRIVMSG.
-pub(super) fn take_pending_suspicious_flags(
-    channel: &str,
-    message_id: &str,
-) -> Option<(bool, bool)> {
+/// Consume the pending EventSub monitored-user notice for an incoming IRC
+/// PRIVMSG. Returns whether there was one.
+pub(super) fn take_pending_monitored_notice(channel: &str, message_id: &str) -> bool {
     let key = (
         channel.trim().trim_start_matches('#').to_ascii_lowercase(),
         message_id.trim().to_string(),
     );
-    PENDING_SUSPICIOUS_MESSAGES
-        .remove(&key)
-        .map(|(_, (restricted, monitored, _))| (restricted, monitored))
+    PENDING_MONITORED_MESSAGES.remove(&key).is_some()
 }
 
 /// Prefix that keeps AutoMod hold rows out of Twitch's real chat-message id
@@ -445,4 +430,19 @@ pub fn insert_local_message(channel: &str, mut message: ChatMessage) {
         crate::backend::observers::ChannelEvent::NewMessage(message),
     );
     drop(visibility_commit);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{take_pending_monitored_notice, unify_monitored_user_message};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn an_early_monitored_notice_waits_for_its_message_once() {
+        assert!(unify_monitored_user_message("#Early_Notice", " msg-1 "));
+        assert!(!take_pending_monitored_notice("early_notice", "msg-2"));
+        assert!(take_pending_monitored_notice("Early_Notice", "msg-1"));
+        assert!(!take_pending_monitored_notice("early_notice", "msg-1"));
+        assert!(!unify_monitored_user_message("early_notice", " "));
+    }
 }

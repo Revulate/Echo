@@ -652,12 +652,7 @@ pub fn insert_event_message(event: &TwitchEvent) {
         && flag_overrides.is_monitored
         && !flag_overrides.is_restricted
         && let Some(msg_id) = held_id
-        && crate::backend::irc::unify_suspicious_user_message(
-            channel,
-            msg_id,
-            flag_overrides.is_restricted,
-            flag_overrides.is_monitored,
-        )
+        && crate::backend::irc::unify_monitored_user_message(channel, msg_id)
     {
         crate::backend::components::event_notification::mark_recent_event_chat_visible(
             event.timestamp,
