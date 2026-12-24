@@ -229,8 +229,20 @@ fn notice_is_off(
     show_deletions: bool,
 ) -> bool {
     let shown = match event_action {
-        "timeout" | "ban" | "clear" | "unban" | "warning_send" | "unban_request"
-        | "automod_terms" => show_moderation,
+        "timeout"
+        | "ban"
+        | "clear"
+        | "unban"
+        | "warning_send"
+        | "warning_acknowledge"
+        | "unban_request"
+        | "automod_terms"
+        | "vip_add"
+        | "vip_remove"
+        | "moderator_add"
+        | "moderator_remove"
+        | "shield_mode_begin"
+        | "shield_mode_end" => show_moderation,
         "delete" => show_deletions,
         _ => true,
     };
@@ -426,8 +438,13 @@ mod tests {
             ("unban", true, false),
             ("clear", true, false),
             ("warning_send", true, false),
+            ("warning_acknowledge", true, false),
+            ("vip_add", true, false),
+            ("moderator_remove", true, false),
+            ("shield_mode_begin", true, false),
             ("delete", false, true),
             ("raid", false, false),
+            ("info", false, false),
         ] {
             let off = |show_moderation, show_deletions| {
                 notice_is_off(action, "alice", Some("me"), show_moderation, show_deletions)
