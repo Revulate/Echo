@@ -107,6 +107,7 @@ pub(super) fn process_clearchat_message(msg: twitch_irc::message::ClearChatMessa
             Utc::now().timestamp_millis(),
         )
         .with_timeout_secs(timeout_secs),
+        ModActionSource::Irc,
     );
 
     apply_deleted_message_display_for_sender(&msg.channel_login, deleted_sender);
@@ -142,13 +143,17 @@ pub(super) fn process_clearmsg_message(msg: twitch_irc::message::ClearMsgMessage
         "",
     );
 
-    add_mod_action(ModAction::new(
-        ModActionType::Delete,
-        msg.sender_login.as_str(),
-        msg.channel_login.as_str(),
-        display_text.as_str(),
-        Utc::now().timestamp_millis(),
-    ));
+    add_mod_action(
+        ModAction::new(
+            ModActionType::Delete,
+            msg.sender_login.as_str(),
+            msg.channel_login.as_str(),
+            display_text.as_str(),
+            Utc::now().timestamp_millis(),
+        )
+        .with_message_id(&msg.message_id),
+        ModActionSource::Irc,
+    );
 
     crate::backend::history_cache::record_readable_deleted_message(
         &msg.channel_login,

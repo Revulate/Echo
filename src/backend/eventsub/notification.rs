@@ -7,7 +7,9 @@ use super::EVENTSUB_NOTIFICATION_START_MS;
 use crate::backend::components::event_notification::{
     PredictionOutcomeSnapshot, TwitchEvent, TwitchEventType,
 };
-use crate::backend::components::mod_log::{ModAction, ModActionType, add_mod_action};
+use crate::backend::components::mod_log::{
+    ModAction, ModActionSource, ModActionType, add_mod_action,
+};
 use crate::backend::sound_events::sound_for_twitch_event_type;
 use crate::backend::sounds::SOUND_STORE;
 
@@ -168,6 +170,8 @@ struct StreamOfflineEvent {
 #[derive(Debug, Deserialize)]
 struct BanEvent {
     user_name: String,
+    #[serde(default)]
+    user_login: String,
     broadcaster_user_login: String,
     moderator_user_name: String,
     #[serde(default)]
@@ -179,6 +183,8 @@ struct BanEvent {
 #[derive(Debug, Deserialize)]
 struct UnbanEvent {
     user_name: String,
+    #[serde(default)]
+    user_login: String,
     broadcaster_user_login: String,
     moderator_user_name: String,
 }
@@ -633,6 +639,7 @@ fn parse_ban_event(event: &serde_json::Value) -> Result<TwitchEvent, String> {
         event_type: TwitchEventType::Ban,
         channel: e.broadcaster_user_login,
         user_name: Some(e.user_name),
+        user_login: (!e.user_login.is_empty()).then_some(e.user_login),
         moderator_name: Some(e.moderator_user_name),
         reason: e.reason,
         is_permanent: e.is_permanent,
@@ -648,6 +655,7 @@ fn parse_unban_event(event: &serde_json::Value) -> Result<TwitchEvent, String> {
         event_type: TwitchEventType::Unban,
         channel: e.broadcaster_user_login,
         user_name: Some(e.user_name),
+        user_login: (!e.user_login.is_empty()).then_some(e.user_login),
         moderator_name: Some(e.moderator_user_name),
         ..Default::default()
     })
@@ -964,16 +972,20 @@ pub(super) fn record_mod_log_event(event: &TwitchEvent) {
         return;
     };
 
-    add_mod_action(ModAction::new(
-        action_type,
-        event
-            .user_name
-            .clone()
-            .unwrap_or_else(|| "unknown user".to_string()),
-        event.channel.clone(),
-        details,
-        crate::utils::unix_now_ms() as i64,
-    ));
+    add_mod_action(
+        ModAction::new(
+            action_type,
+            event
+                .user_login
+                .as_deref()
+                .or(event.user_name.as_deref())
+                .unwrap_or("unknown user"),
+            event.channel.as_str(),
+            details,
+            crate::utils::unix_now_ms() as i64,
+        ),
+        ModActionSource::EventSub,
+    );
 }
 
 fn event_mod_log_details(event: &TwitchEvent) -> Option<(ModActionType, String)> {

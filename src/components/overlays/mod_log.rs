@@ -86,9 +86,12 @@ impl ModLogViewer {
 
     pub fn refresh(&mut self) -> bool {
         let next = backend::bridge::get_mod_actions(100);
-        let changed = self.state.actions.len() != next.len()
-            || self.state.actions.first().map(mod_action_signature)
-                != next.first().map(mod_action_signature);
+        let changed = !self
+            .state
+            .actions
+            .iter()
+            .map(mod_action_signature)
+            .eq(next.iter().map(mod_action_signature));
         self.state.actions = next;
         if changed {
             self.actions_generation = self.actions_generation.wrapping_add(1);
