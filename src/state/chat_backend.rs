@@ -192,10 +192,7 @@ impl ChatBackend {
     fn create_observer_for_channel(&mut self, channel: String, _cx: &mut Context<Self>) {
         let observer = crate::state::chat_observer::ChatStateObserver::new(channel.clone());
 
-        observer.set_notify_callback(|| {
-            crate::managers::frame_rate_controller::wakeup();
-            crate::managers::frame_rate_controller::record_activity();
-        });
+        observer.set_notify_callback(crate::managers::frame_rate_controller::record_activity);
 
         backend::observers::get_observer_registry().subscribe(&channel, observer.clone());
 

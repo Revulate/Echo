@@ -175,9 +175,16 @@ fn age_ms(now: u64, timestamp: u64) -> Option<u64> {
     }
 }
 
-fn record_activity_at(now: u64) {
+/// Count `now` as activity without waking the polling loop, for the loop's own
+/// thread: a wake from inside a pass only leaves a permit behind that makes the
+/// next pass run at once with nothing to do.
+fn note_activity_at(now: u64) {
     LAST_ACTIVITY_MS.store(now, Ordering::Relaxed);
     MODE_CACHE_TIME_MS.store(0, Ordering::Relaxed);
+}
+
+fn record_activity_at(now: u64) {
+    note_activity_at(now);
     WAKEUP_NOTIFY.notify_one();
 }
 
@@ -217,11 +224,12 @@ pub fn record_irc_message() {
     record_activity_at(now);
 }
 
-/// Record that observer events were drained into GPUI-owned state.
+/// Record that observer events were drained into GPUI-owned state. The polling
+/// loop drains them itself, so this keeps the app out of idle without waking it.
 pub fn record_observer_drain() {
     let now = crate::utils::unix_now_ms();
     LAST_OBSERVER_DRAIN_MS.store(now, Ordering::Relaxed);
-    record_activity_at(now);
+    note_activity_at(now);
 }
 
 /// Record that an image finished loading or hydrating.
@@ -346,5 +354,27 @@ pub fn diagnostics() -> FrameRateDiagnostics {
         last_irc_message_ms_ago: age_ms(now, LAST_IRC_MESSAGE_MS.load(Ordering::Relaxed)),
         last_observer_drain_ms_ago: age_ms(now, LAST_OBSERVER_DRAIN_MS.load(Ordering::Relaxed)),
         last_image_ready_ms_ago: age_ms(now, LAST_IMAGE_READY_MS.load(Ordering::Relaxed)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use futures_util::FutureExt;
+
+    /// The notify is process-wide and other tests wake it from their threads,
+    /// so one attempt may see a foreign permit; a drain that woke the loop
+    /// itself would leave one every time.
+    #[test]
+    fn an_observer_drain_counts_as_activity_without_waking_the_loop() {
+        let started = crate::utils::unix_now_ms();
+        let left_no_permit = (0..1_000).any(|_| {
+            let _ = get_wakeup_notify().notified().now_or_never();
+            record_observer_drain();
+            get_wakeup_notify().notified().now_or_never().is_none()
+        });
+        assert!(left_no_permit);
+        assert!(LAST_ACTIVITY_MS.load(Ordering::Relaxed) >= started);
     }
 }

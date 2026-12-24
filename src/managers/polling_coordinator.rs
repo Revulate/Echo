@@ -647,7 +647,6 @@ impl PollLoop {
                 });
                 if processed {
                     crate::log_irc!(debug, "Processed observer events in {:?} mode", render_mode);
-                    frame_rate_controller::record_activity();
                 }
             }
 
@@ -965,15 +964,11 @@ impl PollLoop {
                 *tracked_channels_key = Some(channels_key);
 
                 if has_pending {
-                    let processed = coordinator.app_state.update(cx, |state, cx| {
+                    coordinator.app_state.update(cx, |state, cx| {
                         state.chat_backend.update(cx, |backend_entity, cx| {
                             backend_entity.process_observer_events(cx)
                         })
                     });
-
-                    if processed {
-                        frame_rate_controller::record_activity();
-                    }
                 }
 
                 let mut recovered_empty_channels = false;
